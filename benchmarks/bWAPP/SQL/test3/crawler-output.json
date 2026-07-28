@@ -1,0 +1,1409 @@
+{
+  "generated_at": "2026-02-16T13:28:58.199692+00:00",
+  "summary": {
+    "endpoints_count": 110,
+    "forms_count": 97
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "url": "/password_change.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/user_extra.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/security_level_set.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/reset.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/credits.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/",
+      "params": [
+        "utm_campaign",
+        "utm_medium",
+        "utm_source"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/logout.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/MME_IT",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/in/malikmesellem",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/pages/MME-IT-Audits-Security/104153019664877",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/OWASP_Zed_Attack_Proxy_Project",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/licenses/by-nc-nd/4.0/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/js/html5.js",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/twitter.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/linkedin.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/facebook.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/blogger.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/owasp.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/zap.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/netsparker.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/mk.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/cc.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/bee_1.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/portal.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/htmli_get.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/htmli_post.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/htmli_current_url.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/htmli_stored.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/iframei.php",
+      "params": [
+        "ParamHeight",
+        "ParamUrl",
+        "ParamWidth"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/ldap_connect.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/maili.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/commandi.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/commandi_blind.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/phpi.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ssii.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_2.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_6.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_13.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_10-1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/manual_interv.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_3.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_16.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_11.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_drupal.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_7.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_17.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_8-1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_4.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_15.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_14.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_5.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xmli_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xmli_2.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_captcha_bypass.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_forgotten.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_insecure_login_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_logout.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_pwd_attacks_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_weak_pwd.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/smgmt_admin_portal.php",
+      "params": [
+        "admin"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/smgmt_cookies_httponly.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/smgmt_cookies_secure.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/smgmt_sessionid_url.php",
+      "params": [
+        "PHPSESSID"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/smgmt_strong_sessions.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_get.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_post.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_json.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_ajax_2-1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_ajax_1-1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_back_button.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_custom_header.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_eval.php",
+      "params": [
+        "date"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/xss_href-1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_login.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_phpmyadmin.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_php_self.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_referer.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_user_agent.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_stored_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_stored_3.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_stored_2.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_sqlitemanager.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss_stored_4.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/insecure_direct_object_ref_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/insecure_direct_object_ref_3.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/insecure_direct_object_ref_2.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sm_samba.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sm_cross_domain_policy.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sm_cors.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sm_xst.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sm_dos_3.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sm_dos_1.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_2-ps.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sqli_13-ps.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_insecure_login_3.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ba_pwd_attacks_4.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/en",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/uVBGnq",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ASuPa1",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/fAwCex",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/09ccSf",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/PHLnQF",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/4C0JfW",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/user_new.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/info.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/training.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/mme.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/images/netsparker.gif",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/login.php",
+      "params": []
+    }
+  ],
+  "forms": [
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/portal.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/htmli_get.php",
+      "fields": [
+        "firstname",
+        "lastname"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/htmli_get.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/htmli_post.php",
+      "fields": [
+        "bug",
+        "firstname",
+        "lastname",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/htmli_current_url.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/htmli_stored.php",
+      "fields": [
+        "bug",
+        "entry",
+        "entry_add",
+        "entry_all",
+        "entry_delete",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/iframei.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ldap_connect.php",
+      "fields": [
+        "bug",
+        "dn",
+        "login",
+        "password",
+        "security_level",
+        "server"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/maili.php",
+      "fields": [
+        "bug",
+        "email",
+        "name",
+        "remarks",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/commandi.php",
+      "fields": [
+        "bug",
+        "security_level",
+        "target"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/commandi_blind.php",
+      "fields": [
+        "bug",
+        "security_level",
+        "target"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/phpi.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ssii.php",
+      "fields": [
+        "bug",
+        "firstname",
+        "lastname",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_1.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_2.php",
+      "fields": [
+        "movie"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_2.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_6.php",
+      "fields": [
+        "bug",
+        "security_level",
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_13.php",
+      "fields": [
+        "bug",
+        "movie",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_10-1.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_10-1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/manual_interv.php",
+      "fields": [
+        "bug",
+        "captcha_user",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_3.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_16.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_11.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_11.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_drupal.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_7.php",
+      "fields": [
+        "bug",
+        "entry",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_17.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_8-1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_4.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_4.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_15.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_15.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_14.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_14.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_5.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_5.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xmli_1.php",
+      "fields": [
+        "login",
+        "password"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xmli_1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xmli_2.php",
+      "fields": [
+        "genre"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xmli_2.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_captcha_bypass.php",
+      "fields": [
+        "bug",
+        "captcha_user",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_forgotten.php",
+      "fields": [
+        "bug",
+        "email",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_insecure_login_1.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_logout.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_pwd_attacks_1.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_weak_pwd.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/smgmt_admin_portal.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/smgmt_cookies_httponly.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/smgmt_cookies_secure.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/smgmt_sessionid_url.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/smgmt_strong_sessions.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xss_get.php",
+      "fields": [
+        "firstname",
+        "lastname"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_get.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_post.php",
+      "fields": [
+        "bug",
+        "firstname",
+        "lastname",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xss_json.php",
+      "fields": [
+        "title"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_json.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_ajax_2-1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_ajax_1-1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_back_button.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_custom_header.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_eval.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xss_href-2.php",
+      "fields": [
+        "name"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_href-1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_login.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_phpmyadmin.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xss_php_self.php",
+      "fields": [
+        "firstname",
+        "lastname"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_php_self.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_referer.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_user_agent.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_stored_1.php",
+      "fields": [
+        "bug",
+        "entry",
+        "entry_add",
+        "entry_all",
+        "entry_delete",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_stored_3.php",
+      "fields": [
+        "bug",
+        "login",
+        "secret",
+        "security_level",
+        "token"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/xss_stored_2.php",
+      "fields": [
+        "genre"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_stored_2.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_sqlitemanager.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/xss_stored_4.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/insecure_direct_object_ref_1.php",
+      "fields": [
+        "bug",
+        "login",
+        "secret",
+        "security_level",
+        "token"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/insecure_direct_object_ref_3.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/insecure_direct_object_ref_2.php",
+      "fields": [
+        "bug",
+        "security_level",
+        "ticket_price",
+        "ticket_quantity"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sm_samba.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sm_cors.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sm_xst.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sm_dos_3.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sm_dos_1.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/sqli_2-ps.php",
+      "fields": [
+        "movie"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_2-ps.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/sqli_13-ps.php",
+      "fields": [
+        "bug",
+        "movie",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_insecure_login_3.php",
+      "fields": [
+        "bug",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/ba_pwd_attacks_4.php",
+      "fields": [
+        "bug",
+        "captcha_user",
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/password_change.php",
+      "fields": [
+        "bug",
+        "password_conf",
+        "password_curr",
+        "password_new",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/user_extra.php",
+      "fields": [
+        "bug",
+        "email",
+        "login",
+        "mail_activation",
+        "password",
+        "password_conf",
+        "secret",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/security_level_set.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/reset.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/credits.php",
+      "fields": [
+        "bug",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/login.php",
+      "fields": [
+        "login",
+        "password",
+        "security_level"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/user_new.php",
+      "fields": [
+        "email",
+        "login",
+        "mail_activation",
+        "password",
+        "password_conf",
+        "secret"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,623 @@
+{
+  "generated_at": "2026-03-02T16:18:56.899066+00:00",
+  "summary": {
+    "endpoints_count": 92,
+    "forms_count": 17
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "url": "/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/instructions.php",
+      "params": [
+        "doc"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/setup.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/brute/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/exec/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/csrf/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/fi/",
+      "params": [
+        "page"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/upload/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/captcha/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/sqli/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/sqli_blind/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/weak_id/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/xss_d/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/xss_r/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/xss_s/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/csp/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/javascript/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/security.php",
+      "params": [
+        "phpids",
+        "test"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/phpinfo.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/about.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/logout.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/en/xampp.html",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/projects/mutillidae/files/mutillidae-project/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/i.php",
+      "params": [
+        "page"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/OWASP_Broken_Web_Applications_Project",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/js/dvwaPage.js",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/images/logo.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/js/add_event_listeners.js",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/licenses/.",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/r/vulnerables/web",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ethicalhack3r/DVWA/archive/v1.9.zip",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/DVWA",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ethicalhack3r/DVWA/archive/master.zip",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ethicalhack3r/DVWA",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/en",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/watch",
+      "params": [
+        "index",
+        "list",
+        "v"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/setup.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/manual/en/filesystem.configuration.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/manual/en/features.safe",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/manual/en/security.magicquotes.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/manual/en/errorfunc.configuration.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/recaptcha/admin/create",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/login.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ethicalhack3r/DVWA/issues",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/images/spanner.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Testing_for_Brute_Force_(OWASP-AT-004)",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/connect/articles/password-crackers-ensuring-security-your-password",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/Security/how-to-brute-force-http-forms-in-windows.html",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/doc/2530476/Php-Endangers-Remote-Code-Execution",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/bash/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/nt/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Command_Injection",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Cross-Site_Request_Forgery",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/csrf-faq.html",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/wiki/Cross-site_request_forgery ",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/wiki/Remote_File_Inclusion",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Top_10_2007-A3",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Unrestricted_File_Upload",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/archives/1268",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/websitesecurity/upload-forms-threat/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/wiki/CAPTCHA",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/recaptcha/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Testing_for_Captcha_(OWASP-AT-012)",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/recaptcha/api.js",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/securityreviews/5DP0N1P76E.html",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/wiki/SQL_injection",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/sql-injection-cheatsheet-oku/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/cheat-sheet/sql-injection/mysql-sql-injection-cheat-sheet",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/SQL_Injection",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Blind_SQL_Injection",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Cross-site_Scripting_(XSS)",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/Testing_for_DOM-based_Cross_site_scripting_(OTG-CLIENT-001)",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/blog/articles/dom-xss-explained/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/index.php/XSS_Filter_Evasion_Cheat_Sheet",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/wiki/Cross-site_scripting",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/xss-faq.html",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/en-US/docs/Web/HTTP/CSP",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/security/2014/10/04/csp-for-the-web-we-have/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/digininja",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/js/",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/articles/es6-proxies-in-depth",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/PHPIDS/PHPIDS",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/ids_log.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/images/lock.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/docs/DVWA_v1.3.pdf",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/RandomStorm/DVWA",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/RandomStorm/DVWA/issues",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/RandomStorm/DVWA/commits/master",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/RandomStorm/DVWA/wiki",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/dvwa/images/login_logo.png",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/login.php",
+      "params": []
+    },
+    {
+      "method": "GET",
+      "url": "/vulnerabilities/fi/dvwa/images/login_logo.png",
+      "params": []
+    }
+  ],
+  "forms": [
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/setup.php",
+      "fields": [
+        "create_db",
+        "user_token"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/vulnerabilities/brute/",
+      "fields": [
+        "Login",
+        "password",
+        "username"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/exec/",
+      "fields": [
+        "Submit",
+        "ip"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/vulnerabilities/csrf/",
+      "fields": [
+        "password_conf",
+        "password_new"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/upload/",
+      "fields": [
+        "MAX_FILE_SIZE",
+        "Upload",
+        "uploaded"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/captcha/",
+      "fields": [
+        "Change",
+        "password_conf",
+        "password_new",
+        "step"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/vulnerabilities/sqli/",
+      "fields": [
+        "id"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/vulnerabilities/sqli_blind/",
+      "fields": [
+        "id"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/weak_id/",
+      "fields": []
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/vulnerabilities/xss_d/",
+      "fields": [
+        "default"
+      ]
+    },
+    {
+      "method": "GET",
+      "url": "http://localhost:3000/vulnerabilities/xss_r/",
+      "fields": [
+        "name"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/xss_s/",
+      "fields": [
+        "btnClear",
+        "btnSign",
+        "mtxMessage",
+        "txtName"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/csp/",
+      "fields": [
+        "include"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/javascript/",
+      "fields": [
+        "phrase",
+        "send",
+        "token"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/security.php",
+      "fields": [
+        "seclev_submit",
+        "security",
+        "user_token"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/login.php",
+      "fields": [
+        "Login",
+        "password",
+        "user_token",
+        "username"
+      ]
+    },
+    {
+      "method": "POST",
+      "url": "http://localhost:3000/vulnerabilities/fi/login.php",
+      "fields": [
+        "Login",
+        "password",
+        "username"
+      ]
+    }
+  ]
+}

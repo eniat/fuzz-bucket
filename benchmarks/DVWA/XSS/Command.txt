@@ -1,0 +1,1 @@
+fuzz http://localhost:3000 -a -u admin -pw password -k /login.php -wx XSS-Jhaddix -x -F -S -d -c -R -O

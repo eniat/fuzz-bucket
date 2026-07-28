@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-02-16T14:11:20.224258+00:00",
+  "summary": {
+    "findings_count": 3
+  },
+  "findings": [
+    {
+      "type": "path",
+      "url": "http://localhost:3000/web.config",
+      "method": "GET",
+      "param": null,
+      "payload": "../web.config",
+      "indicator": "stack trace",
+      "status_code": 200,
+      "count": 14,
+      "payload_samples": [
+        "../web.config"
+      ],
+      "response_snippet": ""
+    },
+    {
+      "type": "interesting_200",
+      "url": "http://localhost:3000/config.inc.php",
+      "method": "GET",
+      "param": null,
+      "payload": "../config.inc.php",
+      "indicator": "N/A",
+      "status_code": 200,
+      "count": 15,
+      "payload_samples": [
+        "../config.inc.php",
+        "config.inc.php"
+      ],
+      "response_snippet": ""
+    },
+    {
+      "type": "interesting_200",
+      "url": "http://localhost:3000/install.php",
+      "method": "GET",
+      "param": null,
+      "payload": "../install.php",
+      "indicator": "N/A",
+      "status_code": 200,
+      "count": 15,
+      "payload_samples": [
+        "../install.php",
+        "install.php"
+      ],
+      "response_snippet": "<!DOCTYPE html>\r\n<html>\r\n\r\n<head>\r\n\r\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\">\r\n\r\n<!--<link rel=\"stylesheet\" type=\"text/css\" href=\"https://fonts.googleapis.com/css?family=Arc"
+    }
+  ]
+}

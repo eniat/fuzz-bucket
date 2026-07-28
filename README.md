@@ -291,6 +291,8 @@ The evaluation deliberately tested **unattended, scope-aligned automation** rath
 than hand-tuned single-target runs. That framing matters for reading the numbers
 below, and is discussed under "Why the baselines returned zero".
 
+Raw output from this tool's runs is published under [`benchmarks/`](benchmarks/): discovered endpoints, findings and the exact command per run, across three runs on each target. The comparative figures were scored against a documented ground-truth set; raw output from the baseline tools (ZAP, SQLMap, Dalfox, XSSer, wfuzz) is available on request.
+
 ### Effectiveness (F1, higher is better)
 
 | Class | Target | This tool | Best baseline | Baseline result |
