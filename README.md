@@ -151,7 +151,7 @@ All runtime knobs come from `get_cfg()` which merges defaults and local override
 
 ```yaml
 http:
-  user_agent: "uni-fuzzer/0.1 (+https://example.local)"
+  user_agent: "fuzzer/0.1 (+https://example.local)"
   add_referer: true
   timeout_get_seconds: 5
   timeout_post_seconds: 5

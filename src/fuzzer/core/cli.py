@@ -36,7 +36,7 @@ def buildParser():
     parser.add_argument("-B", "--bail-on-hit", action="store_true", help="Stop fuzzing as soon as the first hit is detected.")
     parser.add_argument("-L", "--log", action="store_true", help="Enable logging")
     parser.add_argument("-ll", "--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING","ERROR"], help="Logging level")
-    parser.add_argument("-lf", "--log-file", default="uni-fuzzer.log", help="set the log file name. default uni-fuzzer.log")
+    parser.add_argument("-lf", "--log-file", default="fuzzer.log", help="set the log file name. default fuzzer.log")
     parser.add_argument("-J", "--log-json", action="store_true", help="Log as JSON format")
     parser.add_argument("-C", "--log-console", action="store_true", help="Also log to console")
 
