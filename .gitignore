@@ -4,7 +4,6 @@ __pycache__/
 venv/
 .env
 *.log
-uni-fuzzer.log
 
 # Generated output
 reports/
