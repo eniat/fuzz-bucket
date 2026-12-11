@@ -6,6 +6,7 @@ from ..fuzzers.xss_form import FormXSSFuzzer
 from ..fuzzers.xss_stored import StoredXSSFuzzer
 from ..fuzzers.xss_param import ParamXSSFuzzer
 from ..fuzzers.sql_inj import InjSQLFuzzer
+from ..fuzzers.sql_iparam import ParamSQLFuzzer
 from ..fuzzers.sql_iblind import BlindSQLiFuzzer
 from ..fuzzers.path_traversal import TraversalPathFuzzer
 from ..fuzzers.path_param import ParamPathFuzzer
@@ -21,6 +22,7 @@ class DefaultFuzz(FuzzService):
             "xss_param": ParamXSSFuzzer,
             "xss_dom": DomXSSFuzzer,
             "sqli": InjSQLFuzzer,
+            "sqli_param": ParamSQLFuzzer,
             "sqli_blind": BlindSQLiFuzzer,
             "path": TraversalPathFuzzer,
             "param": ParamPathFuzzer

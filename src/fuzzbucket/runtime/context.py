@@ -19,3 +19,4 @@ class AppContext:
     llm: LLMService
     cfg: dict[str, Any]
     args: Any
+    scope: Any = None

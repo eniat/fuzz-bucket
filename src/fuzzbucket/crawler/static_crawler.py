@@ -40,6 +40,7 @@ class StaticCrawler(BaseCrawler):
 
         queue = [startUrl]
         visited = {startUrl}
+        reloginTried = set()
         pagesCrawled = 0
 
         while queue:
@@ -55,6 +56,26 @@ class StaticCrawler(BaseCrawler):
             if response.status_code != 200:
                 #Skips non OK pages
                 continue
+
+            # Resolve links and form actions against the FINAL url after any
+            # redirect, so a form is not mis-recorded under the requested path.
+            currentUrl = response.url or currentUrl
+
+            # If the session looks logged out (bounced to a password form),
+            # re-login once and refetch. Belt-and-braces with logout avoidance.
+            if (self.auth and self.loginUsername and self.loginPassword
+                    and currentUrl not in reloginTried and currentUrl != startUrl):
+                low = (response.text or "").lower()
+                if 'type="password"' in low or "type='password'" in low:
+                    reloginTried.add(currentUrl)
+                    if self.ctx.auth.http_login(self.session, startUrl, self.loginUsername,
+                                                self.loginPassword, self.loginPath):
+                        self.ctx.util.status("[*] Session looked logged out, re-logged in")
+                        try:
+                            response = self.session.get(currentUrl, timeout=cfg["http"]["crawl_get"])
+                            currentUrl = response.url or currentUrl
+                        except requests.RequestException:
+                            log.debug("Refetch after re-login failed", exc_info=True)
 
             if self.rateLimit:
                 time.sleep(self.rateLimit)
@@ -87,7 +108,7 @@ class StaticCrawler(BaseCrawler):
 
                 # Make sure link is within the base domain and hasn't been visited
                 absUrlC = urldefrag(absUrl)[0]
-                if urlparse(absUrlC).netloc == domain and absUrlC not in visited:
+                if urlparse(absUrlC).netloc == domain and absUrlC not in visited and self.inScope(absUrlC):
                     visited.add(absUrlC)
                     queue.append(absUrlC)
 
@@ -152,7 +173,7 @@ class StaticCrawler(BaseCrawler):
 
                 # Check for links hidden behind forms
                 try:
-                    if method == "POST":
+                    if method == "POST" and self.inScope(actionUrl):
                         # Builds a base payload from inputs and text areas
                         dataBase = {}
                         for inp in form.find_all("input"):

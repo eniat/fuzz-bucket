@@ -15,12 +15,15 @@ class EndpointsPhase (FuzzerPhase):
         Runs the endpoint fuzzer/s depending on args
     """
 
-    def __init__(self, run_paths, run_params, run_xss_params, wordlistPathsParams, wordlistXss):
+    def __init__(self, run_paths, run_params, run_xss_params, wordlistPathsParams, wordlistXss,
+                 run_sqli=False, wordlistSqli=None):
         self.run_paths = run_paths
         self.run_params = run_params
         self.run_xss_params = run_xss_params
+        self.run_sqli = run_sqli
         self.wordlistPathsParams = wordlistPathsParams
         self.wordlistXss = wordlistXss
+        self.wordlistSqli = wordlistSqli
 
     @property
     def name(self):
@@ -64,6 +67,9 @@ class EndpointsPhase (FuzzerPhase):
         if (self.run_paths or self.run_params) and not self.wordlistPathsParams:
             return []
         if self.run_xss_params and not self.wordlistXss:
+            return []
+        if self.run_sqli and not self.wordlistSqli:
+            ctx.runtime.util.status("[!] SQLi on URL params needs a wordlist (--swordlist). Skipping.")
             return []
 
         endpoints = ctx.shared["phaseEndpoints"]
@@ -172,9 +178,30 @@ class EndpointsPhase (FuzzerPhase):
                 if res:
                     results.extend(res)
 
+            if self.run_sqli and params:
+
+                # SQLi fuzzing of URL query params (per-param attribution)
+                ctx.runtime.util.status(f"[Thread] SQLi Param Fuzzing: {fullUrl}")
+                bail = threading.Event() if args.bail_on_hit else None
+
+                sqli_param_fuzzer = ctx.runtime.fuzz.create(
+                    "sqli_param",
+                    baseUrl=fullUrl,
+                    wordlistPath=self.wordlistSqli,
+                    session=sess,
+                    auth=False,
+                    bailEvent=bail,
+                    ctx=ctx.runtime
+                )
+
+                res = sqli_param_fuzzer.run({"endpoints": [{"url": fullUrl, "method": "GET", "params": params}]})
+
+                if res:
+                    results.extend(res if args.report_all else [v for v in res if v.type != "sqli_potential"])
+
             return results
 
-        modes = [m for m, on in (("paths", self.run_paths), ("params", self.run_params), ("xss-params", self.run_xss_params)) if on]
+        modes = [m for m, on in (("paths", self.run_paths), ("params", self.run_params), ("xss-params", self.run_xss_params), ("sqli-params", self.run_sqli)) if on]
         label = "Endpoints [" + ",".join(modes) + "]" if modes else "Endpoints"
 
         ctx.runtime.util.status(f"\n[+] Starting threaded fuzzing on discovered endpoints... \n")

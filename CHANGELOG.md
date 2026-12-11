@@ -9,6 +9,30 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Correctness and safety (from a real run + code review)
+- SQLi now tested on URL query parameters, not just forms: `ParamSQLFuzzer` is
+  registered and wired into the endpoint phase (and `--all`), with per-parameter
+  attribution so a finding tells you which param is injectable.
+- No more silent no-ops: using form/SQLi/DOM flags with a `FUZZ` marker in the
+  URL now prints a clear message instead of doing nothing, and a crashed phase
+  is reported to the console (not only at `--log` debug level).
+- Scope control: `--include REGEX` / `--exclude REGEX` to keep the tool on
+  target, applied to crawl, endpoints and forms.
+- `--safe` skips state-changing forms (logout, delete, reset, password, setup,
+  ...) so the tool no longer submits, for example, a change-password form over
+  and over.
+- Logout avoidance: the crawler never follows logout/sign-out links, so an
+  authenticated run can't log itself out. If it does get bounced to a login
+  page mid-crawl it re-logs in once and continues.
+- Forms are now recorded against the final URL after a redirect, fixing a login
+  form being mis-recorded under the redirect target (e.g. `/logout`).
+- Shipped small starter wordlists (`sqli`, `xss`, `lfi`) so a fresh clone works
+  out of the box: `--swordlist sqli --xwordlist xss --pwordlist lfi`.
+- Added an integration test: FuzzBucket runs end to end against a bundled
+  vulnerable fixture app (reflected XSS, URL-param SQLi, path traversal) and a
+  safety test asserts `--safe` + logout avoidance never hit state-changing
+  endpoints. Runs in CI, no network or browser needed.
+
 ### Rebrand + packaging
 - Renamed to **FuzzBucket** (repo `fuzz-bucket`, import package `fuzzbucket`,
   commands `fuzzbucket` and `fuzz`). Startup banner shows the FuzzBucket

@@ -130,8 +130,8 @@ class DynamicCrawler(BaseCrawler):
                     if parsed.netloc != domain:
                         continue
 
-                    # Add link to queue if not visited
-                    if absHrefN not in visited and absHrefN not in queue:
+                    # Add link to queue if not visited and in scope (never logout)
+                    if absHrefN not in visited and absHrefN not in queue and self.inScope(absHrefN):
                         queue.append(absHrefN)
 
                     # Add endpoint

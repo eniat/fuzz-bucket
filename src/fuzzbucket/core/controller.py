@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from .. import __version__
 from ..core.utility import get_cfg
 from ..core import targeting
+from ..core.scope import Scope
 from ..runtime import throttle
 from ..runtime import console
 from ..adapters.auth_default import DefaultAuth
@@ -176,6 +177,7 @@ def _build_phases(args, wlPathsParams, wlXss, wlSqli):
     if getattr(args, "all", False):
         phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=False, run_sqli_b=True, wordlistXss=wlXss, wordlistSqli=wlSqli))
         phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=True, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
+        phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=False, run_sqli=True, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss, wordlistSqli=wlSqli))
         phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=True, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
         phases.append(FormsPhase(run_xss_forms=True, run_xss_stored=False, run_sqli=False, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
         phases.append(DomXSSPhase())
@@ -184,10 +186,11 @@ def _build_phases(args, wlPathsParams, wlXss, wlSqli):
         phases.append(EndpointsPhase(run_paths=False, run_params=True, run_xss_params=False, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
         return phases
 
-    if args.fuzz_paths or args.fuzz_params or args.xss_params:
+    if args.fuzz_paths or args.fuzz_params or args.xss_params or args.fuzz_sqli:
         phases.append(EndpointsPhase(
             run_paths=args.fuzz_paths, run_params=args.fuzz_params, run_xss_params=args.xss_params,
-            wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
+            run_sqli=args.fuzz_sqli,
+            wordlistPathsParams=wlPathsParams, wordlistXss=wlXss, wordlistSqli=wlSqli))
 
     if args.xss_forms or args.xss_stored or args.fuzz_sqli or args.fuzz_sqli_b:
         phases.append(FormsPhase(
@@ -208,6 +211,21 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
         the same fuzzers, dedup, progress bar, proxy and throttle.
     """
     wlPathsParams, wlXss, wlSqli = wordlists
+
+    scope = getattr(appCtx, "scope", None)
+    if scope is not None:
+        nE, nF = len(endpoints), len(forms)
+        endpoints = [e for e in endpoints if scope.allows_url(e.get("url", ""))]
+        forms = [f for f in forms if scope.allows_url(f.get("url", ""))]
+        if scope.safe:
+            kept = [f for f in forms if not scope.is_state_changing(f)]
+            dropped = len(forms) - len(kept)
+            forms = kept
+            if dropped:
+                appCtx.util.status(f"[*] --safe: skipped {dropped} state-changing form(s)")
+        if len(endpoints) != nE or len(forms) != nF:
+            appCtx.util.status(f"[*] Scope: fuzzing {len(endpoints)} endpoint(s) and {len(forms)} form(s) "
+                               f"(filtered from {nE}/{nF})")
 
     filteredForms = [
         f for f in forms
@@ -234,7 +252,9 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
         try:
             phase.prepare(phaseCtx)
             out = phase.run(phaseCtx) or []
-        except Exception:
+        except Exception as e:
+            appCtx.util.status(f"[!] Phase '{getattr(phase, 'name', '?')}' crashed: "
+                               f"{e.__class__.__name__}: {e} (run with --log for the traceback)")
             log.debug("Phase failed", exc_info=True)
             out = []
         finally:
@@ -254,6 +274,12 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
 def run(args):
     appCtx = build_ctx(args)
     cfg = appCtx.cfg
+
+    appCtx.scope = Scope(
+        include=getattr(args, "include", None),
+        exclude=getattr(args, "exclude", None),
+        safe=getattr(args, "safe", False),
+    )
 
     # CLI overrides and the shared request throttle must be set before any
     # session is created by a crawler or fuzzer.
@@ -438,6 +464,15 @@ def _dispatch(args, appCtx):
         return
 
     # Legacy single-URL FUZZ marker mode
+    unsupported = [name for name, on in (
+        ("--fuzz-sqli", args.fuzz_sqli), ("--fuzz-sqli-b", args.fuzz_sqli_b),
+        ("--xss-forms", args.xss_forms), ("--xss-stored", args.xss_stored), ("--xss-dom", args.xss_dom),
+    ) if on]
+    if unsupported:
+        appCtx.util.status(
+            f"[!] {', '.join(unsupported)} do not work with a FUZZ marker in the URL. "
+            "Drop FUZZ to aim at the params/body directly, or add --use-crawler.")
+
     if args.xss_params:
 
         fuzzer = appCtx.fuzz.create(

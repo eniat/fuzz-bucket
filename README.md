@@ -43,6 +43,9 @@ The command is `fuzzbucket` (the shorter `fuzz` also works).
 - **Auth-friendly**: basic HTTP auth + Selenium login path supported, with login-form field **auto-detection** (no per-target selector editing).
 - **General-purpose by default**: field discovery and skip rules are generic, not tuned to any one app; `--fuzz-all-fields` removes the skip list entirely.
 - **Targeted mode**: aim it at a single endpoint, a `--data` body, or a captured Burp request (`-r`), and narrow to named params with `-p`, no crawl required (sqlmap-style).
+- **SQLi on URL params and forms**, with per-parameter attribution (which param is injectable), not forms only.
+- **Scope-aware and safe**: include/exclude regex, a `--safe` mode that skips state-changing forms, and it never follows logout links.
+- **Works on a fresh clone**: ships small starter wordlists (`--swordlist sqli --xwordlist xss --pwordlist lfi`).
 - **Readable terminal UI**: ASCII banner, colour-coded findings and a live per-phase progress bar that log messages print cleanly above. All auto-disable when piped, so JSON/file output stays clean.
 
 ---
@@ -97,7 +100,7 @@ only used when a field cannot be detected and no override is given.
 Crawler + all fuzzers in sequence, with auth and full reporting:
 
 ```bash
-fuzz https://target.tld --auth --username user --password password --login-path /login.php --swordlist sql --xwordlist XSS-Jhaddix --pwordlist LFI-Jhaddix --all --use-crawler --report-all --output-to-file
+fuzz https://target.tld --auth --username user --password password --login-path /login.php --swordlist sqli --xwordlist xss --pwordlist lfi --all --use-crawler --report-all --output-to-file
 ```
 
 What happens:
@@ -112,49 +115,49 @@ What happens:
 **Path traversal only (with crawler)**
 
 ```bash
-fuzz https://target.tld --use-crawler --pwordlist LFI-Jhaddix --fuzz-paths --report-all
+fuzz https://target.tld --use-crawler --pwordlist lfi --fuzz-paths --report-all
 ```
 
 **XSS – reflected in query params (with crawler)**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist XSS-Jhaddix --xss-params
+fuzz https://target.tld --use-crawler --xwordlist xss --xss-params
 ```
 
 **XSS – forms only**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist XSS-Jhaddix --xss-forms
+fuzz https://target.tld --use-crawler --xwordlist xss --xss-forms
 ```
 
 **XSS – stored**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist XSS-Jhaddix --xss-stored
+fuzz https://target.tld --use-crawler --xwordlist xss --xss-stored
 ```
 
 **XSS – DOM (requires Chrome)**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist XSS-Jhaddix --xss-dom
+fuzz https://target.tld --use-crawler --xwordlist xss --xss-dom
 ```
 
 **SQLi – error/content-based**
 
 ```bash
-fuzz https://target.tld --use-crawler --swordlist sql --fuzz-sqli
+fuzz https://target.tld --use-crawler --swordlist sqli --fuzz-sqli
 ```
 
 **SQLi – blind (boolean + timing with confirmation)**
 
 ```bash
-fuzz https://target.tld --use-crawler --swordlist sql --fuzz-sqli-b
+fuzz https://target.tld --use-crawler --swordlist sqli --fuzz-sqli-b
 ```
 
 **Through Burp (watch and replay every request)**
 
 ```bash
-fuzz https://target.tld --use-crawler --all --swordlist sql --xwordlist XSS-Jhaddix --pwordlist LFI-Jhaddix --proxy http://127.0.0.1:8080 --insecure
+fuzz https://target.tld --use-crawler --all --swordlist sqli --xwordlist xss --pwordlist lfi --proxy http://127.0.0.1:8080 --insecure
 ```
 
 ### Targeted mode (no crawler, aim it like sqlmap)
@@ -166,27 +169,27 @@ raw request file, and `-p/--param` narrows them to specific names.
 **A single endpoint's query params (SQLi)**
 
 ```bash
-fuzz "https://target.tld/item?id=1&cat=2" --fuzz-sqli --swordlist sql -p id
+fuzz "https://target.tld/item?id=1&cat=2" --fuzz-sqli --swordlist sqli -p id
 ```
 
 **A POST body (XSS in forms)**
 
 ```bash
-fuzz https://target.tld/login --data "username=a&password=b" --xss-forms --xwordlist XSS-Jhaddix
+fuzz https://target.tld/login --data "username=a&password=b" --xss-forms --xwordlist xss
 ```
 
 **A captured Burp request (`sqlmap -r` style)**
 
 ```bash
 # save the request from Burp with "Copy to file", then:
-fuzz -r request.txt -p id --fuzz-sqli --swordlist sql
+fuzz -r request.txt -p id --fuzz-sqli --swordlist sqli
 # add --ssl if the saved request has no absolute URL and the target is https
 ```
 
 You can still use an explicit `FUZZ` marker for a single injection point:
 
 ```bash
-fuzz "https://target.tld/download?file=FUZZ" --pwordlist LFI-Jhaddix --fuzz-params
+fuzz "https://target.tld/download?file=FUZZ" --pwordlist lfi --fuzz-params
 ```
 
 > Flag note: to match sqlmap, `-r` now means `--request` and `-p` means
@@ -329,6 +332,10 @@ Below are the most commonly used flags:
   - `--login-field`, `--password-field`, `--submit-name` (override auto-detected login fields)
 - Field selection
   - `--fuzz-all-fields` (ignore the skip list and fuzz every field)
+- Scope & safety
+  - `--include REGEX` / `--exclude REGEX` (keep the run on target; repeatable)
+  - `--safe` (skip state-changing forms: logout, delete, reset, password, setup, ...)
+  - Logout/sign-out links are never followed, with or without `--safe`
 - Logging
   - `--log` enable logging; plus `--log-level`, `--log-file`, `--log-console`, `--log-json`
 

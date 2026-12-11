@@ -36,6 +36,14 @@ class BaseCrawler(ABC):
         self.session = buildSession(poolSize=mw)
 
 
+    def inScope(self, url):
+        """
+            Whether the crawler may follow/submit this URL. Honours scope
+            include/exclude and always avoids logout links.
+        """
+        sc = getattr(self.ctx, "scope", None)
+        return sc.crawl_allows(url) if sc is not None else True
+
     @ abstractmethod
     def run(self, startUrl, ctx):
         """

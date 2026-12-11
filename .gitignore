@@ -12,6 +12,11 @@ results/
 *.json
 *.out
 
-# Downloaded third-party/local wordlists
-src/fuzzer/resources/wordlists/*
-!src/fuzzer/resources/wordlists/README.md
+# Downloaded third-party/local wordlists: ignore user-dropped lists but keep
+# the small starter lists that ship with FuzzBucket.
+src/fuzzbucket/resources/wordlists/*
+!src/fuzzbucket/resources/wordlists/README.md
+!src/fuzzbucket/resources/wordlists/__init__.py
+!src/fuzzbucket/resources/wordlists/sqli.txt
+!src/fuzzbucket/resources/wordlists/xss.txt
+!src/fuzzbucket/resources/wordlists/lfi.txt

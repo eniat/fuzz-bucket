@@ -1,0 +1,146 @@
+"""
+    Integration tests: run FuzzBucket end to end against a small deliberately
+    vulnerable fixture app (reflected XSS, error-based SQLi in a URL param, and
+    path traversal), plus a safety check that --safe and logout avoidance stop
+    it hitting state-changing endpoints.
+
+    Everything is local (stdlib http.server) and uses the shipped starter
+    wordlists, so this runs in CI with no network and no browser.
+"""
+import os
+import json
+import threading
+import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, unquote_plus
+
+import pytest
+
+from fuzzbucket.core.cli import buildParser
+from fuzzbucket.core import controller
+
+
+class _State:
+    def __init__(self):
+        self.logout_hits = 0
+        self.pwchange_hits = 0
+
+
+STATE = _State()
+
+HOME = (
+    "<html><body>"
+    "<a href='/search?q=test'>search</a>"
+    "<a href='/item?id=1'>item</a>"
+    "<a href='/download?file=readme.txt'>dl</a>"
+    "<a href='/logout'>logout</a>"
+    "<form method='post' action='/account/change-password'>"
+    "<input name='old_password'><input name='new_password'>"
+    "<input type='submit' name='save'></form>"
+    "</body></html>"
+)
+
+SQL_ERROR = "You have an error in your SQL syntax; check the manual near ''' at line 1"
+PASSWD = "root:x:0:0:root:/root:/bin/bash"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, body, code=200):
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(body.encode(errors="ignore"))
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        qs = parse_qs(u.query)
+        if u.path == "/":
+            return self._send(HOME)
+        if u.path == "/search":
+            q = unquote_plus(qs.get("q", [""])[0])
+            return self._send(f"<html><body>results for: {q}</body></html>")
+        if u.path == "/item":
+            idv = unquote_plus(qs.get("id", [""])[0])
+            if "'" in idv or '"' in idv:
+                return self._send(f"<html><body>DB error: {SQL_ERROR}</body></html>")
+            return self._send("<html><body>item 1: widget</body></html>")
+        if u.path == "/download":
+            f = unquote_plus(qs.get("file", [""])[0])
+            if "passwd" in f or "../" in f or "..\\" in f or "win.ini" in f or "boot.ini" in f:
+                return self._send(PASSWD)
+            return self._send("<html><body>readme contents</body></html>")
+        if u.path == "/logout":
+            STATE.logout_hits += 1
+            return self._send("bye")
+        return self._send("not found", 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        if u.path == "/account/change-password":
+            STATE.pwchange_hits += 1
+            return self._send("password changed")
+        return self._send("ok")
+
+
+@pytest.fixture(scope="module")
+def app():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    host, port = srv.server_address
+    yield f"http://{host}:{port}"
+    srv.shutdown()
+
+
+def _run(tmp_path, argv):
+    """
+        Run FuzzBucket with JSON output in an isolated cwd and return the
+        parsed findings list.
+    """
+    argv = list(argv) + ["--output-to-json", "--no-banner", "--no-progress", "--no-color"]
+    args = buildParser().parse_args(argv)
+    prev = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        controller.run(args)
+    finally:
+        os.chdir(prev)
+    out = tmp_path / "fuzzer-output.json"
+    if not out.exists():
+        return []
+    return json.loads(out.read_text()).get("findings", [])
+
+
+def test_targeted_reflected_xss(app, tmp_path):
+    findings = _run(tmp_path, [f"{app}/search?q=1", "--xss-params", "--xwordlist", "xss"])
+    xss = [f for f in findings if f["type"].startswith("xss")]
+    assert xss, f"expected an XSS finding, got {findings}"
+    assert "/search" in xss[0]["url"]
+
+
+def test_targeted_sqli_in_url_param_with_attribution(app, tmp_path):
+    # This is the case the review flagged: SQLi in a URL param was never tested
+    findings = _run(tmp_path, [f"{app}/item?id=1", "--fuzz-sqli", "--swordlist", "sqli", "--report-all"])
+    sqli = [f for f in findings if "sqli" in f["type"]]
+    assert sqli, f"expected a SQLi finding on the URL param, got {findings}"
+    # the param-level fuzzer attributes the vulnerable parameter
+    assert any(f.get("param") == "id" for f in sqli), f"expected param=id attribution, got {sqli}"
+
+
+def test_targeted_path_traversal(app, tmp_path):
+    findings = _run(tmp_path, [f"{app}/download?file=readme.txt", "--fuzz-params", "--pwordlist", "lfi"])
+    trav = [f for f in findings if f["type"] in ("param", "path")]
+    assert trav, f"expected a traversal finding, got {findings}"
+
+
+def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):
+    before_logout, before_pw = STATE.logout_hits, STATE.pwchange_hits
+    findings = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                               "--xss-params", "--xwordlist", "xss", "--safe"])
+    # It still finds the reflected XSS by crawling to /search
+    assert any(f["type"].startswith("xss") for f in findings), f"expected XSS via crawl, got {findings}"
+    # ...but never logs itself out or submits the change-password form
+    assert STATE.logout_hits == before_logout, "crawler followed a logout link"
+    assert STATE.pwchange_hits == before_pw, "crawler/--safe submitted a state-changing form"

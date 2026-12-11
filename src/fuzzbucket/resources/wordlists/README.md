@@ -1,17 +1,16 @@
 # Wordlists
 
-Place local wordlists in this directory to use short-name CLI references.
+FuzzBucket ships small starter payload lists so it works on a fresh clone:
 
-Wordlists are not included in this repository.
+- `sqli.txt`  referenced as `--swordlist sqli`
+- `xss.txt`   referenced as `--xwordlist xss`
+- `lfi.txt`   referenced as `--pwordlist lfi`
 
-Example:
-
-- `sql.txt` can be referenced as `--swordlist sql`
-- `XSS-Jhaddix.txt` can be referenced as `--xwordlist XSS-Jhaddix`
-- `LFI-Jhaddix.txt` can be referenced as `--pwordlist LFI-Jhaddix`
-
-Recommended source:
+These are deliberately short, for authorised testing and quick smoke runs. For
+real coverage, drop larger lists in this directory and reference them by name
+(without the `.txt`), or pass a full path. A good source is SecLists:
 
 - https://github.com/danielmiessler/SecLists
 
-Do not commit third-party wordlists or sensitive testing data.
+Lists you add here are git-ignored by default (only the shipped starters and
+this README are tracked), so third-party or sensitive lists are not committed.
