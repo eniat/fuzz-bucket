@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from uuid import uuid4
 
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
+from ..runtime import console
 
 log = logging.getLogger(__name__)
 
@@ -173,6 +174,9 @@ class EndpointsPhase (FuzzerPhase):
 
             return results
 
+        modes = [m for m, on in (("paths", self.run_paths), ("params", self.run_params), ("xss-params", self.run_xss_params)) if on]
+        label = "Endpoints [" + ",".join(modes) + "]" if modes else "Endpoints"
+
         ctx.runtime.util.status(f"\n[+] Starting threaded fuzzing on discovered endpoints... \n")
         sessPool = []
         try:
@@ -194,14 +198,17 @@ class EndpointsPhase (FuzzerPhase):
                     sess = sessPool[i % len(sessPool)] if sessPool else None
                     futures.append(executor.submit(fuzzEndpoint, epo, sess))
 
-                for future in as_completed(futures):
-                    try:
-                        resu = future.result()
-                    except Exception:
-                        log.debug("Endpoint future failed", exc_info=True)
-                        continue
-                    if resu:
-                        allVulns.extend(resu)
+                with console.progress(len(futures), label=label) as bar:
+                    for future in as_completed(futures):
+                        try:
+                            resu = future.result()
+                        except Exception:
+                            log.debug("Endpoint future failed", exc_info=True)
+                            bar.update()
+                            continue
+                        if resu:
+                            allVulns.extend(resu)
+                        bar.update()
         # Close sessions and delete the pool
         finally:
             if sessPool:

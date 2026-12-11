@@ -1,0 +1,200 @@
+import os
+import sys
+import shutil
+import threading
+
+# Visual layer: colour, an ASCII banner and a thread safe live progress bar.
+# Everything degrades to plain text when output is not a TTY or when disabled,
+# so piped/CI output stays clean and nothing here touches detection logic.
+
+_COLOR = False
+_PROGRESS = False
+_BANNER = True
+_ACTIVE = None  # the Progress bar currently owning the line, if any
+
+CODES = {
+    "reset": "\x1b[0m",
+    "bold": "\x1b[1m",
+    "dim": "\x1b[2m",
+    "red": "\x1b[31m",
+    "green": "\x1b[32m",
+    "yellow": "\x1b[33m",
+    "blue": "\x1b[34m",
+    "magenta": "\x1b[35m",
+    "cyan": "\x1b[36m",
+    "grey": "\x1b[90m",
+}
+
+
+def _autoColor(stream):
+    # Respect the NO_COLOR convention and only colour a real terminal
+    if os.environ.get("NO_COLOR") is not None:
+        return False
+    return bool(getattr(stream, "isatty", lambda: False)())
+
+
+def configure(color=None, progress=None, banner=True, stream=None):
+    """
+        Decide colour/progress/banner once, from CLI flags and whether stdout
+        is a terminal. color/progress None means auto-detect.
+    """
+    global _COLOR, _PROGRESS, _BANNER
+    stream = stream or sys.stdout
+    isatty = bool(getattr(stream, "isatty", lambda: False)())
+
+    _COLOR = _autoColor(stream) if color is None else bool(color)
+    _PROGRESS = isatty if progress is None else bool(progress)
+    _BANNER = bool(banner) and isatty
+
+
+def colorEnabled():
+    return _COLOR
+
+
+def colorize(text, *styles):
+    """
+        Wrap text in ANSI styles, or return it unchanged when colour is off
+    """
+    if not _COLOR or not styles:
+        return text
+    prefix = "".join(CODES.get(s, "") for s in styles)
+    return f"{prefix}{text}{CODES['reset']}"
+
+
+# Colour per finding type, used by the reporter
+TYPE_STYLES = {
+    "sqli_inj": ("red", "bold"),
+    "sqli_blind": ("red", "bold"),
+    "sqli_potential": ("yellow",),
+    "xss_param": ("magenta", "bold"),
+    "xss_form": ("magenta", "bold"),
+    "xss_stored": ("magenta", "bold"),
+    "xss_dom": ("magenta", "bold"),
+    "path": ("red", "bold"),
+    "param": ("red", "bold"),
+    "interesting": ("cyan",),
+    "interesting_200": ("cyan",),
+}
+
+
+def styleType(typ):
+    return TYPE_STYLES.get((typ or "").lower(), ("yellow",))
+
+
+BANNER = r"""
+   ______              ____
+  / ____/_  __________/_  /___  ___  _____
+ / /_  / / / /_  /_  / / /_  / / _ \/ ___/
+/ __/ / /_/ / / /_/ /_/ / / /_/  __/ /
+/_/    \__,_/ /___/___/_/ /___/\___/_/
+"""
+
+
+def banner(version="", tagline="integrated crawler-fuzzer"):
+    """
+        Return the ASCII banner (coloured if enabled, empty if suppressed)
+    """
+    if not _BANNER:
+        return ""
+    art = colorize(BANNER.strip("\n"), "cyan", "bold")
+    sub = colorize(f"  {tagline}  v{version}".rstrip(), "grey")
+    return f"\n{art}\n{sub}\n"
+
+
+def printBanner(version="", stream=None):
+    text = banner(version)
+    if text:
+        (stream or sys.stdout).write(text + "\n")
+        (stream or sys.stdout).flush()
+
+
+def emit(text, stream=None):
+    """
+        Print a status line. If a progress bar owns the terminal line, print
+        above it and redraw so the two never fight.
+    """
+    active = _ACTIVE
+    if active is not None and active.enabled:
+        active.log(text)
+        return
+    (stream or sys.stdout).write(text + "\n")
+    (stream or sys.stdout).flush()
+
+
+class Progress:
+    """
+        A single live progress bar. Thread safe: workers can log through it
+        while it advances. A disabled bar is a quiet no-op.
+    """
+
+    def __init__(self, total, label="", enabled=False, stream=None):
+        self.total = max(0, int(total or 0))
+        self.done = 0
+        self.label = label
+        self.enabled = bool(enabled) and self.total > 0
+        self.stream = stream or sys.stdout
+        self.lock = threading.RLock()
+
+    # context manager so the active bar is always cleared on exit
+    def __enter__(self):
+        global _ACTIVE
+        _ACTIVE = self
+        self._render()
+        return self
+
+    def __exit__(self, *exc):
+        global _ACTIVE
+        self.close()
+        if _ACTIVE is self:
+            _ACTIVE = None
+        return False
+
+    def update(self, n=1):
+        with self.lock:
+            self.done += n
+            self._render()
+
+    def setLabel(self, label):
+        with self.lock:
+            self.label = label
+            self._render()
+
+    def log(self, msg):
+        with self.lock:
+            if self.enabled:
+                self.stream.write("\r\x1b[K")
+            self.stream.write(msg + "\n")
+            self._render()
+            self.stream.flush()
+
+    def close(self):
+        with self.lock:
+            if self.enabled:
+                self.stream.write("\r\x1b[K")
+                self.stream.flush()
+
+    def _render(self):
+        if not self.enabled:
+            return
+        width = shutil.get_terminal_size((80, 20)).columns
+        total = self.total or 1
+        frac = max(0.0, min(1.0, self.done / total))
+        suffix = f" {int(frac * 100):3d}% ({self.done}/{self.total})"
+
+        # Give the label priority, then fit the bar in what is left
+        barw = max(8, min(40, width - len(suffix) - 20))
+        room = max(0, width - barw - len(suffix) - 4)
+        label = (self.label or "")[:room]
+
+        filled = int(barw * frac)
+        bar = colorize("#" * filled + "-" * (barw - filled), "green")
+        line = f"{label} |{bar}|{suffix}"
+        self.stream.write("\r\x1b[K" + line)
+        self.stream.flush()
+
+
+def progress(total, label=""):
+    """
+        Build a Progress honouring the configured enabled state
+    """
+    return Progress(total, label=label, enabled=_PROGRESS)

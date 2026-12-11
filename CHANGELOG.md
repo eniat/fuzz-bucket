@@ -9,6 +9,17 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Phase 2 - terminal UI
+- ASCII banner on startup, with version.
+- Colour-coded output: findings coloured by class, status markers and the run
+  summary highlighted. Honours `NO_COLOR` and auto-disables when output is not
+  a terminal.
+- Live per-phase progress bar (endpoint and form fuzzing) that advances as
+  targets complete; per-thread log lines print cleanly above it.
+- New flags: `--no-color`, `--no-progress`, `--no-banner`.
+- New `runtime/console.py`; all of it degrades to the previous plain text when
+  not attached to a TTY, so piped and file/JSON output is unchanged.
+
 ### Phase 1 - generalise the engine (de-overfit)
 - Removed the DVWA/bWAPP tailoring so discovery and detection are general:
   - `skipped_fields` reduced to a small generic set (anti-CSRF tokens, captcha,

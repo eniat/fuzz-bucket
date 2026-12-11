@@ -6,6 +6,7 @@ from urllib.parse import urljoin
 from uuid import uuid4
 
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
+from ..runtime import console
 
 log = logging.getLogger(__name__)
 
@@ -147,6 +148,9 @@ class FormsPhase (FuzzerPhase):
 
             return results
 
+        modes = [m for m, on in (("xss-forms", self.run_xss_forms), ("xss-stored", self.run_xss_stored), ("sqli", self.run_sqli), ("sqli-blind", self.run_sqli_b)) if on]
+        label = "Forms [" + ",".join(modes) + "]" if modes else "Forms"
+
         ctx.runtime.util.status(f"\n[+] Starting threaded fuzzing on discovered Forms... \n")
         sessPool = []
         try:
@@ -169,14 +173,17 @@ class FormsPhase (FuzzerPhase):
                     sess = sessPool[i % len(sessPool)] if sessPool else None
                     futures.append(executor.submit(fuzzForm, form, sess))
 
-                for future in as_completed(futures):
-                    try:
-                        res = future.result()
-                    except Exception:
-                        log.debug("Form future failed", exc_info=True)
-                        continue
-                    if res:
-                        allVulns.extend(res)
+                with console.progress(len(futures), label=label) as bar:
+                    for future in as_completed(futures):
+                        try:
+                            res = future.result()
+                        except Exception:
+                            log.debug("Form future failed", exc_info=True)
+                            bar.update()
+                            continue
+                        if res:
+                            allVulns.extend(res)
+                        bar.update()
         # Close sessions and delete the pool
         finally:
             if sessPool:

@@ -3,8 +3,10 @@ import logging
 
 from urllib.parse import urlparse
 
+from .. import __version__
 from ..core.utility import get_cfg
 from ..runtime import throttle
+from ..runtime import console
 from ..adapters.auth_default import DefaultAuth
 from ..adapters.util_default import DefaultUtil
 from ..adapters.base_default import DefaultBase
@@ -115,9 +117,11 @@ def printSummary(appCtx, startTime):
     rps = (snap["requests"] / elapsed) if elapsed > 0 else 0.0
 
     appCtx.util.status(
-        "\n[+] Run summary: %d requests in %.1fs (%.1f req/s), "
-        "%d retries, %d throttled (429/503), %d network errors"
-        % (snap["requests"], elapsed, rps, snap["retries"], snap["throttled"], snap["errors"])
+        console.colorize(
+            "\n[+] Run summary: %d requests in %.1fs (%.1f req/s), "
+            "%d retries, %d throttled (429/503), %d network errors"
+            % (snap["requests"], elapsed, rps, snap["retries"], snap["throttled"], snap["errors"]),
+            "green", "bold")
     )
 
 
@@ -133,6 +137,13 @@ def run(args):
         headers=parseHeaders(getattr(args, "header", None)),
         cookies=parseCookies(getattr(args, "cookie", None)),
     )
+
+    console.configure(
+        color=False if getattr(args, "no_color", False) else None,
+        progress=False if getattr(args, "no_progress", False) else None,
+        banner=not getattr(args, "no_banner", False),
+    )
+    console.printBanner(__version__)
 
     if args.log:
         setupLogging(

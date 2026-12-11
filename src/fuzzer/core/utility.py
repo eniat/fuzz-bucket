@@ -406,6 +406,8 @@ def status (msg, *args):
     if isConfigured:
         logging.getLogger("status").info(text)
 
-    # If not then print to console so user can see
+    # If not then print to console so user can see (routed through the console
+    # layer so it prints cleanly above an active progress bar)
     if not isConfigured or not hasConsole:
-        print(text, flush=True)
+        from ..runtime import console
+        console.emit(text)

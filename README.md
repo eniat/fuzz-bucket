@@ -40,6 +40,7 @@ Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzz
 - **Clean output**: terminal + optional JSON. Smart **duplicate collapsing** across findings.
 - **Auth-friendly**: basic HTTP auth + Selenium login path supported, with login-form field **auto-detection** (no per-target selector editing).
 - **General-purpose by default**: field discovery and skip rules are generic, not tuned to any one app; `--fuzz-all-fields` removes the skip list entirely.
+- **Readable terminal UI**: ASCII banner, colour-coded findings and a live per-phase progress bar that log messages print cleanly above. All auto-disable when piped, so JSON/file output stays clean.
 
 ---
 
@@ -284,6 +285,7 @@ Below are the most commonly used flags:
 - Output & behavior
   - `--output-to-file` (save console output to file too)
   - `--output-to-json` (emit machine-readable JSON)
+  - `--no-color`, `--no-progress`, `--no-banner` (plain output; colour and the live progress bar auto-disable when output is not a terminal)
   - `--report-all` (include “interesting” 200s and potential SQL)
   - `--bail-on-hit` (stop a given thread early on the first confirmed vulnerability)
 - Auth

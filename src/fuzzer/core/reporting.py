@@ -77,13 +77,15 @@ def fuzzerPrint(vulnerabilities: List[Finding], output_to_file= False, filename=
         Prints fuzzer results to console and file
     """
     if vulnerabilities:
-        print("\n[+] Vulnerabilities discovered:")
+        from ..runtime import console
+        print(console.colorize("\n[+] Vulnerabilities discovered:", "green", "bold"))
 
         for vuln in vulnerabilities:
             if vuln.type == "interesting_200":
-                print(f"  - [INTERESTING 200] {vuln.url}")
+                tag = console.colorize("[INTERESTING 200]", *console.styleType(vuln.type))
             else:
-                print(f"  - [{vuln.type.upper()}] {vuln.url}")
+                tag = console.colorize(f"[{vuln.type.upper()}]", *console.styleType(vuln.type))
+            print(f"  - {tag} {console.colorize(vuln.url, 'bold')}")
             print(f"    Payload:       {vuln.payload}")
             print(f"    Status Code:   {vuln.status_code if vuln.status_code is not None else 'N/A'}")
             print(f"    Indicator Hit: {vuln.indicator or 'N/A'}")
@@ -125,7 +127,8 @@ def fuzzerPrint(vulnerabilities: List[Finding], output_to_file= False, filename=
 
                     f.write("-" * 50 + "\n")
     else:
-        print("[-] No vulnerabilities found.")
+        from ..runtime import console
+        print(console.colorize("[-] No vulnerabilities found.", "yellow"))
 
 def crawlerJson(endpoints, forms, output_to_json=False, filename="crawler-output.json"):
     """
