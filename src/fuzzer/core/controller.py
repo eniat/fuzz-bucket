@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 from .. import __version__
 from ..core.utility import get_cfg
+from ..core import targeting
 from ..runtime import throttle
 from ..runtime import console
 from ..adapters.auth_default import DefaultAuth
@@ -157,6 +158,99 @@ def printSummary(appCtx, startTime):
     )
 
 
+def _split_params(value):
+    if not value:
+        return None
+    out = []
+    for chunk in value:
+        out.extend(p.strip() for p in chunk.split(",") if p.strip())
+    return out or None
+
+
+def _build_phases(args, wlPathsParams, wlXss, wlSqli):
+    """
+        The ordered phase list for a run (shared by crawl and targeted modes)
+    """
+    phases = []
+
+    if getattr(args, "all", False):
+        phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=False, run_sqli_b=True, wordlistXss=wlXss, wordlistSqli=wlSqli))
+        phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=True, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
+        phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=True, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
+        phases.append(FormsPhase(run_xss_forms=True, run_xss_stored=False, run_sqli=False, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
+        phases.append(DomXSSPhase())
+        phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=True, run_sqli=False, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
+        phases.append(EndpointsPhase(run_paths=True, run_params=False, run_xss_params=False, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
+        phases.append(EndpointsPhase(run_paths=False, run_params=True, run_xss_params=False, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
+        return phases
+
+    if args.fuzz_paths or args.fuzz_params or args.xss_params:
+        phases.append(EndpointsPhase(
+            run_paths=args.fuzz_paths, run_params=args.fuzz_params, run_xss_params=args.xss_params,
+            wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
+
+    if args.xss_forms or args.xss_stored or args.fuzz_sqli or args.fuzz_sqli_b:
+        phases.append(FormsPhase(
+            run_xss_forms=args.xss_forms, run_xss_stored=args.xss_stored,
+            run_sqli=args.fuzz_sqli, run_sqli_b=args.fuzz_sqli_b,
+            wordlistXss=wlXss, wordlistSqli=wlSqli))
+
+    if args.xss_dom:
+        phases.append(DomXSSPhase())
+
+    return phases
+
+
+def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
+    """
+        Filter forms, build the phase context and run the selected phases.
+        Shared by the crawler path and the no-crawl targeted path so both get
+        the same fuzzers, dedup, progress bar, proxy and throttle.
+    """
+    wlPathsParams, wlXss, wlSqli = wordlists
+
+    filteredForms = [
+        f for f in forms
+        if any(appCtx.util.is_fuzzable_field(field) for field in f.get("formFields", []))
+    ]
+
+    if not endpoints and not forms:
+        appCtx.util.status("[-] No endpoints or forms to fuzz.")
+        if not (args.xss_forms or args.xss_stored or args.xss_dom or args.fuzz_sqli or getattr(args, "all", False)):
+            return
+
+    phaseCtx = PhaseContext(
+        args=args, cfg=appCtx.cfg, endpoints=endpoints, forms=filteredForms,
+        rawForms=rawForms, baseUrl=base, shared={}, log=log, runtime=appCtx,
+    )
+
+    phases = _build_phases(args, wlPathsParams, wlXss, wlSqli)
+    if not phases:
+        appCtx.util.status("[-] No phases selected to run")
+        return
+
+    allVulnerabilities = []
+    for phase in phases:
+        try:
+            phase.prepare(phaseCtx)
+            out = phase.run(phaseCtx) or []
+        except Exception:
+            log.debug("Phase failed", exc_info=True)
+            out = []
+        finally:
+            try:
+                phase.teardown(phaseCtx)
+            except Exception:
+                log.debug("Phase teardown failed", exc_info=True)
+        if out:
+            allVulnerabilities.extend(out)
+
+    allVulnerabilities = appCtx.util.collapse_duplicates(allVulnerabilities)
+    appCtx.repo.fuzzer_print(allVulnerabilities, output_to_file=args.output_to_file)
+    if args.output_to_json:
+        appCtx.repo.fuzzer_json(allVulnerabilities, output_to_json=True)
+
+
 def run(args):
     appCtx = build_ctx(args)
     cfg = appCtx.cfg
@@ -164,11 +258,26 @@ def run(args):
     # CLI overrides and the shared request throttle must be set before any
     # session is created by a crawler or fuzzer.
     applyOverrides(cfg, args)
-    throttle.configure(
-        cfg,
-        headers=parseHeaders(getattr(args, "header", None)),
-        cookies=parseCookies(getattr(args, "cookie", None)),
-    )
+
+    # A raw request file (-r) seeds the target plus its headers and cookies.
+    # CLI --header/--cookie win over the file's values.
+    headers = parseHeaders(getattr(args, "header", None))
+    cookies = parseCookies(getattr(args, "cookie", None))
+    args._reqspec = None
+    if getattr(args, "request", None):
+        try:
+            with open(args.request, "r", encoding="utf-8", errors="ignore") as f:
+                args._reqspec = targeting.parse_raw_request(
+                    f.read(), default_scheme=("https" if getattr(args, "ssl", False) else "http"))
+            headers = {**args._reqspec.headers, **headers}
+            cookies = {**args._reqspec.cookies, **cookies}
+            if not args.start_url:
+                args.start_url = args._reqspec.url
+        except Exception as e:
+            appCtx.util.status(f"[!] Failed to read request file {args.request}: {e}")
+            return
+
+    throttle.configure(cfg, headers=headers, cookies=cookies)
 
     console.configure(
         color=False if getattr(args, "no_color", False) else None,
@@ -277,8 +386,6 @@ def _dispatch(args, appCtx):
 
     if args.use_crawler:
 
-        allVulnerabilities = []
-
         appCtx.util.status("\n[+] Using crawler to discover endpoints and forms...")
 
         crawler = appCtx.craw.create(
@@ -298,123 +405,39 @@ def _dispatch(args, appCtx):
         if args.output_to_json:
             appCtx.repo.crawler_json(endpoints, forms, output_to_json=True)
 
-        rawForms = forms[:]
-
-        filteredForms  = [
-            f for f in forms
-            if any(appCtx.util.is_fuzzable_field(field) for field in f.get("formFields", []))
-        ]
-
-        if not endpoints and not forms:
-
-            appCtx.util.status("[-] No endpoints or forms found by crawler.")
-            if not (args.xss_forms or args.xss_stored or args.xss_dom or args.fuzz_sqli or getattr(args, "all", False)):
-                return
-
         # Derive base url for relative links
         parsed = urlparse(args.start_url)
         base = f"{parsed.scheme}://{parsed.netloc}"
 
         appCtx.util.status(f"[+] Beginning fuzzing... \n")
 
-        # Build shared context
-        shared = {}
-        phaseCtx = PhaseContext(
-            args=args,
-            cfg=appCtx.cfg,
-            endpoints=endpoints,
-            forms=filteredForms,
-            rawForms=rawForms,
-            baseUrl=base,
-            shared=shared,
-            log=log,
-            runtime= appCtx
-        )
-
-        def seqPhases(arg):
-
-            phases= []
-
-            # Sequential run for --all
-            if getattr(arg, "all", False):
-
-                # SQLi blind
-                phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=False, run_sqli_b=True, wordlistXss=wordlistXss, wordlistSqli=wordlistSqli))
-                # SQLi content
-                phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=True, run_sqli_b=False, wordlistXss=wordlistXss, wordlistSqli=wordlistSqli))
-                # XSS params
-                phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=True, wordlistPathsParams=wordlistPathsParams, wordlistXss=wordlistXss))
-                # XSS forms
-                phases.append(FormsPhase(run_xss_forms=True, run_xss_stored=False, run_sqli=False, run_sqli_b=False, wordlistXss=wordlistXss, wordlistSqli=wordlistSqli))
-                # XSS DOM
-                phases.append(DomXSSPhase())
-                # XSS Stored
-                phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=True, run_sqli=False, run_sqli_b=False, wordlistXss=wordlistXss, wordlistSqli=wordlistSqli))
-                # Path traversal
-                phases.append(EndpointsPhase(run_paths=True, run_params=False, run_xss_params=False,wordlistPathsParams=wordlistPathsParams, wordlistXss=wordlistXss))
-                # Param fuzzing
-                phases.append(EndpointsPhase(run_paths=False, run_params=True, run_xss_params=False, wordlistPathsParams=wordlistPathsParams, wordlistXss=wordlistXss))
-
-                return phases
-
-            # Or run only selected
-            if arg.fuzz_paths or arg.fuzz_params or arg.xss_params:
-                phases.append(EndpointsPhase(
-                    run_paths=arg.fuzz_paths,
-                    run_params=arg.fuzz_params,
-                    run_xss_params=arg.xss_params,
-                    wordlistPathsParams=wordlistPathsParams,
-                    wordlistXss=wordlistXss
-                ))
-
-            if arg.xss_forms or arg.xss_stored or arg.fuzz_sqli or arg.fuzz_sqli_b:
-                phases.append(FormsPhase(
-                    run_xss_forms=arg.xss_forms,
-                    run_xss_stored=arg.xss_stored,
-                    run_sqli=arg.fuzz_sqli,
-                    run_sqli_b=arg.fuzz_sqli_b,
-                    wordlistXss=wordlistXss,
-                    wordlistSqli=wordlistSqli
-                ))
-
-            if arg.xss_dom:
-                phases.append(DomXSSPhase())
-
-            return phases
-
-        selected = seqPhases(args)
-
-        if not selected:
-            appCtx.util.status("[-] No phases selected to run")
-            return
-
-        out = []
-        for phase in selected:
-
-            try:
-                phase.prepare(phaseCtx)
-                out = phase.run(phaseCtx) or []
-
-            except Exception:
-                log.debug("Phase failed", exc_info=True)
-                out = []
-
-            finally:
-                try:
-                    phase.teardown(phaseCtx)
-                except Exception:
-                    log.debug("Phase teardown failed", exc_info=True)
-            if out:
-                allVulnerabilities.extend(out)
-
-        allVulnerabilities = appCtx.util.collapse_duplicates(allVulnerabilities)
-        appCtx.repo.fuzzer_print(allVulnerabilities, output_to_file=args.output_to_file)
-
-        if args.output_to_json:
-            appCtx.repo.fuzzer_json(allVulnerabilities, output_to_json=True)
+        run_phases(appCtx, args, endpoints, forms, forms[:], base,
+                   (wordlistPathsParams, wordlistXss, wordlistSqli))
         return
 
-    # Fuzz a single target
+    # No crawler. If the URL carries an explicit FUZZ marker, use the legacy
+    # single-point mode below; otherwise aim at the target's own params/body.
+    hasFuzz = bool(args.start_url) and "FUZZ" in args.start_url
+
+    if not hasFuzz:
+        spec = getattr(args, "_reqspec", None) or targeting.spec_from_args(args)
+        onlyParams = _split_params(getattr(args, "param", None))
+        if onlyParams:
+            # Explicit targeting means fuzz exactly what was named, even tokens
+            appCtx.cfg["fuzz"]["fuzz_all_fields"] = True
+        endpoints, forms, base = targeting.build_targets(spec, onlyParams=onlyParams)
+
+        if not endpoints and not forms:
+            appCtx.util.status("[-] No parameters to target. Provide a URL with a query string, "
+                               "--data, or -r a request file (or put FUZZ in the URL for a single marker).")
+            return
+
+        appCtx.util.status(f"[+] Targeting {spec.method} {spec.url}\n")
+        run_phases(appCtx, args, endpoints, forms, forms[:], base,
+                   (wordlistPathsParams, wordlistXss, wordlistSqli))
+        return
+
+    # Legacy single-URL FUZZ marker mode
     if args.xss_params:
 
         fuzzer = appCtx.fuzz.create(

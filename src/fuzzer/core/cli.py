@@ -8,11 +8,16 @@ def buildParser():
     parser = argparse.ArgumentParser(description="Run with specified settings")
 
     parser.add_argument("--version", action="version", version=f"fuzzer {__version__}")
-    parser.add_argument("start_url", help="The starting URL")
+    parser.add_argument("start_url", nargs="?", help="The target URL (optional when -r/--request is given)")
+    parser.add_argument("-r","--request", type=str, default=None, help="Raw HTTP request file to target (Burp 'Copy to file'), no crawl")
+    parser.add_argument("--data", type=str, default=None, help="Request body to target, e.g. 'user=a&pass=b' (implies POST)")
+    parser.add_argument("-X","--method", type=str, default=None, help="HTTP method for targeted mode (default GET, or POST with --data)")
+    parser.add_argument("-p","--param", action="append", default=None, metavar="NAME", help="Only fuzz these params/fields. Repeatable or comma-separated")
+    parser.add_argument("--ssl", action="store_true", help="Use https for a raw request file without an absolute URL")
     parser.add_argument("-c","--use-crawler", action="store_true", help="Use crawler to discover paths before fuzzing")
     parser.add_argument("-m","--crawler-mode", choices=["static", "dynamic", "both"], default="both",help="Crawling mode. Default = both")
     parser.add_argument("-n","--max-pages", type=int, default=50, help="Max pages to crawl")
-    parser.add_argument("-r","--rate-limit", type=float, default=None,help="Minimum delay in seconds between requests per host (crawl and fuzz). Default = config")
+    parser.add_argument("--rate-limit", type=float, default=None,help="Minimum delay in seconds between requests per host (crawl and fuzz). Default = config")
     parser.add_argument("--max-rps", type=float, default=None, help="Cap requests per second per host. Overrides --rate-limit if stricter")
     parser.add_argument("--max-workers", type=int, default=None, help="Override the concurrency pool size")
     parser.add_argument("--retries", type=int, default=None, help="Retries for dropped connections and 429/503 responses")
@@ -25,7 +30,7 @@ def buildParser():
     parser.add_argument("--cookie", action="append", default=None, metavar="K=V", help="Extra cookie sent on every request. Repeatable")
     parser.add_argument("-H","--no-headless", action="store_true", help="Run browser in headless")
     parser.add_argument("-f","--fuzz-paths", action="store_true", help="Enable path traversal fuzzing")
-    parser.add_argument("-p","--fuzz-params", action="store_true", help="Enable parameter fuzzing. (requires FUZZ in url)")
+    parser.add_argument("--fuzz-params", action="store_true", help="Enable parameter (traversal) fuzzing of query values")
     parser.add_argument("-x","--xss-params", action="store_true", help="Enable XSS parameter fuzzing. (requires FUZZ in url)")
     parser.add_argument("-F","--xss-forms", action="store_true", help="Enable XSS form fuzzing. (requires crawler to be used)")
     parser.add_argument("-S","--xss-stored", action="store_true",help="Enable stored XSS fuzzing. (requires crawler to be used)")
@@ -64,6 +69,8 @@ def buildParser():
 def main():
     parser = buildParser()
     args = parser.parse_args()
+    if not args.start_url and not args.request:
+        parser.error("a target URL is required (or use -r/--request with a request file)")
     run(args)
 
 if __name__ == "__main__":

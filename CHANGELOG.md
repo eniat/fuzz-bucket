@@ -9,6 +9,25 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Phase 3b - targeted mode (aim it like sqlmap)
+- No-crawl targeting: point the tool at a single endpoint, a `--data` body, or a
+  raw HTTP request file and it fuzzes exactly that, running the full phase
+  pipeline (so proxy, throttle, dedup and the progress bar all apply).
+- `-r/--request FILE` loads a captured request (Burp "Copy to file"), including
+  its method, URL, headers and cookies; `--ssl` forces https when the saved
+  request has no absolute URL.
+- `-p/--param NAME` restricts fuzzing to named params/fields (across query and
+  body); repeatable or comma-separated. Explicit `-p` targets are always fuzzed,
+  even token-like names.
+- `--data` and `-X/--method` for curl/sqlmap-style body targeting.
+- The target URL is now optional when `-r/--request` is given.
+- Internals: controller refactored so the crawler and targeted paths share one
+  `run_phases`; new `core/targeting.py`.
+- Flag change to match sqlmap muscle memory: `-r` now means `--request` (was a
+  short for `--rate-limit`) and `-p` means `--param` (was a short for
+  `--fuzz-params`). The long options `--rate-limit` and `--fuzz-params` are
+  unchanged.
+
 ### Phase 3a - proxy support
 - `--proxy URL` routes every request (crawl, baseline, probe, fuzz) through an
   intercepting proxy such as Burp or ZAP, sitting behind the shared throttle.

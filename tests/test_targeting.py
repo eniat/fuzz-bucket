@@ -1,0 +1,93 @@
+"""
+    Tests for no-crawl targeting: raw request parsing and target synthesis.
+"""
+from argparse import Namespace
+
+from fuzzer.core import targeting
+
+
+def test_parse_get_request_with_query_and_cookies():
+    raw = (
+        "GET /item?id=1&q=x HTTP/1.1\r\n"
+        "Host: target.tld\r\n"
+        "Cookie: PHPSESSID=abc; theme=dark\r\n"
+        "User-Agent: burp\r\n"
+        "\r\n"
+    )
+    spec = targeting.parse_raw_request(raw)
+    assert spec.method == "GET"
+    assert spec.url == "http://target.tld/item?id=1&q=x"
+    assert set(spec.query_params) == {"id", "q"}
+    assert spec.body_params == []
+    assert spec.cookies == {"PHPSESSID": "abc", "theme": "dark"}
+    assert spec.headers.get("User-Agent") == "burp"
+    # Host/Cookie are not forwarded as generic headers
+    assert "Host" not in spec.headers and "Cookie" not in spec.headers
+
+
+def test_parse_post_form_body():
+    raw = (
+        "POST /login HTTP/1.1\n"
+        "Host: t\n"
+        "Content-Type: application/x-www-form-urlencoded\n"
+        "\n"
+        "username=admin&password=secret"
+    )
+    spec = targeting.parse_raw_request(raw)
+    assert spec.method == "POST"
+    assert spec.url == "http://t/login"
+    assert set(spec.body_params) == {"username", "password"}
+
+
+def test_parse_https_via_default_scheme_and_absolute_uri():
+    raw = "GET https://x.tld/a?b=1 HTTP/1.1\nHost: x.tld\n\n"
+    assert targeting.parse_raw_request(raw).url == "https://x.tld/a?b=1"
+    raw2 = "GET /a HTTP/1.1\nHost: x.tld\n\n"
+    assert targeting.parse_raw_request(raw2, default_scheme="https").url == "https://x.tld/a"
+
+
+def test_parse_missing_host_relative_path_errors():
+    try:
+        targeting.parse_raw_request("GET /a HTTP/1.1\n\n")
+        assert False, "expected ValueError"
+    except ValueError:
+        pass
+
+
+def test_spec_from_args_get_and_post():
+    get = targeting.spec_from_args(Namespace(start_url="http://t/s?x=1&y=2", data=None, method=None))
+    assert get.method == "GET"
+    assert set(get.query_params) == {"x", "y"}
+
+    post = targeting.spec_from_args(Namespace(start_url="http://t/login", data="u=a&p=b", method=None))
+    assert post.method == "POST"
+    assert set(post.body_params) == {"u", "p"}
+
+
+def test_build_targets_get_reuses_query_for_form():
+    spec = targeting.RequestSpec(method="GET", url="http://t/s?x=1&y=2",
+                                 query_params=["x", "y"])
+    endpoints, forms, base = targeting.build_targets(spec)
+    assert base == "http://t"
+    assert endpoints[0]["params"] == ["x", "y"]
+    assert endpoints[0]["url"] == "http://t/s"
+    # GET target still gets a form so SQLi/XSS-form can run on the query params
+    assert forms[0]["method"] == "GET"
+    assert forms[0]["formFields"] == ["x", "y"]
+
+
+def test_build_targets_post_uses_body_for_form():
+    spec = targeting.RequestSpec(method="POST", url="http://t/login",
+                                 body_params=["username", "password"])
+    endpoints, forms, base = targeting.build_targets(spec)
+    assert endpoints == []  # no query params
+    assert forms[0]["method"] == "POST"
+    assert forms[0]["formFields"] == ["password", "username"]
+
+
+def test_build_targets_param_filter():
+    spec = targeting.RequestSpec(method="POST", url="http://t/login",
+                                 query_params=["ref"], body_params=["username", "password"])
+    endpoints, forms, base = targeting.build_targets(spec, onlyParams=["username"])
+    assert forms[0]["formFields"] == ["username"]
+    assert endpoints == []  # 'ref' filtered out

@@ -40,6 +40,7 @@ Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzz
 - **Clean output**: terminal + optional JSON. Smart **duplicate collapsing** across findings.
 - **Auth-friendly**: basic HTTP auth + Selenium login path supported, with login-form field **auto-detection** (no per-target selector editing).
 - **General-purpose by default**: field discovery and skip rules are generic, not tuned to any one app; `--fuzz-all-fields` removes the skip list entirely.
+- **Targeted mode**: aim it at a single endpoint, a `--data` body, or a captured Burp request (`-r`), and narrow to named params with `-p`, no crawl required (sqlmap-style).
 - **Readable terminal UI**: ASCII banner, colour-coded findings and a live per-phase progress bar that log messages print cleanly above. All auto-disable when piped, so JSON/file output stays clean.
 
 ---
@@ -154,23 +155,41 @@ fuzz https://target.tld --use-crawler --swordlist sql --fuzz-sqli-b
 fuzz https://target.tld --use-crawler --all --swordlist sql --xwordlist XSS-Jhaddix --pwordlist LFI-Jhaddix --proxy http://127.0.0.1:8080 --insecure
 ```
 
-### Single-URL mode (no crawler)
+### Targeted mode (no crawler, aim it like sqlmap)
 
-When you **don’t** use `--use-crawler`, param fuzzers expect a **`FUZZ` placeholder** in your URL query:
+Without `--use-crawler` the tool targets exactly what you point it at, no crawl.
+It takes the injection points from the URL's query string, a `--data` body, or a
+raw request file, and `-p/--param` narrows them to specific names.
 
-**Param traversal (single URL)**
+**A single endpoint's query params (SQLi)**
+
+```bash
+fuzz "https://target.tld/item?id=1&cat=2" --fuzz-sqli --swordlist sql -p id
+```
+
+**A POST body (XSS in forms)**
+
+```bash
+fuzz https://target.tld/login --data "username=a&password=b" --xss-forms --xwordlist XSS-Jhaddix
+```
+
+**A captured Burp request (`sqlmap -r` style)**
+
+```bash
+# save the request from Burp with "Copy to file", then:
+fuzz -r request.txt -p id --fuzz-sqli --swordlist sql
+# add --ssl if the saved request has no absolute URL and the target is https
+```
+
+You can still use an explicit `FUZZ` marker for a single injection point:
 
 ```bash
 fuzz "https://target.tld/download?file=FUZZ" --pwordlist LFI-Jhaddix --fuzz-params
 ```
 
-**XSS in params (single URL)**
-
-```bash
-fuzz "https://target.tld/search?q=FUZZ" --xwordlist XSS-Jhaddix --xss-params
-```
-
-> With the crawler enabled, the controller builds `?param=FUZZ` for you automatically. Without the crawler, you must include `FUZZ` yourself.
+> Flag note: to match sqlmap, `-r` now means `--request` and `-p` means
+> `--param`. The long forms `--rate-limit` and `--fuzz-params` are unchanged;
+> only those two short flags were reassigned.
 
 ---
 
@@ -264,6 +283,12 @@ Below are the most commonly used flags:
   - `--crawler-mode (static, dynamic)`
   - `--max-pages N`
   - `--no-headless` (for Selenium runs)
+- Targeting (no crawl)
+  - `-r/--request FILE` (raw HTTP request to target, Burp "Copy to file")
+  - `--data "a=b&c=d"` (request body, implies POST)
+  - `-X/--method METHOD`
+  - `-p/--param NAME` (only fuzz these params/fields; repeatable or comma-separated)
+  - `--ssl` (use https for a request file without an absolute URL)
 - Rate limiting & resilience
   - `--rate-limit FLOAT` (minimum seconds between requests per host, crawl and fuzz)
   - `--max-rps FLOAT` (cap requests per second per host; wins over `--rate-limit` if stricter)
