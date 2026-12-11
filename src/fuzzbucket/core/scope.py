@@ -3,29 +3,32 @@ import logging
 
 log = logging.getLogger(__name__)
 
-# Links/forms that log you out or otherwise destroy the session. Always avoided
-# by the crawler so an authenticated run does not log itself out.
-LOGOUT_RE = re.compile(r"(?i)(log[\-_]?out|sign[\-_]?out|logoff)")
-
-# State-changing surfaces skipped in --safe mode so the tool does not, for
-# example, submit a change-password form hundreds of times on a client app.
-STATE_RE = re.compile(
-    r"(?i)(log[\-_]?out|sign[\-_]?out|logoff|delete|destroy|remove|drop|purge|"
-    r"reset|password|passwd|setup|install|register|deactivate|disable|unsubscribe|"
-    r"/update|confirm|approve|revoke|grant)"
+# Excluded by default on every run, so the tool does not log itself out or
+# hammer destructive/state-changing endpoints (change-password, delete, ...).
+# Matched against the URL and, for forms, the field names. Override a specific
+# case with --allow.
+DEFAULT_EXCLUDE = re.compile(
+    r"(?i)(log[\-_]?out|sign[\-_]?out|logoff|delete|destroy|\bremove\b|\bdrop\b|"
+    r"reset|password|passwd|setup|install|deactivate|unsubscribe)"
 )
 
 
 class Scope:
     """
-        Decides which URLs and forms are in scope to touch. Keeps the tool from
-        wandering off-target or hitting dangerous, state-changing endpoints.
+        Decides which URLs and forms are in scope to touch.
+
+        - scope:   allowlist; if set, only matching URLs are touched.
+        - exclude: extra denylist patterns, on top of the built-in defaults.
+        - allow:   re-permit patterns that the defaults/denylist would block.
+        - safe:    never submit a crawler-found POST form unless --allow-ed.
     """
 
-    def __init__(self, include=None, exclude=None, safe=False):
-        self.include = self._compile(include)
+    def __init__(self, scope=None, exclude=None, allow=None, safe=False, use_default_exclude=True):
+        self.scope = self._compile(scope)
         self.exclude = self._compile(exclude)
+        self.allow = self._compile(allow)
         self.safe = bool(safe)
+        self.default_exclude = DEFAULT_EXCLUDE if use_default_exclude else None
 
     @staticmethod
     def _compile(patterns):
@@ -37,40 +40,49 @@ class Scope:
                 log.warning("Ignoring bad scope regex %r: %s", p, e)
         return out
 
+    def _allowed_override(self, text):
+        return any(r.search(text) for r in self.allow)
+
     def allows_url(self, url):
         """
-            True if url passes the include (if any) and exclude filters.
+            Whether this URL may be touched at all (crawl or fuzz).
         """
         url = url or ""
-        if self.include and not any(r.search(url) for r in self.include):
+        if self._allowed_override(url):
+            return True
+        if self.scope and not any(r.search(url) for r in self.scope):
+            return False
+        if self.default_exclude is not None and self.default_exclude.search(url):
             return False
         if any(r.search(url) for r in self.exclude):
             return False
         return True
 
+    # The crawler and the endpoint fuzzers share the URL gate
+    crawl_allows = allows_url
+    fuzz_allows_endpoint = allows_url
+
     def is_logout(self, url):
-        return bool(LOGOUT_RE.search(url or ""))
+        return bool(re.search(r"(?i)(log[\-_]?out|sign[\-_]?out|logoff)", url or ""))
 
-    def is_state_changing(self, form):
+    def fuzz_allows_form(self, form):
         """
-            A POST form whose action URL or field names look like they change
-            state. Used only to decide what --safe skips.
+            Whether a discovered form may be submitted/fuzzed. Honours the URL
+            gate, the denylist against field names, and --safe.
         """
-        if (form.get("method") or "GET").upper() != "POST":
-            return False
         url = form.get("url", "") or ""
-        fields = " ".join(form.get("formFields", []) or [])
-        return bool(STATE_RE.search(url) or STATE_RE.search(fields))
+        fieldsText = " ".join(form.get("formFields", []) or [])
 
-    def crawl_allows(self, url):
-        """
-            Crawler gate: in scope, and never a logout link. In --safe, also
-            skip anything that looks state-changing.
-        """
+        if self._allowed_override(url) or self._allowed_override(fieldsText):
+            return True
         if not self.allows_url(url):
             return False
-        if self.is_logout(url):
+        # Denylist also applies to the field names (catches new_password etc.)
+        if self.default_exclude is not None and self.default_exclude.search(fieldsText):
             return False
-        if self.safe and STATE_RE.search(url or ""):
+        if any(r.search(fieldsText) for r in self.exclude):
+            return False
+        # --safe: do not submit crawler-found POST forms at all unless allowed
+        if self.safe and (form.get("method") or "GET").upper() == "POST":
             return False
         return True

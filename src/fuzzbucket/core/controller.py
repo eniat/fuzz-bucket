@@ -215,22 +215,26 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
     scope = getattr(appCtx, "scope", None)
     if scope is not None:
         nE, nF = len(endpoints), len(forms)
-        endpoints = [e for e in endpoints if scope.allows_url(e.get("url", ""))]
-        forms = [f for f in forms if scope.allows_url(f.get("url", ""))]
-        if scope.safe:
-            kept = [f for f in forms if not scope.is_state_changing(f)]
-            dropped = len(forms) - len(kept)
-            forms = kept
-            if dropped:
-                appCtx.util.status(f"[*] --safe: skipped {dropped} state-changing form(s)")
+        endpoints = [e for e in endpoints if scope.fuzz_allows_endpoint(e.get("url", ""))]
+        forms = [f for f in forms if scope.fuzz_allows_form(f)]
         if len(endpoints) != nE or len(forms) != nF:
-            appCtx.util.status(f"[*] Scope: fuzzing {len(endpoints)} endpoint(s) and {len(forms)} form(s) "
-                               f"(filtered from {nE}/{nF})")
+            appCtx.util.status(
+                f"[*] Scope: fuzzing {len(endpoints)}/{nE} endpoint(s) and {len(forms)}/{nF} form(s); "
+                "the rest are out of scope or on the safety denylist (logout/delete/reset/password/...). "
+                "Use --allow to re-permit, --scope to narrow.")
 
     filteredForms = [
         f for f in forms
         if any(appCtx.util.is_fuzzable_field(field) for field in f.get("formFields", []))
     ]
+
+    # Warn when a selected check has nothing to test, instead of a silent clean result
+    endpointChecks = args.fuzz_paths or args.fuzz_params or args.xss_params or args.fuzz_sqli or getattr(args, "all", False)
+    formChecks = args.xss_forms or args.xss_stored or args.fuzz_sqli or args.fuzz_sqli_b or getattr(args, "all", False)
+    if endpointChecks and not endpoints:
+        appCtx.util.status("[!] Endpoint checks selected but no in-scope URL parameters were found to test.")
+    if formChecks and not filteredForms:
+        appCtx.util.status("[!] Form checks selected but no in-scope, fuzzable forms were found to test.")
 
     if not endpoints and not forms:
         appCtx.util.status("[-] No endpoints or forms to fuzz.")
@@ -276,8 +280,9 @@ def run(args):
     cfg = appCtx.cfg
 
     appCtx.scope = Scope(
-        include=getattr(args, "include", None),
+        scope=getattr(args, "scope", None),
         exclude=getattr(args, "exclude", None),
+        allow=getattr(args, "allow", None),
         safe=getattr(args, "safe", False),
     )
 

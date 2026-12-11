@@ -1,52 +1,55 @@
 """
-    Tests for scope control and --safe state-change avoidance.
+    Tests for scope control and the default safety denylist.
 """
 from fuzzbucket.core.scope import Scope
 
 
-def test_default_scope_allows_everything_but_logout_for_crawl():
-    s = Scope()
-    assert s.allows_url("http://t/anything")
-    assert s.crawl_allows("http://t/page")
-    # logout is always avoided by the crawler, even without --safe
-    assert not s.crawl_allows("http://t/logout.php")
-    assert not s.crawl_allows("http://t/account/sign-out")
-    # ...but allows_url itself does not block it (only the crawl gate does)
-    assert s.allows_url("http://t/logout.php")
-
-
-def test_exclude_regex_blocks():
-    s = Scope(exclude=[r"/admin", r"\.pdf$"])
-    assert not s.allows_url("http://t/admin/users")
-    assert not s.allows_url("http://t/report.pdf")
+def test_default_denylist_blocks_dangerous_urls_without_safe():
+    s = Scope()  # no flags at all
     assert s.allows_url("http://t/search?q=1")
+    assert not s.allows_url("http://t/logout")
+    assert not s.allows_url("http://t/account/change-password")
+    assert not s.allows_url("http://t/users/delete?id=3")
+    assert not s.allows_url("http://t/password/reset")
 
 
-def test_include_regex_restricts():
-    s = Scope(include=[r"/api/"])
+def test_default_denylist_blocks_state_changing_form_by_fields():
+    s = Scope()
+    change = {"url": "http://t/account", "method": "POST", "formFields": ["old_password", "new_password"]}
+    search = {"url": "http://t/search", "method": "POST", "formFields": ["q"]}
+    assert not s.fuzz_allows_form(change)   # caught on field names
+    assert s.fuzz_allows_form(search)
+
+
+def test_allow_overrides_denylist():
+    s = Scope(allow=[r"/account/change-password"])
+    assert s.allows_url("http://t/account/change-password")
+    change = {"url": "http://t/account/change-password", "method": "POST", "formFields": ["new_password"]}
+    assert s.fuzz_allows_form(change)
+
+
+def test_scope_allowlist_restricts():
+    s = Scope(scope=[r"/api/"])
     assert s.allows_url("http://t/api/v1/users")
     assert not s.allows_url("http://t/home")
 
 
+def test_extra_exclude_adds_to_defaults():
+    s = Scope(exclude=[r"\.pdf$"])
+    assert not s.allows_url("http://t/report.pdf")
+    assert not s.allows_url("http://t/logout")   # defaults still apply
+
+
+def test_safe_skips_all_post_forms_unless_allowed():
+    s = Scope(safe=True)
+    post = {"url": "http://t/search", "method": "POST", "formFields": ["q"]}
+    get = {"url": "http://t/search", "method": "GET", "formFields": ["q"]}
+    assert not s.fuzz_allows_form(post)   # safe: no crawler POST forms
+    assert s.fuzz_allows_form(get)
+    allowed = Scope(safe=True, allow=[r"/search"])
+    assert allowed.fuzz_allows_form(post)
+
+
 def test_bad_regex_is_ignored_not_fatal():
     s = Scope(exclude=["(unclosed"])
-    # the broken pattern is dropped, so nothing is excluded
     assert s.allows_url("http://t/(unclosed")
-
-
-def test_safe_flags_state_changing_post_forms():
-    s = Scope(safe=True)
-    logout = {"url": "http://t/logout", "method": "POST", "formFields": ["x"]}
-    change = {"url": "http://t/account", "method": "POST", "formFields": ["old_password", "new_password"]}
-    search = {"url": "http://t/search", "method": "POST", "formFields": ["q"]}
-    getform = {"url": "http://t/delete", "method": "GET", "formFields": ["id"]}
-    assert s.is_state_changing(logout)
-    assert s.is_state_changing(change)       # matched on field names
-    assert not s.is_state_changing(search)   # benign POST
-    assert not s.is_state_changing(getform)  # GET is treated as safe
-
-
-def test_crawl_allows_blocks_state_in_safe_mode():
-    s = Scope(safe=True)
-    assert not s.crawl_allows("http://t/user/delete?id=3")
-    assert s.crawl_allows("http://t/products")

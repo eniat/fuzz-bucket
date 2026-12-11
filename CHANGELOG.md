@@ -9,6 +9,18 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Safety defaults (follow-up to the review)
+- Dangerous endpoints and forms are now excluded **by default**, not just under
+  `--safe`: logout/sign-out, delete, reset, password, setup and similar are
+  skipped for crawling and fuzzing, matched on URL and on form field names. This
+  fixes a crawler run still submitting a change-password form dozens of times
+  and still reaching logout when `--safe` was not passed.
+- `--scope REGEX` (allowlist), `--exclude REGEX` (adds to the built-in denylist)
+  and `--allow REGEX` (re-permit a blocked case) replace the earlier `--include`.
+- `--safe` now means: never submit a crawler-found POST form unless `--allow`-ed.
+- A selected check that has nothing in scope to test now says so, instead of
+  reporting a clean result.
+
 ### Correctness and safety (from a real run + code review)
 - SQLi now tested on URL query parameters, not just forms: `ParamSQLFuzzer` is
   registered and wired into the endpoint phase (and `--all`), with per-parameter

@@ -333,9 +333,11 @@ Below are the most commonly used flags:
 - Field selection
   - `--fuzz-all-fields` (ignore the skip list and fuzz every field)
 - Scope & safety
-  - `--include REGEX` / `--exclude REGEX` (keep the run on target; repeatable)
-  - `--safe` (skip state-changing forms: logout, delete, reset, password, setup, ...)
-  - Logout/sign-out links are never followed, with or without `--safe`
+  - By default FuzzBucket never touches logout/sign-out, delete, reset, password or setup URLs/forms, so it will not log itself out or submit a change-password form. No flag needed.
+  - `--scope REGEX` (allowlist: only touch matching URLs; repeatable)
+  - `--exclude REGEX` (extra denylist on top of the built-in one; repeatable)
+  - `--allow REGEX` (re-permit something the denylist blocks, e.g. a delete endpoint you are authorised to test)
+  - `--safe` (never submit crawler-found POST forms at all unless `--allow`-ed)
 - Logging
   - `--log` enable logging; plus `--log-level`, `--log-file`, `--log-console`, `--log-json`
 
