@@ -33,6 +33,9 @@ Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzz
   - Error/content-based detection
   - Blind (boolean diff + timing with median & serial confirmation)
 - **Highly configurable**: concurrency pools, timeouts, headers, redirection policy, sample caps.
+- **Request rate limiting** across every phase (crawl, baseline, probe and fuzz), via a shared per-host throttle: fixed spacing (`--rate-limit`) or a request-per-second cap (`--max-rps`).
+- **Resilient by default**: automatic retries for dropped connections, and adaptive back off that honours `Retry-After` on `429`/`503` so the scan slows down instead of hammering a struggling target.
+- **Run summary**: total requests, effective req/s, retries, throttled responses and network errors printed at the end of every run.
 - **LLM-aided wordlist filtering** (optional prompt-based filter).
 - **Clean output**: terminal + optional JSON. Smart **duplicate collapsing** across findings.
 - **Auth-friendly**: basic HTTP auth + Selenium login path supported.
@@ -43,7 +46,7 @@ Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzz
 
 ### Requirements
 - Python **3.10+**
-- Google Chrome (for DOM XSS). Selenium ≥ **4.6** auto-manages ChromeDriver.
+- Google Chrome + the `browser` extra (for DOM XSS and the dynamic crawler). Selenium ≥ **4.6** auto-manages ChromeDriver.
 
 ## Installation
 Clone the repo and install in editable (dev) mode:
@@ -57,6 +60,20 @@ pip install -e .
 # the CLI entrypoint is now available as:
 fuzz -h
 ```
+
+The base install is deliberately light (just `requests`, `beautifulsoup4`,
+`PyYAML`). The browser and the local ML stack are only pulled in when you ask
+for them, so a params/forms/SQLi run needs neither Chrome nor PyTorch:
+
+```bash
+pip install -e ".[browser]"   # DOM XSS + dynamic crawler (Selenium)
+pip install -e ".[llm]"       # --llm wordlist filtering (sentence-transformers)
+pip install -e ".[dev]"       # test suite (pytest)
+pip install -e ".[browser,llm,dev]"   # everything
+```
+
+If a feature is used without its extra, the tool says so and skips that step
+rather than crashing the run.
 ## Running & Examples
 
 ### Full auto run
@@ -171,6 +188,14 @@ concurrency:
   threads_per_session: 2
   max_sessions_cap: 12
 
+rate:
+  min_interval_seconds: 0.0   # fixed gap between requests per host (--rate-limit)
+  max_rps: 0.0                # cap requests per second per host (--max-rps); 0 = off
+  retries: 2                  # retries for dropped connections and 429/503
+  retry_backoff_seconds: 0.3  # base backoff, doubled each attempt
+  honor_retry_after: true     # obey a server Retry-After header on 429/503
+  penalty_cap_seconds: 30.0   # ceiling for the adaptive 429/503 slow down
+
 crawler:
   mode_default: "both"
   max_pages_default: 20
@@ -226,8 +251,19 @@ Below are the most commonly used flags:
   - `--use-crawler`
   - `--crawler-mode (static, dynamic)`
   - `--max-pages N`
-  - `--rate-limit FLOAT`
   - `--no-headless` (for Selenium runs)
+- Rate limiting & resilience
+  - `--rate-limit FLOAT` (minimum seconds between requests per host, crawl and fuzz)
+  - `--max-rps FLOAT` (cap requests per second per host; wins over `--rate-limit` if stricter)
+  - `--max-workers N` (override the concurrency pool size)
+  - `--retries N` (retries for dropped connections and `429`/`503`)
+  - `--retry-backoff FLOAT` (base backoff seconds, doubled each attempt)
+  - `--timeout FLOAT` (override GET/POST request timeout)
+- Request shaping
+  - `--header "Key: Value"` (extra header on every request, repeatable)
+  - `--cookie "name=value"` (extra cookie on every request, repeatable)
+  - `--user-agent STRING` (override the User-Agent)
+  - `--version`
 - Wordlists
   - `--wordlist FILE` (fallback for all)
   - `--pwordlist FILE` (paths/params)
@@ -401,6 +437,8 @@ Path traversal finding. A confirmed out-of-directory file read, recorded with th
 - Keep `max_workers` and `threads_per_session` balanced, watch file descriptors and server rate limits.
 - For SQLi blind timing, increase `timing_payload_trials` to improve confidence.
 - Use `--bail-on-hit` for faster triage when breadth is more important than depth.
+- Against fragile or monitored targets, pace the scan with `--max-rps` (or `--rate-limit`); the throttle is shared across all threads and sessions, so the cap is a true per-host rate, not per worker.
+- Leave `retries` on (default) for flaky networks; the adaptive back off will also obey a server's `Retry-After` on `429`/`503` instead of pushing harder.
 - DOM XSS runs a real browser; try `--no-headless` locally to debug.
 
 ---

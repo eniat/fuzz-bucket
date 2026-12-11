@@ -3,6 +3,7 @@ import logging
 from urllib.parse import urlparse, quote
 
 from ..runtime.context import AppContext
+from ..runtime.throttle import netElapsedMs
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
 
@@ -287,8 +288,8 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                                                        timeout=self.cfg["sqli"]["timeout_blind"],
                                                        allow_redirects=self.cfg["http"]["redirects"]["fuzz_get"])
 
-                            # Convert and keep only time data
-                            trialElapses.append(res.elapsed.total_seconds() * 1000.0)
+                            # Convert and keep only time data (network time, excludes throttle waits)
+                            trialElapses.append(netElapsedMs(res))
 
                         except Exception:
                             log.debug("Timing trial request failed for %s", url, exc_info=True)
@@ -347,7 +348,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                             continue
 
                         # Confirm the timing
-                        testMs = res.elapsed.total_seconds() * 1000.0
+                        testMs = netElapsedMs(res)
                         if not self.ctx.dete.detect_sqli_blind(confirmBaseMs, testMs):
                             continue
 

@@ -1,8 +1,10 @@
+import time
 import logging
 
 from urllib.parse import urlparse
 
 from ..core.utility import get_cfg
+from ..runtime import throttle
 from ..adapters.auth_default import DefaultAuth
 from ..adapters.util_default import DefaultUtil
 from ..adapters.base_default import DefaultBase
@@ -33,8 +35,90 @@ def build_ctx(args) -> AppContext:
                       llm=DefaultLLM(),
                       cfg= get_cfg(),args=args)
 
+def applyOverrides(cfg, args):
+    """
+        Fold CLI overrides into the shared config before any session is built.
+        Mutates cfg in place so every module that already holds a reference sees it.
+    """
+    rate = cfg.setdefault("rate", {})
+
+    if getattr(args, "rate_limit", None) is not None:
+        rate["min_interval_seconds"] = args.rate_limit
+    if getattr(args, "max_rps", None) is not None:
+        rate["max_rps"] = args.max_rps
+    if getattr(args, "retries", None) is not None:
+        rate["retries"] = args.retries
+    if getattr(args, "retry_backoff", None) is not None:
+        rate["retry_backoff_seconds"] = args.retry_backoff
+
+    if getattr(args, "max_workers", None):
+        cfg["concurrency"]["max_workers"] = int(args.max_workers)
+    if getattr(args, "timeout", None) is not None:
+        cfg["http"]["timeout_get_seconds"] = args.timeout
+        cfg["http"]["timeout_post_seconds"] = args.timeout
+    if getattr(args, "user_agent", None):
+        cfg["http"]["user_agent"] = args.user_agent
+
+
+def parseHeaders(items):
+    """
+        Parse repeated --header "Key: Value" into a dict
+    """
+    out = {}
+    for raw in (items or []):
+        if ":" not in raw:
+            log.warning("Ignoring malformed --header (expected 'Key: Value'): %s", raw)
+            continue
+        key, _, val = raw.partition(":")
+        key = key.strip()
+        if key:
+            out[key] = val.strip()
+    return out
+
+
+def parseCookies(items):
+    """
+        Parse repeated --cookie "name=value" into a dict
+    """
+    out = {}
+    for raw in (items or []):
+        if "=" not in raw:
+            log.warning("Ignoring malformed --cookie (expected 'name=value'): %s", raw)
+            continue
+        key, _, val = raw.partition("=")
+        key = key.strip()
+        if key:
+            out[key] = val.strip()
+    return out
+
+
+def printSummary(appCtx, startTime):
+    """
+        One line run summary so the pacing and request volume are visible
+    """
+    elapsed = max(0.0, time.monotonic() - startTime)
+    snap = throttle.STATS.snapshot()
+    rps = (snap["requests"] / elapsed) if elapsed > 0 else 0.0
+
+    appCtx.util.status(
+        "\n[+] Run summary: %d requests in %.1fs (%.1f req/s), "
+        "%d retries, %d throttled (429/503), %d network errors"
+        % (snap["requests"], elapsed, rps, snap["retries"], snap["throttled"], snap["errors"])
+    )
+
+
 def run(args):
     appCtx = build_ctx(args)
+    cfg = appCtx.cfg
+
+    # CLI overrides and the shared request throttle must be set before any
+    # session is created by a crawler or fuzzer.
+    applyOverrides(cfg, args)
+    throttle.configure(
+        cfg,
+        headers=parseHeaders(getattr(args, "header", None)),
+        cookies=parseCookies(getattr(args, "cookie", None)),
+    )
 
     if args.log:
         setupLogging(
@@ -46,6 +130,17 @@ def run(args):
             backUpCount=3)
 
     appCtx.util.status("Starting run")
+
+    startTime = time.monotonic()
+    try:
+        _dispatch(args, appCtx)
+    except KeyboardInterrupt:
+        appCtx.util.status("\n[!] Interrupted by user, stopping and summarising partial results...")
+    finally:
+        printSummary(appCtx, startTime)
+
+
+def _dispatch(args, appCtx):
 
     if args.wordlist:
         args.wordlist = appCtx.util.sort_wordlist(args.wordlist)

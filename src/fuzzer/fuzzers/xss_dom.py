@@ -3,8 +3,6 @@ import logging
 
 from urllib.parse import urlparse, quote
 from uuid import uuid4
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
 from requests.cookies import RequestsCookieJar
 
 from ..runtime.context import AppContext
@@ -147,6 +145,15 @@ class DomXSSFuzzer(AbstractFuzzer):
 
         candidates = self.candidates or []
         if not candidates:
+            return []
+
+        # Imported lazily so non-DOM runs do not need Selenium installed
+        try:
+            from selenium import webdriver
+            from selenium.webdriver.chrome.options import Options
+        except ImportError:
+            self.ctx.util.status('[-] Selenium not installed, skipping DOM XSS. Install with: pip install -e ".[browser]"')
+            log.warning("Selenium not installed, DOM XSS skipped")
             return []
 
         # Configure the selenium webdriver

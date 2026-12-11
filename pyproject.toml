@@ -1,6 +1,6 @@
 [project]
 name = "fuzzer"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.10"
 
 dependencies = [
@@ -8,12 +8,18 @@ dependencies = [
   "orjson>=3.10",
   "PyYAML>=6.0",
   "beautifulsoup4>=4.12",
-  "selenium>=4.22",
-  "sentence-transformers>=2.6",
-  "webdriver-manager>=4.0",
 ]
 
 [project.optional-dependencies]
+# DOM XSS and the dynamic crawler need a real browser
+browser = [
+  "selenium>=4.22",
+  "webdriver-manager>=4.0",
+]
+# --llm wordlist filtering needs the local ML stack
+llm = [
+  "sentence-transformers>=2.6",
+]
 dev = [
   "pytest>=8.0",
 ]

@@ -1,15 +1,11 @@
 import time
-import requests
 import logging
 
 from urllib.parse import urljoin,urlparse
-from requests.adapters import HTTPAdapter
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support import expected_conditions
-from selenium.webdriver.support.wait import WebDriverWait
 from bs4 import BeautifulSoup
 
 from ..core.utility import get_cfg
+from ..runtime.throttle import buildSession
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -18,6 +14,11 @@ def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors
     """
         Log in to webapp using Selenium
     """
+
+    # Imported lazily so non-DOM runs do not need Selenium installed
+    from selenium.webdriver.common.by import By
+    from selenium.webdriver.support import expected_conditions
+    from selenium.webdriver.support.wait import WebDriverWait
 
     try:
         # Retrieves defaults from yaml
@@ -172,16 +173,12 @@ def buildSessions(auth, username, password, start_url, login_path, desiredTasks=
     sessPool =[]
     for i in range(pool):
 
-        sess = requests.Session()
-
         # Create slight headroom for redirects ect
         headroom = max(2, int(TPS * poolHeadroom))
         pool_size = TPS + headroom
 
-        adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size, max_retries=0, pool_block=True)
-        sess.mount("http://", adapter)
-        sess.mount("https://", adapter)
-        sess.trust_env = False
+        # Shared throttled adapter: rate limiting, retries and 429 back off
+        sess = buildSession(poolSize=pool_size, block=True)
         sess.cookies.clear()
 
         wait = int(cfg["auth"]["post_cookie_clear_wait"])

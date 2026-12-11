@@ -3,6 +3,7 @@ import logging
 from urllib.parse import urljoin
 
 from ..core.utility import get_cfg
+from ..runtime.throttle import netElapsedMs
 from ..runtime.ports import UtilService
 
 cfg = get_cfg()
@@ -117,7 +118,7 @@ def getBlindBaseline(session, headers, endpoint, method, fields, util: "UtilServ
                     timeout=cfg["sqli"]["timeout_blind"],
                     allow_redirects=cfg["http"]["redirects"]["baseline_post"]
                 )
-                elapses.append(res.elapsed.total_seconds() * 1000.0)
+                elapses.append(netElapsedMs(res))
 
 
         else:
@@ -141,7 +142,7 @@ def getBlindBaseline(session, headers, endpoint, method, fields, util: "UtilServ
                     timeout=cfg["sqli"]["timeout_blind"],
                     allow_redirects=cfg["http"]["redirects"]["baseline_get"]
                 )
-                elapses.append(res.elapsed.total_seconds() * 1000.0)
+                elapses.append(netElapsedMs(res))
 
         if not elapses:
             return 0.0

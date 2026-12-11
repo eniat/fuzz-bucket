@@ -1,11 +1,6 @@
 import time
 import logging
 
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions
-from selenium import webdriver
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
 from urllib.parse import urljoin, urlparse, parse_qs, urldefrag
 from requests.cookies import RequestsCookieJar
 
@@ -23,6 +18,18 @@ class DynamicCrawler(BaseCrawler):
             Dynamic crawl uses Selenium to handle javascript content
             return endpointDicts, dynamicForms
         """
+
+        # Imported lazily so static-only and non-crawler runs do not need Selenium
+        try:
+            from selenium import webdriver
+            from selenium.webdriver.chrome.options import Options
+            from selenium.webdriver.common.by import By
+            from selenium.webdriver.support import expected_conditions
+            from selenium.webdriver.support.ui import WebDriverWait
+        except ImportError:
+            self.ctx.util.status('[-] Selenium not installed, skipping dynamic crawl. Install with: pip install -e ".[browser]"')
+            log.warning("Selenium not installed, dynamic crawl skipped")
+            return [], []
 
         endpointsMap: dict[tuple[str, str], set[str]] = {}
         formsMap: dict[tuple[str, str], set[str]] = {}

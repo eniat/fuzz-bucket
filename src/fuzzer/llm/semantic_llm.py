@@ -1,6 +1,5 @@
 import logging
 
-from sentence_transformers import SentenceTransformer, util as sUtil
 from ..core.utility import get_cfg
 
 cfg = get_cfg()
@@ -23,6 +22,15 @@ def filterML(wordlistPath, prompt, similarityThreshold=cfg["llm"]["similarity"],
     if not payloads:
         log.debug("filterML: no payloads found, returning empty list")
         return []
+
+    # Imported lazily so runs that do not use --llm need no ML stack installed
+    try:
+        from sentence_transformers import SentenceTransformer, util as sUtil
+    except ImportError:
+        if util:
+            util.status('[-] sentence-transformers not installed. Install with: pip install -e ".[llm]"')
+        log.warning("sentence-transformers not installed, --llm unavailable")
+        raise
 
     # Load model ***subject to change***
     model = SentenceTransformer('all-MiniLM-L6-v2')

@@ -19,6 +19,17 @@ concurrency:
   threads_per_session: 2
   max_sessions_cap: 12
 
+# Request pacing and resilience. Applied to every request the tool sends
+# (crawl, baseline, probe and fuzz) through the shared throttled adapter.
+# Defaults are a no-op (no spacing) so behaviour is unchanged until set.
+rate:
+  min_interval_seconds: 0.0   # fixed gap between requests per host (--rate-limit)
+  max_rps: 0.0                # cap requests per second per host (--max-rps); 0 = off
+  retries: 2                  # retries for dropped connections and 429/503
+  retry_backoff_seconds: 0.3  # base backoff, doubled each attempt
+  honor_retry_after: true     # obey a server Retry-After header on 429/503
+  penalty_cap_seconds: 30.0   # ceiling for the adaptive 429/503 slow down
+
 crawler:
   mode_default: "both"
   max_pages_default: 50

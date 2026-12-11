@@ -3,9 +3,9 @@ import requests
 
 from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from requests.adapters import HTTPAdapter
 
 from ..core.utility import get_cfg
+from ..runtime.throttle import buildSession
 from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
@@ -22,12 +22,9 @@ class AbstractFuzzer (ABC):
 
         # Create session if none given
         if self.session is None:
-            self.session = requests.Session()
             mw = int(self.cfg["concurrency"]["max_workers"])
-            adapter = HTTPAdapter(pool_connections=mw, pool_maxsize=mw, max_retries=0)
-            self.session.mount("http://", adapter)
-            self.session.mount("https://", adapter)
-            self.session.trust_env = False
+            # Shared throttled adapter: rate limiting, retries and 429 back off
+            self.session = buildSession(poolSize=mw)
 
     def prepare(self, ctx):
         """

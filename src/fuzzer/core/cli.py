@@ -1,16 +1,26 @@
 import argparse
 
 from ..core.controller import run
+from .. import __version__
 
 def buildParser():
 
     parser = argparse.ArgumentParser(description="Run with specified settings")
 
+    parser.add_argument("--version", action="version", version=f"fuzzer {__version__}")
     parser.add_argument("start_url", help="The starting URL")
     parser.add_argument("-c","--use-crawler", action="store_true", help="Use crawler to discover paths before fuzzing")
     parser.add_argument("-m","--crawler-mode", choices=["static", "dynamic", "both"], default="both",help="Crawling mode. Default = both")
     parser.add_argument("-n","--max-pages", type=int, default=50, help="Max pages to crawl")
-    parser.add_argument("-r","--rate-limit", type=float, default=0.0,help="Delay between requests. Default = 0.0")
+    parser.add_argument("-r","--rate-limit", type=float, default=None,help="Minimum delay in seconds between requests per host (crawl and fuzz). Default = config")
+    parser.add_argument("--max-rps", type=float, default=None, help="Cap requests per second per host. Overrides --rate-limit if stricter")
+    parser.add_argument("--max-workers", type=int, default=None, help="Override the concurrency pool size")
+    parser.add_argument("--retries", type=int, default=None, help="Retries for dropped connections and 429/503 responses")
+    parser.add_argument("--retry-backoff", type=float, default=None, help="Base backoff in seconds between retries, doubled each attempt")
+    parser.add_argument("--timeout", type=float, default=None, help="Override GET/POST request timeout in seconds")
+    parser.add_argument("--user-agent", type=str, default=None, help="Override the User-Agent sent on every request")
+    parser.add_argument("--header", action="append", default=None, metavar="K:V", help="Extra header sent on every request. Repeatable")
+    parser.add_argument("--cookie", action="append", default=None, metavar="K=V", help="Extra cookie sent on every request. Repeatable")
     parser.add_argument("-H","--no-headless", action="store_true", help="Run browser in headless")
     parser.add_argument("-f","--fuzz-paths", action="store_true", help="Enable path traversal fuzzing")
     parser.add_argument("-p","--fuzz-params", action="store_true", help="Enable parameter fuzzing. (requires FUZZ in url)")

@@ -1,9 +1,8 @@
-import requests
-
 from abc import ABC, abstractmethod
-from requests.adapters import HTTPAdapter
 
 from .utility import get_cfg
+from ..runtime import throttle
+from ..runtime.throttle import buildSession
 from ..runtime.context import AppContext
 
 cfg = get_cfg()
@@ -17,7 +16,10 @@ class BaseCrawler(ABC):
 
         # Crawler settings
         self.maxPages = maxPages if maxPages is not None else cfg["crawler"]["max_pages_default"]
-        self.rateLimit = rateLimit if rateLimit is not None else cfg["crawler"]["rate_limit_default"]
+        resolvedRate = rateLimit if rateLimit is not None else cfg["crawler"]["rate_limit_default"]
+        # The shared adapter already paces every request when a global rate is
+        # set, so drop the crawler's own per-page sleep then to avoid doubling it.
+        self.rateLimit = 0.0 if throttle.LIMITER.minInterval > 0 else resolvedRate
         self.headless = headless if headless is not None else cfg["crawler"]["headless_default"]
 
         self.auth = auth
@@ -29,13 +31,9 @@ class BaseCrawler(ABC):
         self.discoveredEndpoints = []
         self.discoveredForms = []
 
-        self.session = requests.Session()
-
         mw = int(cfg["concurrency"]["max_workers"])
-        adapter = HTTPAdapter(pool_connections=mw, pool_maxsize=mw, max_retries=0)
-        self.session.mount("http://", adapter)
-        self.session.mount("https://", adapter)
-        self.session.trust_env = False
+        # Shared throttled adapter: rate limiting, retries and 429 back off
+        self.session = buildSession(poolSize=mw)
 
 
     @ abstractmethod
