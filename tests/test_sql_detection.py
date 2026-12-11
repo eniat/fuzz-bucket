@@ -1,7 +1,7 @@
 """
     Tests for SQL error-signature and blind-timing detection
 """
-from fuzzer.fuzzers import detection
+from fuzzbucket.fuzzers import detection
 
 
 def test_sql_error_matches_known_signature():

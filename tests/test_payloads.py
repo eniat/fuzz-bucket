@@ -1,7 +1,7 @@
 """
     Tests for the SQLi payload helpers in core.utility
 """
-from fuzzer.core import utility
+from fuzzbucket.core import utility
 
 
 def test_blind_payload_detects_time_functions():

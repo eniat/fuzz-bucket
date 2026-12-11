@@ -1,7 +1,7 @@
 """
     Tests for the URL and path helpers in core.utility.
 """
-from fuzzer.core import utility
+from fuzzbucket.core import utility
 
 
 def test_get_directories_strips_trailing_filename():

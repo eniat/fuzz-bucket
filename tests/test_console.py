@@ -5,7 +5,7 @@
 """
 import io
 
-from fuzzer.runtime import console
+from fuzzbucket.runtime import console
 
 
 def _reset():

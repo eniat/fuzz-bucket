@@ -1,0 +1,320 @@
+import time
+import logging
+import threading
+
+from urllib.parse import urlparse
+from datetime import timedelta
+
+import requests
+from requests.adapters import HTTPAdapter
+
+log = logging.getLogger(__name__)
+
+# Status codes that mean "slow down" rather than "broken"
+BACKOFF_STATUSES = (429, 503)
+
+
+class RateLimiter:
+    """
+        Thread safe, per host request spacer shared by every session in a run.
+
+        Threads reserve the next slot for a host under a lock so concurrent
+        workers space out instead of all firing at once. A minInterval of 0
+        is a no-op fast path so the default behaviour is unchanged.
+    """
+
+    def __init__(self, minInterval=0.0, penaltyCap=30.0):
+        self.minInterval = max(0.0, float(minInterval or 0.0))
+        self.penaltyCap = float(penaltyCap)
+        self.lock = threading.Lock()
+        self.nextFree = {}
+        self.penalty = {}
+
+    def _interval(self, host):
+        return self.minInterval + self.penalty.get(host, 0.0)
+
+    def acquire(self, host):
+        """
+            Block until this thread is allowed to send to host
+        """
+        interval = self._interval(host)
+        if interval <= 0.0:
+            return
+
+        with self.lock:
+            now = time.monotonic()
+            start = max(now, self.nextFree.get(host, 0.0))
+            self.nextFree[host] = start + self._interval(host)
+            wait = start - now
+
+        if wait > 0:
+            time.sleep(wait)
+
+    def penalise(self, host, seconds):
+        """
+            Add an adaptive delay for a host after it asked us to back off
+        """
+        seconds = min(self.penaltyCap, max(0.0, float(seconds or 0.0)))
+        with self.lock:
+            self.penalty[host] = min(self.penaltyCap, max(self.penalty.get(host, 0.0), seconds))
+
+    def relax(self, host):
+        """
+            Decay the adaptive delay after a clean response
+        """
+        if not self.penalty:
+            return
+        with self.lock:
+            cur = self.penalty.get(host, 0.0)
+            if cur <= 0.0:
+                return
+            cur *= 0.5
+            if cur < 0.01:
+                self.penalty.pop(host, None)
+            else:
+                self.penalty[host] = cur
+
+
+class Stats:
+    """
+        Counters for the end of run summary
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.requests = 0
+        self.retries = 0
+        self.throttled = 0
+        self.errors = 0
+
+    def addRequest(self, n=1):
+        with self.lock:
+            self.requests += n
+
+    def addRetry(self, n=1):
+        with self.lock:
+            self.retries += n
+
+    def addThrottled(self, n=1):
+        with self.lock:
+            self.throttled += n
+
+    def addError(self, n=1):
+        with self.lock:
+            self.errors += n
+
+    def snapshot(self):
+        with self.lock:
+            return {
+                "requests": self.requests,
+                "retries": self.retries,
+                "throttled": self.throttled,
+                "errors": self.errors,
+            }
+
+
+# Run wide singletons. configure() rebuilds them from the merged config.
+LIMITER = RateLimiter()
+STATS = Stats()
+
+_CONFIG = {
+    "retries": 0,
+    "backoff": 0.3,
+    "honor_retry_after": True,
+    "pool_size": 10,
+    "headers": {},
+    "cookies": {},
+    "proxies": None,
+    "verify": True,
+}
+
+
+def _retryAfterSeconds(response):
+    """
+        Parse a Retry-After header. Only plain second counts are honoured.
+    """
+    raw = (response.headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(int(raw)))
+    except (TypeError, ValueError):
+        return None
+
+
+def netElapsedMs(response):
+    """
+        Network time for a response in milliseconds.
+
+        Prefer the value measured inside the adapter (which excludes any
+        rate limit wait or backoff) so timing based blind SQLi stays accurate
+        when throttling is on. Fall back to requests' own elapsed.
+    """
+    ms = getattr(response, "net_elapsed_ms", None)
+    if ms is not None:
+        return ms
+    try:
+        return response.elapsed.total_seconds() * 1000.0
+    except Exception:
+        return 0.0
+
+
+class ThrottledHTTPAdapter(HTTPAdapter):
+    """
+        HTTPAdapter that spaces requests, retries transient network errors
+        and honours 429/503 back off. Mounted on every session so the whole
+        tool is throttled in one place.
+    """
+
+    def __init__(self, *args, limiter=None, stats=None, retries=0, backoff=0.3, honorRetryAfter=True, **kwargs):
+        self.limiter = limiter if limiter is not None else LIMITER
+        self.stats = stats if stats is not None else STATS
+        self.retries = max(0, int(retries))
+        self.backoff = max(0.0, float(backoff))
+        self.honorRetryAfter = bool(honorRetryAfter)
+        super().__init__(*args, **kwargs)
+
+    def send(self, request, **kwargs):
+        host = urlparse(request.url).netloc
+        attempt = 0
+
+        while True:
+            # Space out before every real network hit, retries included
+            self.limiter.acquire(host)
+
+            t0 = time.perf_counter()
+            try:
+                response = super().send(request, **kwargs)
+            except requests.exceptions.ConnectionError:
+                # Covers connect timeouts too, but not read timeouts
+                if attempt < self.retries:
+                    attempt += 1
+                    self.stats.addRetry()
+                    time.sleep(self.backoff * (2 ** (attempt - 1)))
+                    continue
+                self.stats.addError()
+                raise
+
+            netMs = (time.perf_counter() - t0) * 1000.0
+            try:
+                response.net_elapsed_ms = netMs
+            except Exception:
+                pass
+
+            self.stats.addRequest()
+
+            if response.status_code in BACKOFF_STATUSES and attempt < self.retries:
+                retryAfter = _retryAfterSeconds(response) if self.honorRetryAfter else None
+                wait = retryAfter if retryAfter is not None else self.backoff * (2 ** attempt)
+                self.limiter.penalise(host, retryAfter if retryAfter is not None else wait)
+                self.stats.addThrottled()
+                attempt += 1
+                if wait > 0:
+                    time.sleep(wait)
+                continue
+
+            if response.status_code < 400:
+                self.limiter.relax(host)
+            return response
+
+
+def configure(cfg, headers=None, cookies=None):
+    """
+        Rebuild the run wide limiter/stats from the merged config.
+
+        cfg["rate"] keys (all optional):
+          min_interval_seconds  fixed spacing between requests per host
+          max_rps               alternative cap, converted to an interval
+          retries               transient-error / 429 retries
+          retry_backoff_seconds base backoff, doubled each attempt
+          honor_retry_after     obey a Retry-After header
+          penalty_cap_seconds   ceiling for the adaptive delay
+
+        headers/cookies are applied to every session built with buildSession.
+    """
+    global LIMITER, STATS
+
+    rate = (cfg or {}).get("rate", {}) or {}
+
+    interval = float(rate.get("min_interval_seconds", 0.0) or 0.0)
+    maxRps = float(rate.get("max_rps", 0.0) or 0.0)
+    if maxRps > 0.0:
+        interval = max(interval, 1.0 / maxRps)
+
+    penaltyCap = float(rate.get("penalty_cap_seconds", 30.0) or 30.0)
+
+    LIMITER = RateLimiter(minInterval=interval, penaltyCap=penaltyCap)
+    STATS = Stats()
+
+    _CONFIG["retries"] = max(0, int(rate.get("retries", 0) or 0))
+    _CONFIG["backoff"] = max(0.0, float(rate.get("retry_backoff_seconds", 0.3) or 0.3))
+    _CONFIG["honor_retry_after"] = bool(rate.get("honor_retry_after", True))
+    _CONFIG["headers"] = dict(headers or {})
+    _CONFIG["cookies"] = dict(cookies or {})
+
+    http = (cfg or {}).get("http", {}) or {}
+    proxy = http.get("proxy")
+    _CONFIG["proxies"] = {"http": proxy, "https": proxy} if proxy else None
+    _CONFIG["verify"] = bool(http.get("verify_tls", True))
+
+    # Quieten the noisy per-request warning when the user opts out of TLS checks
+    if not _CONFIG["verify"]:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
+    try:
+        _CONFIG["pool_size"] = int(cfg["concurrency"]["max_workers"])
+    except Exception:
+        pass
+
+    log.debug("throttle configured: interval=%.3fs retries=%d backoff=%.2fs",
+              interval, _CONFIG["retries"], _CONFIG["backoff"])
+
+    return LIMITER
+
+
+def buildSession(poolSize=None, block=False):
+    """
+        Create a requests Session with the throttled adapter mounted.
+
+        Replaces the duplicated adapter setup in the fuzzers, crawlers and
+        the session pool so every session shares the run wide limiter.
+    """
+    size = int(poolSize or _CONFIG.get("pool_size", 10) or 10)
+    size = max(1, size)
+
+    session = requests.Session()
+    adapter = ThrottledHTTPAdapter(
+        pool_connections=size,
+        pool_maxsize=size,
+        max_retries=0,
+        pool_block=block,
+        limiter=LIMITER,
+        stats=STATS,
+        retries=_CONFIG["retries"],
+        backoff=_CONFIG["backoff"],
+        honorRetryAfter=_CONFIG["honor_retry_after"],
+    )
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    session.trust_env = False
+
+    # Route through a proxy (e.g. Burp) and honour the TLS verify setting
+    if _CONFIG.get("proxies"):
+        session.proxies.update(_CONFIG["proxies"])
+    session.verify = _CONFIG.get("verify", True)
+
+    # Run wide extra headers/cookies (e.g. auth tokens, WAF bypass values).
+    # Fuzzers only set User-Agent/Referer per request, so these survive the merge.
+    if _CONFIG.get("headers"):
+        session.headers.update(_CONFIG["headers"])
+    if _CONFIG.get("cookies"):
+        try:
+            session.cookies.update(_CONFIG["cookies"])
+        except Exception:
+            pass
+
+    return session

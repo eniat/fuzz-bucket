@@ -4,7 +4,7 @@
     detectPathTraversal only touches ``.text`` and ``.status_code`` on the
     response, so a tiny stand-in avoids any real HTTP dependency
 """
-from fuzzer.fuzzers import detection
+from fuzzbucket.fuzzers import detection
 
 
 class FakeResponse:

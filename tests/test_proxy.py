@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from fuzzer.runtime import throttle
+from fuzzbucket.runtime import throttle
 
 
 class _ProxyState:

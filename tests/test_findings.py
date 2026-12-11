@@ -1,8 +1,8 @@
 """
     Tests for finding de-duplication and report serialisation.
 """
-from fuzzer.core import utility
-from fuzzer.core.reporting import Finding
+from fuzzbucket.core import utility
+from fuzzbucket.core.reporting import Finding
 
 
 def _finding(**overrides):

@@ -9,6 +9,16 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Rebrand + packaging
+- Renamed to **FuzzBucket** (repo `fuzz-bucket`, import package `fuzzbucket`,
+  commands `fuzzbucket` and `fuzz`). Startup banner shows the FuzzBucket
+  wordmark (full ASCII-art logo to follow).
+- Fixed the install crash: a plain `pip install .` (or pipx) now works, not just
+  editable mode. Added `[build-system]`, package discovery and package-data so
+  `config/defaults.yaml` ships with the wheel, and added the missing
+  `__init__.py` to `config/`, `phases/` and the resource dirs.
+- Dropped `orjson` from dependencies (it was never imported).
+
 ### Phase 3b - targeted mode (aim it like sqlmap)
 - No-crawl targeting: point the tool at a single endpoint, a `--data` body, or a
   raw HTTP request file and it fuzzes exactly that, running the full phase

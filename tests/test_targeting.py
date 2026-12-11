@@ -3,7 +3,7 @@
 """
 from argparse import Namespace
 
-from fuzzer.core import targeting
+from fuzzbucket.core import targeting
 
 
 def test_parse_get_request_with_query_and_cookies():

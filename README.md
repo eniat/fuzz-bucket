@@ -1,7 +1,9 @@
-# Integrated Crawler-Fuzzer for Web Vulnerability Testing
- ![tests](https://github.com/eniat/fuzzer/actions/workflows/tests.yml/badge.svg)
+# FuzzBucket
+ ![tests](https://github.com/eniat/fuzz-bucket/actions/workflows/tests.yml/badge.svg)
 
-Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzzers for **Path Traversal**, **XSS** (params, forms, stored and DOM), and **SQL Injection** (error/content-based and blind timing/boolean).
+FuzzBucket is a web vulnerability fuzzer with **crawlers** (dynamic and static) and focused fuzzers for **Path Traversal**, **XSS** (params, forms, stored and DOM), and **SQL Injection** (error/content-based and blind timing/boolean). It can crawl a whole app or be aimed at a single endpoint, form or captured request like `sqlmap -r`.
+
+The command is `fuzzbucket` (the shorter `fuzz` also works).
 
 ---
 
@@ -55,13 +57,13 @@ Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzz
 Clone the repo and install in editable (dev) mode:
 
 ```bash
-git clone https://github.com/eniat/fuzzer fuzzer
-cd fuzzer
+git clone https://github.com/eniat/fuzz-bucket
+cd fuzz-bucket
 python -m venv .venv && source .venv/bin/activate 
 pip install -U pip
-pip install -e .
+pip install .
 # the CLI entrypoint is now available as:
-fuzz -h
+fuzzbucket -h
 ```
 
 The base install is deliberately light (just `requests`, `beautifulsoup4`,

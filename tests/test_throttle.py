@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from fuzzer.runtime import throttle
-from fuzzer.runtime.throttle import RateLimiter
+from fuzzbucket.runtime import throttle
+from fuzzbucket.runtime.throttle import RateLimiter
 
 
 # ---------------------------------------------------------------------------

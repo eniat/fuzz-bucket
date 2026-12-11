@@ -4,7 +4,7 @@
 """
 from bs4 import BeautifulSoup
 
-from fuzzer.auth.auth import _detectLoginFields
+from fuzzbucket.auth.auth import _detectLoginFields
 
 
 def _form(html):
