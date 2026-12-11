@@ -99,7 +99,7 @@ def _run(tmp_path, argv):
         Run FuzzBucket with JSON output in an isolated cwd and return the
         parsed findings list.
     """
-    argv = list(argv) + ["--output-to-json", "--no-banner", "--no-progress", "--no-color"]
+    argv = list(argv) + ["--output-to-json", "--no-banner", "--no-progress", "--no-color", "--max-rps", "0"]
     args = buildParser().parse_args(argv)
     prev = os.getcwd()
     os.chdir(tmp_path)
@@ -114,7 +114,7 @@ def _run(tmp_path, argv):
 
 
 def test_targeted_reflected_xss(app, tmp_path):
-    findings = _run(tmp_path, [f"{app}/search?q=1", "--xss-params", "--xwordlist", "xss"])
+    findings = _run(tmp_path, [f"{app}/search?q=1", "--checks", "xss", "--xwordlist", "xss"])
     xss = [f for f in findings if f["type"].startswith("xss")]
     assert xss, f"expected an XSS finding, got {findings}"
     assert "/search" in xss[0]["url"]
@@ -122,7 +122,7 @@ def test_targeted_reflected_xss(app, tmp_path):
 
 def test_targeted_sqli_in_url_param_with_attribution(app, tmp_path):
     # This is the case the review flagged: SQLi in a URL param was never tested
-    findings = _run(tmp_path, [f"{app}/item?id=1", "--fuzz-sqli", "--swordlist", "sqli", "--report-all"])
+    findings = _run(tmp_path, [f"{app}/item?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
     sqli = [f for f in findings if "sqli" in f["type"]]
     assert sqli, f"expected a SQLi finding on the URL param, got {findings}"
     # the param-level fuzzer attributes the vulnerable parameter
@@ -130,7 +130,7 @@ def test_targeted_sqli_in_url_param_with_attribution(app, tmp_path):
 
 
 def test_targeted_path_traversal(app, tmp_path):
-    findings = _run(tmp_path, [f"{app}/download?file=readme.txt", "--fuzz-params", "--pwordlist", "lfi"])
+    findings = _run(tmp_path, [f"{app}/download?file=readme.txt", "--checks", "traversal-params", "--pwordlist", "lfi"])
     trav = [f for f in findings if f["type"] in ("param", "path")]
     assert trav, f"expected a traversal finding, got {findings}"
 
@@ -138,7 +138,7 @@ def test_targeted_path_traversal(app, tmp_path):
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):
     before_logout, before_pw = STATE.logout_hits, STATE.pwchange_hits
     findings = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
-                               "--xss-params", "--xwordlist", "xss", "--safe"])
+                               "--checks", "xss", "--xwordlist", "xss", "--safe"])
     # It still finds the reflected XSS by crawling to /search
     assert any(f["type"].startswith("xss") for f in findings), f"expected XSS via crawl, got {findings}"
     # ...but never logs itself out or submits the change-password form

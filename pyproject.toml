@@ -19,17 +19,12 @@ browser = [
   "selenium>=4.22",
   "webdriver-manager>=4.0",
 ]
-# --llm wordlist filtering needs the local ML stack
-llm = [
-  "sentence-transformers>=2.6",
-]
 dev = [
   "pytest>=8.0",
 ]
 
 [project.scripts]
 fuzzbucket = "fuzzbucket.core.cli:main"
-fuzz = "fuzzbucket.core.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

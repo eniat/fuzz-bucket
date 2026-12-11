@@ -17,7 +17,6 @@ from ..adapters.prob_default import DefaultProb
 from ..adapters.repo_default import DefaultRepo
 from ..adapters.fuzz_default import DefaultFuzz
 from ..adapters.craw_default import DefaultCraw
-from ..adapters.llm_default import DefaultLLM
 from ..runtime.context import AppContext
 from ..phases.fuzzer_phases import PhaseContext
 from ..phases.endpoints import EndpointsPhase
@@ -36,7 +35,6 @@ def build_ctx(args) -> AppContext:
                       repo=DefaultRepo(),
                       fuzz=DefaultFuzz(),
                       craw=DefaultCraw(),
-                      llm=DefaultLLM(),
                       cfg= get_cfg(),args=args)
 
 def applyOverrides(cfg, args):
@@ -159,6 +157,79 @@ def printSummary(appCtx, startTime):
     )
 
 
+_CHECK_FLAGS = ("fuzz_paths", "fuzz_params", "xss_params", "xss_forms",
+                "xss_stored", "xss_dom", "fuzz_sqli", "fuzz_sqli_b", "all")
+
+
+def applyChecks(args):
+    """
+        Translate --checks tokens into the internal per-check booleans the
+        phase builder reads. Front-end only; keeps the pipeline unchanged.
+    """
+    for name in _CHECK_FLAGS:
+        if not hasattr(args, name):
+            setattr(args, name, False)
+
+    raw = getattr(args, "checks", None)
+    if not raw:
+        return
+
+    tokens = [t.strip().lower() for chunk in raw for t in chunk.split(",") if t.strip()]
+    unknown = []
+    for t in tokens:
+        if t == "all":
+            args.all = True
+        elif t == "sqli":
+            args.fuzz_sqli = True
+        elif t in ("sqli-blind", "blind"):
+            args.fuzz_sqli_b = True
+        elif t == "xss":
+            args.xss_params = True
+            args.xss_forms = True
+        elif t in ("xss-stored", "stored"):
+            args.xss_stored = True
+        elif t in ("xss-dom", "dom"):
+            args.xss_dom = True
+        elif t == "traversal":
+            args.fuzz_paths = True
+        elif t in ("traversal-params", "param-traversal"):
+            args.fuzz_params = True
+        else:
+            unknown.append(t)
+    if unknown:
+        log.warning("Unknown --checks token(s) ignored: %s", ", ".join(unknown))
+
+
+def promptPassword(args):
+    """
+        Prompt for the login password if auth is on and it was not given, so
+        client credentials stay out of shell history and the process list.
+    """
+    if getattr(args, "auth", False) and getattr(args, "username", None) and not getattr(args, "password", None):
+        import sys
+        if sys.stdin.isatty():
+            import getpass
+            try:
+                args.password = getpass.getpass(f"Password for {args.username}: ")
+            except Exception:
+                pass
+
+
+def wordlistDefaults(args):
+    """
+        Wordlist flags are optional overrides: default to the bundled starter
+        lists so a check always has payloads to send.
+    """
+    if getattr(args, "wordlist", None):
+        return
+    if not getattr(args, "swordlist", None):
+        args.swordlist = "sqli"
+    if not getattr(args, "xwordlist", None):
+        args.xwordlist = "xss"
+    if not getattr(args, "pwordlist", None):
+        args.pwordlist = "lfi"
+
+
 def _split_params(value):
     if not value:
         return None
@@ -279,6 +350,10 @@ def run(args):
     appCtx = build_ctx(args)
     cfg = appCtx.cfg
 
+    applyChecks(args)
+    promptPassword(args)
+    wordlistDefaults(args)
+
     appCtx.scope = Scope(
         scope=getattr(args, "scope", None),
         exclude=getattr(args, "exclude", None),
@@ -352,37 +427,6 @@ def _dispatch(args, appCtx):
     wordlistPathsParams = pWordlist or args.wordlist
     wordlistXss = xWordlist or args.wordlist
     wordlistSqli = sWordlist or args.wordlist
-
-    # if --llm is used wordlist needs to be provided
-    if args.llm and not args.wordlist:
-        appCtx.util.status("[-] You must provide --wordlist when using --llm.")
-        return
-
-    # If using the llm takes the wordlist and filters it based on the prompt
-    if args.llm:
-        try:
-            appCtx.util.status(f"[+]Filtering wordlist using LLM prompt:'{args.llm}'")
-            filtered = appCtx.llm.filter_ml(args.wordlist, args.llm, util=appCtx.util)
-
-            if not filtered:
-                appCtx.util.status("[-] No payloads matched the LLM prompt")
-                return
-
-            args.wordlist = filtered
-
-            if not pWordlist:
-                wordlistPathsParams = args.wordlist
-            if not xWordlist:
-                wordlistXss = args.wordlist
-            if not sWordlist:
-                wordlistSqli = args.wordlist
-
-            appCtx.util.status(f"[+] {len(filtered)} payloads remain after filtering.\n")
-
-        except Exception:
-            appCtx.util.status("[!] Failed to apply LLM filtering")
-            log.debug("Failed to apply LLM filtering", exc_info=True)
-            return
 
     # If no fuzzer selected run crawler on its own
     if (not args.fuzz_paths

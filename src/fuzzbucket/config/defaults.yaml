@@ -17,6 +17,7 @@ http:
 
 concurrency:
   max_workers: 10
+  batch_workers: 5          # cap per-fuzzer request concurrency so nested pools stay bounded
   path_workers_recursive: 5
   threads_per_session: 2
   max_sessions_cap: 12
@@ -26,7 +27,7 @@ concurrency:
 # Defaults are a no-op (no spacing) so behaviour is unchanged until set.
 rate:
   min_interval_seconds: 0.0   # fixed gap between requests per host (--rate-limit)
-  max_rps: 0.0                # cap requests per second per host (--max-rps); 0 = off
+  max_rps: 10.0               # default cap on requests per second per host (--max-rps 0 = unlimited)
   retries: 2                  # retries for dropped connections and 429/503
   retry_backoff_seconds: 0.3  # base backoff, doubled each attempt
   honor_retry_after: true     # obey a server Retry-After header on 429/503
@@ -216,9 +217,6 @@ auth:
     username_field: "username"
     password_field: "password"
     submit_name: "Login"
-
-llm:
-  similarity: 0.25
 
 logging:
   format: "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"

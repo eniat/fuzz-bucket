@@ -5,6 +5,11 @@ venv/
 .env
 *.log
 
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
 # Generated output
 reports/
 outputs/

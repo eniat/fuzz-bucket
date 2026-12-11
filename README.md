@@ -70,14 +70,13 @@ fuzzbucket -h
 ```
 
 The base install is deliberately light (just `requests`, `beautifulsoup4`,
-`PyYAML`). The browser and the local ML stack are only pulled in when you ask
-for them, so a params/forms/SQLi run needs neither Chrome nor PyTorch:
+`PyYAML`). The browser is only pulled in when you ask for it, so a
+params/forms/SQLi run needs no Chrome:
 
 ```bash
-pip install -e ".[browser]"   # DOM XSS + dynamic crawler (Selenium)
-pip install -e ".[llm]"       # --llm wordlist filtering (sentence-transformers)
-pip install -e ".[dev]"       # test suite (pytest)
-pip install -e ".[browser,llm,dev]"   # everything
+pip install ".[browser]"      # DOM XSS + dynamic crawler (Selenium)
+pip install ".[dev]"          # test suite (pytest)
+pip install ".[browser,dev]"  # everything
 ```
 
 If a feature is used without its extra, the tool says so and skips that step
@@ -90,7 +89,7 @@ The login form is auto-detected, so most targets need no selector configuration.
 If a form is unusual, override the field names per run (no config editing):
 
 ```bash
-fuzz https://target.tld --auth --username user --password pass --login-path /login \
+fuzzbucket https://target.tld --auth --username user --password pass --login-path /login \
   --login-field email --password-field passwd --submit-name signin
 ```
 
@@ -100,7 +99,7 @@ only used when a field cannot be detected and no override is given.
 Crawler + all fuzzers in sequence, with auth and full reporting:
 
 ```bash
-fuzz https://target.tld --auth --username user --password password --login-path /login.php --swordlist sqli --xwordlist xss --pwordlist lfi --all --use-crawler --report-all --output-to-file
+fuzzbucket https://target.tld --auth --username user --password password --login-path /login.php --swordlist sqli --xwordlist xss --pwordlist lfi --checks all --use-crawler --report-all --output-to-file
 ```
 
 What happens:
@@ -115,49 +114,49 @@ What happens:
 **Path traversal only (with crawler)**
 
 ```bash
-fuzz https://target.tld --use-crawler --pwordlist lfi --fuzz-paths --report-all
+fuzzbucket https://target.tld --use-crawler --pwordlist lfi --checks traversal --report-all
 ```
 
 **XSS – reflected in query params (with crawler)**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist xss --xss-params
+fuzzbucket https://target.tld --use-crawler --xwordlist xss --checks xss
 ```
 
 **XSS – forms only**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist xss --xss-forms
+fuzzbucket https://target.tld --use-crawler --xwordlist xss --checks xss
 ```
 
 **XSS – stored**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist xss --xss-stored
+fuzzbucket https://target.tld --use-crawler --xwordlist xss --checks xss-stored
 ```
 
 **XSS – DOM (requires Chrome)**
 
 ```bash
-fuzz https://target.tld --use-crawler --xwordlist xss --xss-dom
+fuzzbucket https://target.tld --use-crawler --xwordlist xss --checks xss-dom
 ```
 
 **SQLi – error/content-based**
 
 ```bash
-fuzz https://target.tld --use-crawler --swordlist sqli --fuzz-sqli
+fuzzbucket https://target.tld --use-crawler --swordlist sqli --checks sqli
 ```
 
 **SQLi – blind (boolean + timing with confirmation)**
 
 ```bash
-fuzz https://target.tld --use-crawler --swordlist sqli --fuzz-sqli-b
+fuzzbucket https://target.tld --use-crawler --swordlist sqli --checks sqli-blind
 ```
 
 **Through Burp (watch and replay every request)**
 
 ```bash
-fuzz https://target.tld --use-crawler --all --swordlist sqli --xwordlist xss --pwordlist lfi --proxy http://127.0.0.1:8080 --insecure
+fuzzbucket https://target.tld --use-crawler --checks all --swordlist sqli --xwordlist xss --pwordlist lfi --proxy http://127.0.0.1:8080 --insecure
 ```
 
 ### Targeted mode (no crawler, aim it like sqlmap)
@@ -169,31 +168,31 @@ raw request file, and `-p/--param` narrows them to specific names.
 **A single endpoint's query params (SQLi)**
 
 ```bash
-fuzz "https://target.tld/item?id=1&cat=2" --fuzz-sqli --swordlist sqli -p id
+fuzzbucket "https://target.tld/item?id=1&cat=2" --checks sqli --swordlist sqli -p id
 ```
 
 **A POST body (XSS in forms)**
 
 ```bash
-fuzz https://target.tld/login --data "username=a&password=b" --xss-forms --xwordlist xss
+fuzzbucket https://target.tld/login --data "username=a&password=b" --checks xss --xwordlist xss
 ```
 
 **A captured Burp request (`sqlmap -r` style)**
 
 ```bash
 # save the request from Burp with "Copy to file", then:
-fuzz -r request.txt -p id --fuzz-sqli --swordlist sqli
+fuzzbucket -r request.txt -p id --checks sqli --swordlist sqli
 # add --ssl if the saved request has no absolute URL and the target is https
 ```
 
 You can still use an explicit `FUZZ` marker for a single injection point:
 
 ```bash
-fuzz "https://target.tld/download?file=FUZZ" --pwordlist lfi --fuzz-params
+fuzzbucket "https://target.tld/download?file=FUZZ" --pwordlist lfi --checks traversal-params
 ```
 
 > Flag note: to match sqlmap, `-r` now means `--request` and `-p` means
-> `--param`. The long forms `--rate-limit` and `--fuzz-params` are unchanged;
+> `--param`. The long forms `--rate-limit` and `--checks traversal-params` are unchanged;
 > only those two short flags were reassigned.
 
 ---
@@ -309,18 +308,16 @@ Below are the most commonly used flags:
   - `--cookie "name=value"` (extra cookie on every request, repeatable)
   - `--user-agent STRING` (override the User-Agent)
   - `--version`
-- Wordlists
+- Wordlists (optional; default to the bundled starter lists)
   - `--wordlist FILE` (fallback for all)
-  - `--pwordlist FILE` (paths/params)
-  - `--xwordlist FILE` (XSS)
-  - `--swordlist FILE` (SQLi)
-  - `--llm "prompt text..."` (filters the provided `--wordlist` via semantic similarity)
-- Fuzzers (pick specific or `--all` to run in a safe sequence)
-  - Paths: `--fuzz-paths`
-  - Params: `--fuzz-params`
-  - XSS: `--xss-params`, `--xss-forms`, `--xss-stored`, `--xss-dom`
-  - SQLi: `--fuzz-sqli` (error/content), `--fuzz-sqli-b` (blind)
-  - Everything: `--all`
+  - `--pwordlist FILE` (traversal; default `lfi`)
+  - `--xwordlist FILE` (XSS; default `xss`)
+  - `--swordlist FILE` (SQLi; default `sqli`)
+- Checks: `--checks LIST` (comma-separated, repeatable)
+  - `sqli` (error/content, forms and URL params), `sqli-blind` (boolean + timing)
+  - `xss` (reflected params and forms), `xss-stored`, `xss-dom`
+  - `traversal` (path), `traversal-params` (query-value traversal)
+  - `all` (run everything in a safe sequence)
 - Output & behavior
   - `--output-to-file` (save console output to file too)
   - `--output-to-json` (emit machine-readable JSON)
@@ -370,6 +367,10 @@ Findings are normalized and deduplicated by `collapseDuplicates`. Each finding f
 ---
 
 ## Benchmark Results
+
+> **Note:** these figures are from **v0.1, before the generalisation work.** They
+> describe the earlier DVWA/bWAPP-tuned code and have not yet been re-run against
+> the current, de-overfitted engine. Treat them as historical until refreshed.
 
 This tool was evaluated against five established scanners (OWASP ZAP, SQLMap,
 Dalfox, XSSer and wfuzz) across two deliberately vulnerable applications, DVWA
@@ -498,21 +499,15 @@ Path traversal finding. A confirmed out-of-directory file read, recorded with th
 
 ---
 
-## Security and Usage Notes
+## Authorisation and Safe Use
 
-This project is intended for authorised security testing, local lab environments, and portfolio demonstration only.
+FuzzBucket is an active scanner for authorised web application security testing: penetration tests, bug-bounty programs within scope, and your own staging or lab environments.
 
-Only run this tool against applications, systems, or networks that you own or have explicit permission to test. Do not use it against public websites, third-party services, university systems, employer systems, or production environments without written authorisation.
+Only run it against targets you own or are explicitly authorised in writing to test, and stay within the agreed scope. By default FuzzBucket avoids logout and other state-changing endpoints, caps its request rate, and never submits destructive forms, but you are responsible for confirming scope and authorisation before every engagement.
 
-The fuzzer may generate high volumes of requests and may trigger security alerts, rate limits, logging, account lockouts, or application errors. Use conservative settings when testing and avoid running it against fragile or shared systems.
+It generates real traffic and can trigger alerts, rate limits, lockouts or application errors. On client systems, pace it (`--rate-limit` / `--max-rps`), scope it (`--scope` / `--exclude`), and prefer `--safe` on anything fragile or production-adjacent. Review scan output, logs and any saved requests before sharing them, as they can contain sensitive data.
 
-This tool is designed to support defensive security learning and web application testing. It should not be used for unauthorised vulnerability discovery, exploitation, disruption, data extraction, or any activity that could harm systems or users.
-
-Any included payloads, wordlists, scanner integrations, or proof-of-concept checks are provided for controlled testing only. They are intended to help identify and understand common web application weaknesses such as injection flaws, traversal issues, and input validation problems in authorised environments.
-
-The project is not hardened for deployment as a public service. It should be run locally or in a controlled lab environment only. Configuration files, target URLs, scan results, logs, and reports should be reviewed before committing to ensure they do not contain sensitive information.
-
-The author is not responsible for misuse of this software. Users are responsible for ensuring that their testing complies with applicable laws, policies, and authorisation boundaries.
+The authors accept no liability for misuse. Ensuring testing complies with applicable law, contracts and authorisation boundaries is the operator's responsibility.
 
 ---
 

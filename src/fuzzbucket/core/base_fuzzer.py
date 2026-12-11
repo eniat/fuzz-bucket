@@ -82,7 +82,11 @@ class AbstractFuzzer (ABC):
         if not requestsList:
             return findings
 
-        max_workers = concurrency or int(self.cfg["concurrency"]["max_workers"])
+        # Cap per-fuzzer concurrency so nested pools (phase pool x batch pool)
+        # stay bounded; actual request rate is also capped by the throttle.
+        want = concurrency or int(self.cfg["concurrency"]["max_workers"])
+        cap = int(self.cfg["concurrency"].get("batch_workers", want))
+        max_workers = max(1, min(want, cap))
 
         with ThreadPoolExecutor(max_workers= max_workers) as executor:
             futures = {}

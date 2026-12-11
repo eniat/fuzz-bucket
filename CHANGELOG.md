@@ -9,6 +9,28 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Cleanup, CLI redesign and safer defaults (4a)
+- Checks are now selected with one flag: `--checks sqli,xss,traversal,...`
+  (`--checks all` replaces `-A`). The eight per-class switches are gone.
+- Flag changes: `-H` now means `--header` (like curl/ffuf); `--no-headless` is
+  long-only; the non-standard multi-letter single-dash aliases (`-pw`, `-wp`,
+  `-wx`, `-ws`, `-ll`, `-lf`) are removed; `--fuzz-params` is now the
+  `traversal-params` check.
+- The password is prompted for when omitted, so client credentials stay out of
+  shell history and the process list.
+- Wordlist flags are optional overrides now; checks default to the bundled
+  starter lists, so a run needs no `--?wordlist` at all.
+- Safer defaults: requests are capped at ~10/s per host by default
+  (`--max-rps 0` to disable), and per-fuzzer concurrency is bounded
+  (`concurrency.batch_workers`), so nested pools no longer reach ~100 in flight.
+- Removed: the `fuzz` command alias (use `fuzzbucket`), the `--llm` filter and
+  the sentence-transformers extra, and the empty `mutators/` and
+  `config/config.py`.
+- README rewritten for professional authorised-testing use; the benchmark table
+  is labelled "v0.1, before generalisation" until it is re-run.
+- Build artifacts (`build/`, `dist/`, `*.egg-info`) are git-ignored so a stale
+  build tree can't leak removed modules back into an install.
+
 ### Safety defaults (follow-up to the review)
 - Dangerous endpoints and forms are now excluded **by default**, not just under
   `--safe`: logout/sign-out, delete, reset, password, setup and similar are
