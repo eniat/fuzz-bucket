@@ -124,10 +124,6 @@ def detectSQLiDiff(baseHtml, html, isNotSQLIBlind=True, true= None, false=None, 
         if esc and (esc in h or esc in b):
             return False
 
-    if re.search(r"user id (exists|is missing) in the database", h, flags=re.I) \
-            and not re.search(r"user id (exists|is missing) in the database", b, flags=re.I):
-        return False
-
     preB, preH = b.count("<pre"), h.count("<pre")
     trB, trH = b.count("<tr"), h.count("<tr")
     tdB, tdH = b.count("<td"), h.count("<td")

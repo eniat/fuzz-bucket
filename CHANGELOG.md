@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/) and the project aims to
 use [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+Work towards a general-purpose release for real, authorised targets, landing in
+phases. Will be cut as 0.3.0 when the set is complete.
+
+### Phase 1 - generalise the engine (de-overfit)
+- Removed the DVWA/bWAPP tailoring so discovery and detection are general:
+  - `skipped_fields` reduced to a small generic set (anti-CSRF tokens, captcha,
+    upload size hints) instead of app-specific field names.
+  - `junk_keywords` reduced to generic UI-framework prefixes so real inputs are
+    no longer dropped during discovery.
+  - Removed the DVWA-specific "user id exists/is missing in the database"
+    false-positive guard from the SQLi content heuristic.
+- Login forms are now auto-detected (username, password and submit fields) from
+  the page instead of relying on hardcoded selectors; config selectors are a
+  fallback only.
+- New flags: `--fuzz-all-fields` (skip nothing) and `--login-field` /
+  `--password-field` / `--submit-name` (override the detected login fields).
+- Every skipped field or dropped identifier is now logged at debug level, so
+  nothing is silently excluded.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

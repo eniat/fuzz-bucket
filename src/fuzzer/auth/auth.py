@@ -1,3 +1,4 @@
+import re
 import time
 import logging
 
@@ -30,6 +31,11 @@ def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors
 
         if selectors:
             sel.update({k: v for k, v in selectors.items() if v})
+
+        # CLI overrides apply to Selenium login too
+        override = dict(cfg["auth"].get("selectors_override") or {})
+        override.update({k: v for k, v in (selectors or {}).items() if v})
+        sel.update({k: v for k, v in override.items() if v})
 
         waits = cfg["auth"]["selenium_wait_seconds"]
 
@@ -68,6 +74,43 @@ def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors
         log.warning("Selenium login failed", exc_info=True)
         return False
 
+def _detectLoginFields(form):
+    """
+        Best-effort detection of the username, password and submit field names
+        from a login form so the tool is not tied to one app's naming.
+    """
+    out = {}
+
+    # Password field: the input of type password
+    pw = form.find("input", attrs={"type": re.compile(r"^password$", re.I)})
+    if not pw:
+        # Fall back to a name/id that looks like a password field
+        pw = form.find("input", attrs={"name": re.compile(r"pass", re.I)})
+    if pw and pw.get("name"):
+        out["password_field"] = pw.get("name")
+
+    # Username field: first visible text-like input that is not the password
+    skipTypes = {"password", "hidden", "submit", "button", "reset", "checkbox", "radio", "file", "image"}
+    for inp in form.find_all("input"):
+        name = inp.get("name")
+        if not name or name == out.get("password_field"):
+            continue
+        itype = (inp.get("type") or "text").lower()
+        if itype in skipTypes:
+            continue
+        out["username_field"] = name
+        break
+
+    # Submit control: prefer an explicit submit with a name
+    submit = form.find("input", attrs={"type": re.compile(r"^(submit|image)$", re.I)})
+    if not submit:
+        submit = form.find("button", attrs={"type": re.compile(r"^submit$", re.I)}) or form.find("button")
+    if submit and submit.get("name"):
+        out["submit_name"] = submit.get("name")
+
+    return out
+
+
 def login(session, baseUrl, username, password, loginPath=None, selectors=None, headers=None):
     """
         Log in to webapp using given/default credentials
@@ -81,8 +124,16 @@ def login(session, baseUrl, username, password, loginPath=None, selectors=None, 
             "submit_name": cfg["auth"]["selectors"]["submit_name"],
         }
 
+        # Track which fields are pinned (by CLI override or caller) so
+        # auto-detection does not clobber them.
+        explicit = set()
+        override = dict(cfg["auth"].get("selectors_override") or {})
         if selectors:
-            sel.update({k: v for k, v in selectors.items() if v})
+            override.update({k: v for k, v in selectors.items() if v})
+        for k, v in override.items():
+            if v:
+                sel[k] = v
+                explicit.add(k)
 
         # Sets login URL
         lp = loginPath or cfg["auth"]["login_path"]
@@ -111,6 +162,15 @@ def login(session, baseUrl, username, password, loginPath=None, selectors=None, 
 
             if action and not action.startswith("javascript:"):
                 postUrl = urljoin(loginUrl, action)
+
+        # Auto-detect the field names from the form so we are not tied to a
+        # particular app's naming. Caller overrides (explicit) always win.
+        if form:
+            detected = _detectLoginFields(form)
+            for key, val in detected.items():
+                if val and key not in explicit:
+                    sel[key] = val
+            log.debug("login fields: %s (detected=%s, explicit=%s)", sel, detected, sorted(explicit))
 
         data = {}
 

@@ -36,24 +36,15 @@ crawler:
   rate_limit_default: 0.2
   headless_default: true
   option_capacity: 80
+  # Identifier fragments that are UI-framework noise rather than real inputs.
+  # Kept to generic Angular/Material component prefixes so genuine fields on an
+  # unknown target are not dropped during discovery.
   junk_keywords:
     - "mat-"
     - "mdc-"
     - "cdk-"
     - "ng-"
-    - "slider"
-    - "toggle"
-    - "checkbox"
-    - "submit"
-    - "reset"
-    - "button"
     - "unnamed"
-    - "go to file"
-    - "input:"
-    - "user_token"
-    - "max_file_size"
-    - "upload"
-    - "change"
   dom_wait: 0.5
 
 fuzz:
@@ -61,23 +52,19 @@ fuzz:
   similarity_skip_threshold: 0.90
   baseline_404_path: "/thisshouldnotexist143903458903527903452"
   excluded_extensions: [".php", ".js", ".css", ".png", ".jpg", ".json"]
+  # Fuzz every field regardless of the skip list below. Also set by --fuzz-all-fields.
+  fuzz_all_fields: false
+  # Fields that only ever break a request when fuzzed: anti-CSRF tokens (names
+  # containing these fragments), captchas and PHP upload size hints. Kept small
+  # and generic on purpose so real targets are not silently under-fuzzed. These
+  # are substring matches. Clear the list or use --fuzz-all-fields to fuzz all.
   skipped_fields:
-    - user_token
-    - security
-    - upload
-    - change
-    - login
-    - max_file_size
-    - step
-    - create_db
-    - btnclear
-    - rememberme
+    - token
+    - csrf
+    - xsrf
+    - nonce
     - captcha
-    - security_level
-    - bug
-    - mail_activation
-    - create_db'
-    - bug
+    - max_file_size
 
 path_traversal:
   max_samples_per_group: 3
@@ -219,10 +206,14 @@ auth:
     medium: 5
     long: 10
 
+  # Fallback selectors only. The HTTP login auto-detects the username, password
+  # and submit fields from the login form; these are used when detection cannot
+  # identify a field. Override per run with --login-field / --password-field /
+  # --submit-name for targets with unusual forms.
   selectors:
-    username_field: "username" # 'username' for DVWA and 'login' for bWAPP
+    username_field: "username"
     password_field: "password"
-    submit_name: "Login" # 'Login' for DVWA and 'form' for bWAPP
+    submit_name: "Login"
 
 llm:
   similarity: 0.25

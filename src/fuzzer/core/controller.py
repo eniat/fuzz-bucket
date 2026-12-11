@@ -59,6 +59,20 @@ def applyOverrides(cfg, args):
     if getattr(args, "user_agent", None):
         cfg["http"]["user_agent"] = args.user_agent
 
+    if getattr(args, "fuzz_all_fields", False):
+        cfg["fuzz"]["fuzz_all_fields"] = True
+
+    # Login field overrides, honoured by both HTTP and Selenium login
+    selOver = {}
+    if getattr(args, "login_field", None):
+        selOver["username_field"] = args.login_field
+    if getattr(args, "password_field", None):
+        selOver["password_field"] = args.password_field
+    if getattr(args, "submit_name", None):
+        selOver["submit_name"] = args.submit_name
+    if selOver:
+        cfg.setdefault("auth", {}).setdefault("selectors_override", {}).update(selOver)
+
 
 def parseHeaders(items):
     """

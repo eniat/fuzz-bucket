@@ -29,10 +29,18 @@ def isFuzzableField(field):
     lowered = field.lower()
     cfg = get_cfg()
 
-    # List of skips to avoid useless form fuzzing
+    # Broad mode: fuzz everything, skip nothing
+    if cfg["fuzz"].get("fuzz_all_fields"):
+        return True
+
+    # Small generic skip list to avoid breaking requests (tokens, captcha ...)
     skips = cfg["fuzz"]["skipped_fields"]
 
-    return not any(skip in lowered for skip in skips)
+    for skip in skips:
+        if skip in lowered:
+            log.debug("Skipping field %r (matched skip rule %r)", field, skip)
+            return False
+    return True
 
 def loadWordlist(path):
     """
@@ -369,9 +377,10 @@ def extractIdentifier(el):
 
     junkKeywords = cfg["crawler"]["junk_keywords"]
 
-    if any(junk in normalized for junk in junkKeywords):
-        return None
-
+    for junk in junkKeywords:
+        if junk in normalized:
+            log.debug("Dropping identifier %r as UI noise (matched %r)", raw, junk)
+            return None
 
     return raw.strip()
 

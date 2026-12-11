@@ -33,9 +33,29 @@ def test_fuzzable_field_allows_normal_inputs():
     assert utility.isFuzzableField("comment")
 
 
-def test_fuzzable_field_skips_configured_noise():
-    assert not utility.isFuzzableField("login")
+def test_fuzzable_field_skips_only_generic_noise():
+    # Anti-CSRF tokens and captchas break requests, so they stay skipped
+    assert not utility.isFuzzableField("user_token")
+    assert not utility.isFuzzableField("csrf_token")
     assert not utility.isFuzzableField("captcha")
+
+
+def test_fuzzable_field_allows_formerly_lab_specific_fields():
+    # These were skipped only because they were tuned to DVWA/bWAPP. On a real
+    # target they are genuine inputs ('login' is bWAPP's username field).
+    assert utility.isFuzzableField("login")
+    assert utility.isFuzzableField("security")
+    assert utility.isFuzzableField("change")
+
+
+def test_fuzz_all_fields_override_skips_nothing():
+    cfg = utility.get_cfg()
+    cfg["fuzz"]["fuzz_all_fields"] = True
+    try:
+        assert utility.isFuzzableField("user_token")
+        assert utility.isFuzzableField("captcha")
+    finally:
+        cfg["fuzz"]["fuzz_all_fields"] = False
 
 
 def test_fuzzable_field_rejects_empty():

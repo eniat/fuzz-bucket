@@ -38,7 +38,8 @@ Web fuzzing toolkit with **crawlers** (both dynamic and static) and focused fuzz
 - **Run summary**: total requests, effective req/s, retries, throttled responses and network errors printed at the end of every run.
 - **LLM-aided wordlist filtering** (optional prompt-based filter).
 - **Clean output**: terminal + optional JSON. Smart **duplicate collapsing** across findings.
-- **Auth-friendly**: basic HTTP auth + Selenium login path supported.
+- **Auth-friendly**: basic HTTP auth + Selenium login path supported, with login-form field **auto-detection** (no per-target selector editing).
+- **General-purpose by default**: field discovery and skip rules are generic, not tuned to any one app; `--fuzz-all-fields` removes the skip list entirely.
 
 ---
 
@@ -78,13 +79,17 @@ rather than crashing the run.
 
 ### Full auto run
 
-You may have to edit the selectors based on the login page of the webapp. That can be done here in default.yaml.
-```yaml
-  selectors:
-    username_field: "login"
-    password_field: "password"
-    submit_name: "form"
-  ```
+The login form is auto-detected, so most targets need no selector configuration.
+If a form is unusual, override the field names per run (no config editing):
+
+```bash
+fuzz https://target.tld --auth --username user --password pass --login-path /login \
+  --login-field email --password-field passwd --submit-name signin
+```
+
+Those defaults still live in `config/defaults.yaml` as a fallback, but they are
+only used when a field cannot be detected and no override is given.
+
 Crawler + all fuzzers in sequence, with auth and full reporting:
 
 ```bash
@@ -283,6 +288,9 @@ Below are the most commonly used flags:
   - `--bail-on-hit` (stop a given thread early on the first confirmed vulnerability)
 - Auth
   - `--auth --username USER --password PASS --login-path /login`
+  - `--login-field`, `--password-field`, `--submit-name` (override auto-detected login fields)
+- Field selection
+  - `--fuzz-all-fields` (ignore the skip list and fuzz every field)
 - Logging
   - `--log` enable logging; plus `--log-level`, `--log-file`, `--log-console`, `--log-json`
 
