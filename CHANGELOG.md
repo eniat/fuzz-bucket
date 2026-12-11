@@ -9,6 +9,15 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Phase 3a - proxy support
+- `--proxy URL` routes every request (crawl, baseline, probe, fuzz) through an
+  intercepting proxy such as Burp or ZAP, sitting behind the shared throttle.
+- `--insecure` disables TLS verification (for HTTPS through Burp) and silences
+  the resulting warning.
+- Proxy pre-flight on startup with a clear, actionable message if the proxy is
+  unreachable, instead of a wall of per-request errors.
+- Config: `http.proxy` and `http.verify_tls`.
+
 ### Phase 2 - terminal UI
 - ASCII banner on startup, with version.
 - Colour-coded output: findings coloured by class, status markers and the run

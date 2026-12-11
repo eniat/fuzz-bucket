@@ -18,6 +18,8 @@ def buildParser():
     parser.add_argument("--retries", type=int, default=None, help="Retries for dropped connections and 429/503 responses")
     parser.add_argument("--retry-backoff", type=float, default=None, help="Base backoff in seconds between retries, doubled each attempt")
     parser.add_argument("--timeout", type=float, default=None, help="Override GET/POST request timeout in seconds")
+    parser.add_argument("--proxy", type=str, default=None, help="Route all requests through this proxy, e.g. http://127.0.0.1:8080 (Burp/ZAP)")
+    parser.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification (needed for HTTPS through Burp)")
     parser.add_argument("--user-agent", type=str, default=None, help="Override the User-Agent sent on every request")
     parser.add_argument("--header", action="append", default=None, metavar="K:V", help="Extra header sent on every request. Repeatable")
     parser.add_argument("--cookie", action="append", default=None, metavar="K=V", help="Extra cookie sent on every request. Repeatable")

@@ -1,6 +1,8 @@
 http:
   user_agent: "fuzzer/0.1 (local testing)"
   add_referer: true
+  # proxy: "http://127.0.0.1:8080"   # set with --proxy to route through Burp/ZAP
+  verify_tls: true                    # set false with --insecure for HTTPS through Burp
   timeout_get_seconds: 5
   timeout_post_seconds: 5
   crawl_get: 5

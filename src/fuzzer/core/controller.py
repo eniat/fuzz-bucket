@@ -60,6 +60,10 @@ def applyOverrides(cfg, args):
         cfg["http"]["timeout_post_seconds"] = args.timeout
     if getattr(args, "user_agent", None):
         cfg["http"]["user_agent"] = args.user_agent
+    if getattr(args, "proxy", None):
+        cfg["http"]["proxy"] = args.proxy
+    if getattr(args, "insecure", False):
+        cfg["http"]["verify_tls"] = False
 
     if getattr(args, "fuzz_all_fields", False):
         cfg["fuzz"]["fuzz_all_fields"] = True
@@ -106,6 +110,34 @@ def parseCookies(items):
         if key:
             out[key] = val.strip()
     return out
+
+
+def preflightProxy(appCtx, args):
+    """
+        Quick reachability check for the proxy so misconfiguration fails loudly
+        and early rather than as a wall of per-request errors.
+    """
+    proxy = appCtx.cfg["http"].get("proxy")
+    if not proxy:
+        return
+
+    verify = appCtx.cfg["http"].get("verify_tls", True)
+    appCtx.util.status(f"[*] Routing all requests through proxy {proxy}"
+                       + ("" if verify else " (TLS verification disabled)"))
+
+    sess = throttle.buildSession()
+    try:
+        sess.get(args.start_url, timeout=appCtx.cfg["http"]["timeout_get_seconds"])
+    except Exception as e:
+        appCtx.util.status(f"[!] Proxy pre-flight to {args.start_url} failed: {e.__class__.__name__}. "
+                           "Check the proxy is running and the address is correct"
+                           + ("" if not verify else ", or pass --insecure for HTTPS through Burp") + ".")
+        log.debug("Proxy preflight failed", exc_info=True)
+    finally:
+        try:
+            sess.close()
+        except Exception:
+            pass
 
 
 def printSummary(appCtx, startTime):
@@ -155,6 +187,7 @@ def run(args):
             backUpCount=3)
 
     appCtx.util.status("Starting run")
+    preflightProxy(appCtx, args)
 
     startTime = time.monotonic()
     try:

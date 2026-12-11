@@ -148,6 +148,12 @@ fuzz https://target.tld --use-crawler --swordlist sql --fuzz-sqli
 fuzz https://target.tld --use-crawler --swordlist sql --fuzz-sqli-b
 ```
 
+**Through Burp (watch and replay every request)**
+
+```bash
+fuzz https://target.tld --use-crawler --all --swordlist sql --xwordlist XSS-Jhaddix --pwordlist LFI-Jhaddix --proxy http://127.0.0.1:8080 --insecure
+```
+
 ### Single-URL mode (no crawler)
 
 When you **don’t** use `--use-crawler`, param fuzzers expect a **`FUZZ` placeholder** in your URL query:
@@ -265,6 +271,9 @@ Below are the most commonly used flags:
   - `--retries N` (retries for dropped connections and `429`/`503`)
   - `--retry-backoff FLOAT` (base backoff seconds, doubled each attempt)
   - `--timeout FLOAT` (override GET/POST request timeout)
+- Proxy
+  - `--proxy URL` (route every request through an intercepting proxy, e.g. `http://127.0.0.1:8080` for Burp/ZAP)
+  - `--insecure` (disable TLS verification, required for HTTPS through Burp)
 - Request shaping
   - `--header "Key: Value"` (extra header on every request, repeatable)
   - `--cookie "name=value"` (extra cookie on every request, repeatable)

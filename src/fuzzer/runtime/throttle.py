@@ -124,6 +124,8 @@ _CONFIG = {
     "pool_size": 10,
     "headers": {},
     "cookies": {},
+    "proxies": None,
+    "verify": True,
 }
 
 
@@ -250,6 +252,19 @@ def configure(cfg, headers=None, cookies=None):
     _CONFIG["headers"] = dict(headers or {})
     _CONFIG["cookies"] = dict(cookies or {})
 
+    http = (cfg or {}).get("http", {}) or {}
+    proxy = http.get("proxy")
+    _CONFIG["proxies"] = {"http": proxy, "https": proxy} if proxy else None
+    _CONFIG["verify"] = bool(http.get("verify_tls", True))
+
+    # Quieten the noisy per-request warning when the user opts out of TLS checks
+    if not _CONFIG["verify"]:
+        try:
+            import urllib3
+            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+        except Exception:
+            pass
+
     try:
         _CONFIG["pool_size"] = int(cfg["concurrency"]["max_workers"])
     except Exception:
@@ -286,6 +301,11 @@ def buildSession(poolSize=None, block=False):
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     session.trust_env = False
+
+    # Route through a proxy (e.g. Burp) and honour the TLS verify setting
+    if _CONFIG.get("proxies"):
+        session.proxies.update(_CONFIG["proxies"])
+    session.verify = _CONFIG.get("verify", True)
 
     # Run wide extra headers/cookies (e.g. auth tokens, WAF bypass values).
     # Fuzzers only set User-Agent/Referer per request, so these survive the merge.
