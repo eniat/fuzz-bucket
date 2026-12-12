@@ -101,27 +101,60 @@ _RULE = "=" * 52
 _TAGLINE = "AUTOMATED WEB SCANNER / FUZZER"
 
 
+def _colour_mascot_line(chars, cmap):
+    """
+        Colour a mascot row by its per-cell colour map ('g' green, 'a' amber),
+        grouping runs so the line stays compact.
+    """
+    out = []
+    i = 0
+    n = len(chars)
+    while i < n:
+        ch = chars[i]
+        col = cmap[i] if i < len(cmap) else " "
+        j = i
+        while j < n and (cmap[j] if j < len(cmap) else " ") == col:
+            j += 1
+        chunk = chars[i:j]
+        if col == "g":
+            out.append(colorize(chunk, "green"))
+        elif col == "a":
+            out.append(colorize(chunk, "yellow"))
+        else:
+            out.append(chunk)
+        i = j
+    return "".join(out)
+
+
 def _art_banner(version):
     """
-        Two-colour ASCII wordmark: 'Fuzz' green, 'Bucket' amber, like the logo,
-        under a bracketed tagline.
+        The FuzzBucket logo: braille mascot (green goblin / amber bucket) above
+        the two-colour wordmark and a bracketed tagline. Mirrors ProbeGoblin's
+        braille-mascot-plus-figlet-title banner.
     """
     from ._banner_art import FUZZ_LINES, BUCKET_LINES
 
-    rows = []
-    for fz, bk in zip(FUZZ_LINES, BUCKET_LINES):
-        rows.append(colorize(fz, "green", "bold") + colorize(bk, "yellow", "bold"))
-    art = "\n".join(rows)
-
     width = len(FUZZ_LINES[0]) + len(BUCKET_LINES[0])
+    out = ["\n"]
+
+    try:
+        from . import art
+        pad = max(0, (width - art.MASCOT_WIDTH) // 2)
+        for line, cmap in zip(art.MASCOT, art.MASCOT_COLOURS):
+            out.append(" " * pad + _colour_mascot_line(line, cmap))
+    except Exception:
+        pass
+
+    for fz, bk in zip(FUZZ_LINES, BUCKET_LINES):
+        out.append(colorize(fz, "green", "bold") + colorize(bk, "yellow", "bold"))
+
     tag = f" {_TAGLINE} "
     dashes = max(2, (width - len(tag)) // 2)
     left = colorize("└" + "─" * (dashes - 1), "green")
     right = colorize("─" * (dashes - 1) + "┘", "yellow")
-    rule = f"{left}{colorize(tag, 'grey')}{right}"
-    ver = colorize(f"v{version}", "grey")
+    out.append(f"{left}{colorize(tag, 'grey')}{right}  {colorize('v' + version, 'grey')}")
 
-    return f"\n{art}\n{rule}  {ver}\n"
+    return "\n".join(out) + "\n"
 
 
 def banner(version="", tagline=None):

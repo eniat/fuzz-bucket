@@ -70,6 +70,19 @@ def applyOverrides(cfg, args):
     if getattr(args, "fuzz_all_fields", False):
         cfg["fuzz"]["fuzz_all_fields"] = True
 
+    # Payload mutation. Reset every run so a mutated run never bleeds into the
+    # next one through the shared (cached) cfg.
+    tamper = _split_params(getattr(args, "tamper", None)) or []
+    expand = bool(getattr(args, "mutate", False))
+    if tamper or expand:
+        cfg["mutate"] = {
+            "tamper": tamper,
+            "expand": expand,
+            "cap": int(getattr(args, "mutate_cap", 5000) or 5000),
+        }
+    else:
+        cfg.pop("mutate", None)
+
     # Login field overrides, honoured by both HTTP and Selenium login
     selOver = {}
     if getattr(args, "login_field", None):
@@ -519,6 +532,16 @@ def run(args):
 
     appCtx.util.status("Starting run")
     preflightProxy(appCtx, args)
+
+    mut = cfg.get("mutate")
+    if mut:
+        bits = []
+        if mut.get("expand"):
+            bits.append("expand")
+        if mut.get("tamper"):
+            bits.append("tamper=" + ",".join(mut["tamper"]))
+        appCtx.util.status(f"[*] Payload mutation on ({'; '.join(bits)}), "
+                           f"capped at {mut.get('cap')} per wordlist")
 
     startTime = time.monotonic()
     findings = None

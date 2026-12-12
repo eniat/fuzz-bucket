@@ -42,21 +42,38 @@ def isFuzzableField(field):
             return False
     return True
 
+def _mutate(words):
+    """
+        Apply the configured payload mutation (--mutate / --tamper) to a loaded
+        wordlist. No-op unless applyOverrides put a 'mutate' block on the cfg.
+    """
+    mut = get_cfg().get("mutate")
+    if not mut:
+        return words
+    tamper = mut.get("tamper") or []
+    expand = bool(mut.get("expand"))
+    if not tamper and not expand:
+        return words
+    from ..mutators import mutate_wordlist
+    return mutate_wordlist(words, tamper=tamper, expand=expand,
+                           cap=mut.get("cap"))
+
 def loadWordlist(path):
     """
         Load payload from wordlist
     """
     # Check if list is passed via LLM
     if isinstance(path, list):
-        return path
+        return _mutate(path)
 
     try:
         with open(path, 'r', encoding='utf-8', errors='ignore') as f:
             # Strips the lines
-            return [line.strip() for line in f if line.strip()]
+            words = [line.strip() for line in f if line.strip()]
     except Exception as e:
         # On error raise exception
         raise RuntimeError(f"[-] Failed to load wordlist from {path}: {e}")
+    return _mutate(words)
 
 def collapseDuplicates (items: list[Finding]) -> list[Finding]:
     """

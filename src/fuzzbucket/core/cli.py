@@ -46,6 +46,12 @@ def buildParser():
     parser.add_argument("--swordlist", type=str, help="Wordlist for SQLi (default: bundled 'sqli')")
     parser.add_argument("--fuzz-all-fields", action="store_true", help="Fuzz every field, ignore the skip list")
 
+    # Payload mutation (WAF / filter evasion)
+    parser.add_argument("--mutate", action="store_true", help="Expand each payload into encoded/recased variants (urlencode, randomcase, space2comment, htmlencode)")
+    parser.add_argument("--tamper", action="append", default=None, metavar="LIST", help="Run every payload through these tamper transforms, in order. Comma-separated or repeatable. See --list-tampers")
+    parser.add_argument("--mutate-cap", type=int, default=5000, metavar="N", help="Ceiling on payloads per wordlist after mutation (default 5000)")
+    parser.add_argument("--list-tampers", action="store_true", help="List the available tamper transforms and exit")
+
     # Network / pacing
     parser.add_argument("--rate-limit", type=float, default=None, help="Minimum delay in seconds between requests per host")
     parser.add_argument("--max-rps", type=float, default=None, help="Cap requests per second per host (default ~10; 0 = unlimited)")
@@ -89,9 +95,20 @@ def buildParser():
     return parser
 
 
+def _print_tampers():
+    from ..mutators import list_tampers
+    print("Available tamper transforms (--tamper name1,name2 ...):\n")
+    width = max(len(n) for n, _ in list_tampers())
+    for name, desc in list_tampers():
+        print(f"  {name.ljust(width)}  {desc}")
+
+
 def main():
     parser = buildParser()
     args = parser.parse_args()
+    if getattr(args, "list_tampers", False):
+        _print_tampers()
+        raise SystemExit(0)
     if not args.start_url and not args.request:
         parser.error("a target URL is required (or use -r/--request with a request file)")
     raise SystemExit(run(args))

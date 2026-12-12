@@ -44,6 +44,7 @@ The command is `fuzzbucket` (the shorter `fuzz` also works).
 - **General-purpose by default**: field discovery and skip rules are generic, not tuned to any one app; `--fuzz-all-fields` removes the skip list entirely.
 - **Targeted mode**: aim it at a single endpoint, a `--data` body, or a captured Burp request (`-r`), and narrow to named params with `-p`, no crawl required (sqlmap-style).
 - **JSON API bodies**: fuzzes each JSON leaf (nested objects and arrays included) with the rest of the body intact, findings attributed to the JSON path.
+- **Payload mutation**: composable sqlmap-style tamper transforms (`--tamper`) and a `--mutate` mode that expands each seed into encoded/recased variants, feeding every check for filter/WAF evasion.
 - **SQLi on URL params and forms**, with per-parameter attribution (which param is injectable), not forms only.
 - **Scope-aware and safe**: include/exclude regex, a `--safe` mode that skips state-changing forms, and it never follows logout links.
 - **Works on a fresh clone**: ships small starter wordlists (`--swordlist sqli --xwordlist xss --pwordlist lfi`).
@@ -209,6 +210,21 @@ fuzzbucket https://target.tld/api --inject-header X-Api-Version --inject-cookie 
 The rest of the request is sent intact; only the named header/cookie carries the
 payload, and findings are labelled `header:NAME` / `cookie:NAME`.
 
+**Mutating payloads to get past a filter or WAF**
+
+```bash
+fuzzbucket "https://target.tld/item?id=1" --checks sqli --swordlist sqli --tamper space2comment,randomcase
+```
+
+`--tamper name1,name2` runs every payload through that chain of transforms, in
+order (sqlmap style). `--mutate` instead keeps the originals and adds encoded /
+recased variants of each, widening coverage without hand-writing them; the two
+can be combined, and `--mutate-cap N` bounds the result (default 5000). Mutation
+feeds every check, so it works the same for SQLi, XSS, traversal and the
+JSON/header/cookie injection points above. Run `fuzzbucket --list-tampers` for
+the full list (URL/double-URL/HTML/byte encoding, inline and versioned SQL
+comments, space swaps, `=`→`LIKE`, NUL append, apostrophe mask, and more).
+
 You can still use an explicit `FUZZ` marker for a single injection point:
 
 ```bash
@@ -345,6 +361,11 @@ Below are the most commonly used flags:
   - `xss` (reflected params and forms), `xss-stored`, `xss-dom`
   - `traversal` (path), `traversal-params` (query-value traversal)
   - `all` (run everything in a safe sequence)
+- Payload mutation (filter / WAF evasion)
+  - `--tamper LIST` (run every payload through this ordered chain of transforms; comma-separated or repeatable)
+  - `--mutate` (expand each payload into encoded/recased variants: urlencode, randomcase, space2comment, htmlencode)
+  - `--mutate-cap N` (cap payloads per wordlist after mutation; default 5000)
+  - `--list-tampers` (print the available transforms and exit)
 - Output & behavior
   - `--out DIR` (write a timestamped per-target folder with `findings.json`, `report.md`, a coloured `report.html`, and a `requests.jsonl` audit log of every request)
   - `-v/--verbose` (show per-thread progress and the full crawl dump; the default view is a findings table)

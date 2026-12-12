@@ -9,11 +9,27 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Payload mutation engine (6)
+- New `mutators/` package: a set of composable tamper transforms (URL / double-URL
+  / HTML-entity / byte encoding, random and fixed case, SQL inline and versioned
+  comments, space-to-comment/plus/newline/tab, `=`-to-`LIKE`, NUL append,
+  apostrophe mask) in the spirit of sqlmap's `--tamper` scripts.
+- `--tamper name1,name2` runs every payload through the named chain, in order,
+  replacing it. `--mutate` instead expands each seed into encoded/recased
+  variants (urlencode, randomcase, space2comment, htmlencode) to widen coverage.
+  Both can combine; `--mutate-cap N` caps the resulting list (default 5000).
+- `--list-tampers` prints the available transforms. Mutation is applied centrally
+  in `loadWordlist`, so every check (SQLi, XSS, traversal, JSON/header/cookie
+  injection) picks it up, and it resets per run so it never leaks through the
+  cached config.
+
 ### Startup logo
-- The startup banner now shows the FuzzBucket ASCII wordmark (green "Fuzz",
-  amber "Bucket") under an "AUTOMATED WEB SCANNER / FUZZER" tagline, matching the
-  project logo. Falls back to a compact wordmark on narrow terminals, and still
-  auto-disables when output is not a terminal or `--no-banner` is set.
+- The startup banner now shows the FuzzBucket logo: the goblin-and-bucket mascot
+  braille-converted from the project artwork (green goblin, amber bucket, the
+  same method ProbeGoblin uses) above the two-colour "FuzzBucket" wordmark and an
+  "AUTOMATED WEB SCANNER / FUZZER" tagline. Generated `runtime/art.py` and
+  `runtime/_banner_art.py`. Falls back to a compact wordmark on narrow terminals,
+  and still auto-disables when output is not a terminal or `--no-banner` is set.
 
 ### Session-drop detection (5c)
 - During an authenticated run FuzzBucket now detects a dropped session (a 401, a
