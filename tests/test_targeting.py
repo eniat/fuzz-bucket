@@ -85,9 +85,52 @@ def test_build_targets_post_uses_body_for_form():
     assert forms[0]["formFields"] == ["password", "username"]
 
 
-def test_build_targets_param_filter():
+def test_build_targets_param_filter_keeps_fields_but_restricts_fuzzing():
+    # -p restricts which params are fuzzed, but every field is still sent
     spec = targeting.RequestSpec(method="POST", url="http://t/login",
-                                 query_params=["ref"], body_params=["username", "password"])
+                                 query_params=["ref"], body_params=["username", "password"],
+                                 body_values={"username": "admin", "password": "p@ss"})
     endpoints, forms, base = targeting.build_targets(spec, onlyParams=["username"])
-    assert forms[0]["formFields"] == ["username"]
-    assert endpoints == []  # 'ref' filtered out
+    assert forms[0]["formFields"] == ["password", "username"]   # all kept
+    assert forms[0]["fuzz_only"] == {"username"}
+    assert forms[0]["values"] == {"username": "admin", "password": "p@ss"}
+
+
+def test_build_targets_carries_values():
+    spec = targeting.RequestSpec(method="GET", url="http://t/s?x=1&y=2",
+                                 query_params=["x", "y"], query_values={"x": "1", "y": "2"})
+    endpoints, forms, base = targeting.build_targets(spec)
+    assert endpoints[0]["values"] == {"x": "1", "y": "2"}
+    assert forms[0]["values"] == {"x": "1", "y": "2"}
+
+
+def test_json_leaf_paths_and_set():
+    obj = {"id": 1, "user": {"name": "a", "roles": ["x", "y"]}}
+    paths = targeting.json_leaf_paths(obj)
+    dotted = {targeting.json_path_str(p) for p in paths}
+    assert dotted == {"id", "user.name", "user.roles.0", "user.roles.1"}
+    targeting.json_set(obj, ("user", "roles", 1), "ZZ")
+    assert obj["user"]["roles"][1] == "ZZ"
+
+
+def test_parse_raw_request_json_body():
+    raw = ("POST /api/login HTTP/1.1\nHost: t\nContent-Type: application/json\n\n"
+           '{"user": "admin", "nested": {"id": 5}}')
+    spec = targeting.parse_raw_request(raw)
+    assert spec.json_body == {"user": "admin", "nested": {"id": 5}}
+    assert set(spec.body_params) == {"user", "nested.id"}
+
+
+def test_spec_from_args_json_data():
+    from argparse import Namespace
+    spec = targeting.spec_from_args(Namespace(start_url="http://t/api", data='{"q":"x"}', method=None))
+    assert spec.json_body == {"q": "x"}
+    assert spec.method == "POST"
+
+
+def test_parse_raw_request_captures_values():
+    raw = ("POST /login HTTP/1.1\nHost: t\n"
+           "Content-Type: application/x-www-form-urlencoded\n\n"
+           "username=admin&password=secret&csrf=abc123")
+    spec = targeting.parse_raw_request(raw)
+    assert spec.body_values == {"username": "admin", "password": "secret", "csrf": "abc123"}

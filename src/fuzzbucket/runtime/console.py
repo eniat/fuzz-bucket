@@ -95,20 +95,53 @@ def styleType(typ):
     return TYPE_STYLES.get((typ or "").lower(), ("yellow",))
 
 
-# Simple, readable wordmark for now; a full ASCII-art logo can replace this later.
+# Compact fallback wordmark for narrow terminals.
 _WORDMARK = "F U Z Z B U C K E T"
 _RULE = "=" * 52
+_TAGLINE = "AUTOMATED WEB SCANNER / FUZZER"
 
 
-def banner(version="", tagline="web fuzzer : crawl, target, confirm"):
+def _art_banner(version):
     """
-        Return the FuzzBucket banner (coloured if enabled, empty if suppressed)
+        Two-colour ASCII wordmark: 'Fuzz' green, 'Bucket' amber, like the logo,
+        under a bracketed tagline.
+    """
+    from ._banner_art import FUZZ_LINES, BUCKET_LINES
+
+    rows = []
+    for fz, bk in zip(FUZZ_LINES, BUCKET_LINES):
+        rows.append(colorize(fz, "green", "bold") + colorize(bk, "yellow", "bold"))
+    art = "\n".join(rows)
+
+    width = len(FUZZ_LINES[0]) + len(BUCKET_LINES[0])
+    tag = f" {_TAGLINE} "
+    dashes = max(2, (width - len(tag)) // 2)
+    left = colorize("└" + "─" * (dashes - 1), "green")
+    right = colorize("─" * (dashes - 1) + "┘", "yellow")
+    rule = f"{left}{colorize(tag, 'grey')}{right}"
+    ver = colorize(f"v{version}", "grey")
+
+    return f"\n{art}\n{rule}  {ver}\n"
+
+
+def banner(version="", tagline=None):
+    """
+        Return the FuzzBucket banner (coloured if enabled, empty if suppressed).
+        Shows the full ASCII logo on wide terminals, a compact wordmark otherwise.
     """
     if not _BANNER:
         return ""
-    rule = colorize(_RULE, "cyan")
-    name = colorize("   " + _WORDMARK, "cyan", "bold")
-    sub = colorize(f"   {tagline}  v{version}".rstrip(), "grey")
+
+    cols = shutil.get_terminal_size((80, 24)).columns
+    if cols >= 84:
+        try:
+            return _art_banner(version)
+        except Exception:
+            pass
+
+    rule = colorize(_RULE, "green")
+    name = colorize("   F U Z Z ", "green", "bold") + colorize("B U C K E T", "yellow", "bold")
+    sub = colorize(f"   {_TAGLINE.lower()}  v{version}".rstrip(), "grey")
     return f"\n{rule}\n{name}\n{sub}\n{rule}\n"
 
 

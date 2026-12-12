@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..core.utility import get_cfg
 from ..runtime.throttle import buildSession
+from ..runtime import session_guard
 from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
@@ -100,6 +101,8 @@ class AbstractFuzzer (ABC):
             for fut in as_completed(futures):
                 if self.bailEvent and self.bailEvent.is_set():
                     break
+                if session_guard.is_dead():
+                    break
 
                 try:
                     res = fut.result()
@@ -110,6 +113,10 @@ class AbstractFuzzer (ABC):
 
                 if not res:
                     continue
+
+                # Detect a dropped authenticated session and re-login (or stop)
+                if session_guard.enabled() and session_guard.looks_logged_out(res):
+                    session_guard.recover(self.session, getattr(self, "ctx", None))
 
                 meta = futures[fut] or {}
 

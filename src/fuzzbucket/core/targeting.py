@@ -1,3 +1,4 @@
+import json
 import logging
 
 from dataclasses import dataclass, field
@@ -13,7 +14,8 @@ _DROP_HEADERS = {"host", "content-length", "cookie", "content-type", "accept-enc
 @dataclass
 class RequestSpec:
     """
-        A single parsed target: where to send and which params are injectable.
+        A single parsed target: where to send, which params are injectable, and
+        their captured values so non-injected fields keep their real value.
     """
     method: str = "GET"
     url: str = ""
@@ -21,6 +23,44 @@ class RequestSpec:
     cookies: dict = field(default_factory=dict)
     query_params: list = field(default_factory=list)
     body_params: list = field(default_factory=list)
+    query_values: dict = field(default_factory=dict)
+    body_values: dict = field(default_factory=dict)
+    json_body: object = None   # parsed JSON object when the body is JSON
+
+
+def json_leaf_paths(obj, prefix=()):
+    """
+        Dotted paths to every scalar leaf in a JSON object (keys and array
+        indices), e.g. user.name or items.0.id.
+    """
+    out = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            out.extend(json_leaf_paths(v, prefix + (k,)))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            out.extend(json_leaf_paths(v, prefix + (i,)))
+    else:
+        out.append(prefix)
+    return out
+
+
+def json_path_str(path):
+    return ".".join(str(p) for p in path)
+
+
+def json_get(obj, path):
+    cur = obj
+    for key in path:
+        cur = cur[key]
+    return cur
+
+
+def json_set(obj, path, value):
+    cur = obj
+    for key in path[:-1]:
+        cur = cur[key]
+    cur[path[-1]] = value
 
 
 def _parse_cookie_header(value):
@@ -86,7 +126,9 @@ def parse_raw_request(text, default_scheme="http"):
         elif k.lower() not in _DROP_HEADERS:
             cleanHeaders[k] = v
 
-    queryParams = list(parse_qs(urlparse(url).query).keys())
+    queryPairs = parse_qs(urlparse(url).query)
+    queryParams = list(queryPairs.keys())
+    queryValues = {k: (v[0] if v else "") for k, v in queryPairs.items()}
 
     ctype = ""
     for k, v in headers.items():
@@ -95,10 +137,22 @@ def parse_raw_request(text, default_scheme="http"):
             break
 
     bodyParams = []
-    if body and ("application/x-www-form-urlencoded" in ctype or "=" in body and "{" not in body):
-        bodyParams = list(parse_qs(body).keys())
-    elif body and "json" in ctype:
-        log.warning("JSON request bodies are not fuzzed yet; only the URL/query will be targeted")
+    bodyValues = {}
+    jsonBody = None
+    looksJson = body.lstrip().startswith(("{", "["))
+    if body and ("json" in ctype or (looksJson and "x-www-form-urlencoded" not in ctype)):
+        try:
+            jsonBody = json.loads(body)
+            paths = json_leaf_paths(jsonBody)
+            bodyParams = [json_path_str(p) for p in paths]
+            bodyValues = {json_path_str(p): json_get(jsonBody, p) for p in paths}
+        except Exception:
+            log.warning("Body looked like JSON but did not parse; treating as form data")
+            jsonBody = None
+    if jsonBody is None and body and ("application/x-www-form-urlencoded" in ctype or ("=" in body and "{" not in body)):
+        bodyPairs = parse_qs(body)
+        bodyParams = list(bodyPairs.keys())
+        bodyValues = {k: (v[0] if v else "") for k, v in bodyPairs.items()}
 
     return RequestSpec(
         method=method,
@@ -107,6 +161,9 @@ def parse_raw_request(text, default_scheme="http"):
         cookies=cookies,
         query_params=queryParams,
         body_params=bodyParams,
+        query_values=queryValues,
+        body_values=bodyValues,
+        json_body=jsonBody,
     )
 
 
@@ -117,12 +174,26 @@ def spec_from_args(args):
     """
     url = args.start_url or ""
     parsed = urlparse(url)
-    queryParams = list(parse_qs(parsed.query).keys())
+    queryPairs = parse_qs(parsed.query)
+    queryParams = list(queryPairs.keys())
+    queryValues = {k: (v[0] if v else "") for k, v in queryPairs.items()}
 
     bodyParams = []
+    bodyValues = {}
+    jsonBody = None
     data = getattr(args, "data", None)
-    if data:
-        bodyParams = list(parse_qs(data).keys())
+    if data and data.lstrip().startswith(("{", "[")):
+        try:
+            jsonBody = json.loads(data)
+            paths = json_leaf_paths(jsonBody)
+            bodyParams = [json_path_str(p) for p in paths]
+            bodyValues = {json_path_str(p): json_get(jsonBody, p) for p in paths}
+        except Exception:
+            jsonBody = None
+    if jsonBody is None and data:
+        bodyPairs = parse_qs(data)
+        bodyParams = list(bodyPairs.keys())
+        bodyValues = {k: (v[0] if v else "") for k, v in bodyPairs.items()}
 
     method = (getattr(args, "method", None) or ("POST" if data else "GET")).upper()
 
@@ -131,14 +202,20 @@ def spec_from_args(args):
         url=url,
         query_params=queryParams,
         body_params=bodyParams,
+        query_values=queryValues,
+        body_values=bodyValues,
+        json_body=jsonBody,
     )
 
 
 def build_targets(spec, onlyParams=None):
     """
         Turn a RequestSpec into the (endpoints, forms) the phase pipeline
-        consumes, with no crawl. onlyParams (from -p) restricts the injection
-        points by name.
+        consumes, with no crawl.
+
+        onlyParams (from -p) restricts which params are *fuzzed*, but every
+        captured param is kept and sent with its original value, so a request
+        that needs a valid id or token still succeeds (sqlmap behaviour).
 
         Returns (endpoints, forms, base).
     """
@@ -149,26 +226,27 @@ def build_targets(spec, onlyParams=None):
     queryParams = list(spec.query_params)
     bodyParams = list(spec.body_params)
 
+    fuzzOnly = None
     if onlyParams:
-        keep = {p.strip() for p in onlyParams if p.strip()}
+        fuzzOnly = {p.strip() for p in onlyParams if p.strip()}
         present = set(queryParams) | set(bodyParams)
-        missing = keep - present
-        for m in sorted(missing):
+        for m in sorted(fuzzOnly - present):
             log.warning("Requested param %r not found in the target", m)
-        queryParams = [p for p in queryParams if p in keep]
-        bodyParams = [p for p in bodyParams if p in keep]
 
-    # Query params drive endpoint fuzzers (path/param/xss-param)
     endpoints = []
     if queryParams:
-        endpoints.append({"url": cleanUrl, "method": "GET", "params": sorted(queryParams)})
+        endpoints.append({"url": cleanUrl, "method": "GET", "params": sorted(queryParams),
+                          "values": dict(spec.query_values), "fuzz_only": fuzzOnly})
 
-    # Form fuzzers (sqli, xss-form/stored) consume formFields. For a body
-    # request use the body params; for a GET target reuse the query params so
-    # SQLi/XSS still run against them.
-    formFields = bodyParams if bodyParams else queryParams
+    # Form fuzzers consume formFields. For a body request use the body params;
+    # for a GET target reuse the query params so SQLi/XSS still run against them.
+    if bodyParams:
+        formFields, values = bodyParams, dict(spec.body_values)
+    else:
+        formFields, values = queryParams, dict(spec.query_values)
     forms = []
     if formFields:
-        forms.append({"url": cleanUrl, "method": spec.method, "formFields": sorted(formFields)})
+        forms.append({"url": cleanUrl, "method": spec.method, "formFields": sorted(formFields),
+                      "values": values, "fuzz_only": fuzzOnly})
 
     return endpoints, forms, base

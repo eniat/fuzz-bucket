@@ -43,11 +43,13 @@ The command is `fuzzbucket` (the shorter `fuzz` also works).
 - **Auth-friendly**: basic HTTP auth + Selenium login path supported, with login-form field **auto-detection** (no per-target selector editing).
 - **General-purpose by default**: field discovery and skip rules are generic, not tuned to any one app; `--fuzz-all-fields` removes the skip list entirely.
 - **Targeted mode**: aim it at a single endpoint, a `--data` body, or a captured Burp request (`-r`), and narrow to named params with `-p`, no crawl required (sqlmap-style).
+- **JSON API bodies**: fuzzes each JSON leaf (nested objects and arrays included) with the rest of the body intact, findings attributed to the JSON path.
 - **SQLi on URL params and forms**, with per-parameter attribution (which param is injectable), not forms only.
 - **Scope-aware and safe**: include/exclude regex, a `--safe` mode that skips state-changing forms, and it never follows logout links.
 - **Works on a fresh clone**: ships small starter wordlists (`--swordlist sqli --xwordlist xss --pwordlist lfi`).
 - **Report output**: `--out DIR` writes a timestamped per-target folder (JSON, Markdown, coloured HTML, and a JSONL request audit log); findings carry a confidence tier and full request/response/curl evidence; exit codes reflect results for CI.
-- **Readable terminal UI**: ASCII banner, colour-coded findings and a live per-phase progress bar that log messages print cleanly above. All auto-disable when piped, so JSON/file output stays clean.
+- **Readable terminal UI**: FuzzBucket ASCII logo banner, colour-coded findings and a live per-phase progress bar that log messages print cleanly above. All auto-disable when piped, so JSON/file output stays clean.
+- **Session aware**: on an authenticated run it detects a dropped session (401, login redirect, login form) and re-logs in, or stops loudly instead of reporting a dead session as clean.
 
 ---
 
@@ -186,15 +188,38 @@ fuzzbucket -r request.txt -p id --checks sqli --swordlist sqli
 # add --ssl if the saved request has no absolute URL and the target is https
 ```
 
+**A JSON API body**
+
+```bash
+# a raw request with Content-Type: application/json, or inline:
+fuzzbucket https://api.target.tld/login --data '{"user":"admin","remember":true}' --checks sqli
+```
+
+Every scalar leaf in the JSON (including nested objects and array items, e.g.
+`user.name`, `items.0.id`) is an injection point; each is fuzzed with the rest
+of the body intact, and findings are attributed to the JSON path. Works with any
+method (PUT/PATCH too), and `-p user.name` narrows it.
+
+**A header or cookie as the injection point**
+
+```bash
+fuzzbucket https://target.tld/api --inject-header X-Api-Version --inject-cookie sid --checks sqli
+```
+
+The rest of the request is sent intact; only the named header/cookie carries the
+payload, and findings are labelled `header:NAME` / `cookie:NAME`.
+
 You can still use an explicit `FUZZ` marker for a single injection point:
 
 ```bash
 fuzzbucket "https://target.tld/download?file=FUZZ" --pwordlist lfi --checks traversal-params
 ```
 
-> Flag note: to match sqlmap, `-r` now means `--request` and `-p` means
-> `--param`. The long forms `--rate-limit` and `--checks traversal-params` are unchanged;
-> only those two short flags were reassigned.
+FuzzBucket keeps every captured parameter at its original value and only swaps
+the injection point; `-p` chooses which params to fuzz without dropping the rest,
+so a request that needs a valid id, token or session field still works.
+
+> Flag note: to match sqlmap, `-r` is `--request` and `-p` is `--param`.
 
 ---
 
@@ -290,9 +315,10 @@ Below are the most commonly used flags:
   - `--no-headless` (for Selenium runs)
 - Targeting (no crawl)
   - `-r/--request FILE` (raw HTTP request to target, Burp "Copy to file")
-  - `--data "a=b&c=d"` (request body, implies POST)
+  - `--data "a=b&c=d"` or `--data '{"k":"v"}'` (form or JSON body; implies POST)
   - `-X/--method METHOD`
-  - `-p/--param NAME` (only fuzz these params/fields; repeatable or comma-separated)
+  - `-p/--param NAME` (only fuzz these params/fields/JSON leaves; repeatable or comma-separated)
+  - `--inject-header NAME` / `--inject-cookie NAME` (fuzz a header or cookie as an injection point; repeatable)
   - `--ssl` (use https for a request file without an absolute URL)
 - Rate limiting & resilience
   - `--rate-limit FLOAT` (minimum seconds between requests per host, crawl and fuzz)

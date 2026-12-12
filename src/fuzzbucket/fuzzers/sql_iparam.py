@@ -79,6 +79,9 @@ class ParamSQLFuzzer(AbstractFuzzer):
             fields = params[:]
 
             fuzzTargets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            fuzzOnly = ep.get("fuzz_only")
+            if fuzzOnly:
+                fuzzTargets = [f for f in fields if f in fuzzOnly]
             if not fuzzTargets:
                 continue
 
@@ -100,6 +103,7 @@ class ParamSQLFuzzer(AbstractFuzzer):
                 "fuzz_targets": fuzzTargets,
                 "base_text": baseText,
                 "base_status": baseStatus,
+                "values": ep.get("values") or {},
             })
 
     def run(self, ctx=None):
@@ -118,6 +122,7 @@ class ParamSQLFuzzer(AbstractFuzzer):
             url, method, fields = targ["url"], targ["method"], targ["fields"]
             fuzzTargets = targ["fuzz_targets"]
             baseText, baseStatus = targ["base_text"], targ["base_status"]
+            vals = targ.get("values") or {}
 
             for raw in self.payloads:
                 # If bail on first then bail
@@ -135,8 +140,8 @@ class ParamSQLFuzzer(AbstractFuzzer):
                     seen.add(jKey)
 
                     if method == "POST":
-                        # POST param fuzzing
-                        data = {f: (raw if f == target else "1") for f in fields}
+                        # POST param fuzzing (non-target params keep their value)
+                        data = {f: (raw if f == target else vals.get(f, "1")) for f in fields}
                         data = self.ctx.util.auto_submits(baseText, data)
                         meta = {
                             "url": url, "method": "POST", "target": target, "payload": raw,
@@ -148,8 +153,8 @@ class ParamSQLFuzzer(AbstractFuzzer):
                              "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},meta))
 
                     else:
-                        # GET param fuzzing
-                        params = {f: (raw if f == target else "1") for f in fields}
+                        # GET param fuzzing (non-target params keep their value)
+                        params = {f: (raw if f == target else vals.get(f, "1")) for f in fields}
                         params = self.ctx.util.auto_submits(baseText, params)
 
                         # Contruct GET requests

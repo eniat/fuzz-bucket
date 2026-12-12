@@ -86,6 +86,9 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                 url = f"{origin}{url}"
 
             fuzzTargets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            fuzzOnly = form.get("fuzz_only")
+            if fuzzOnly:
+                fuzzTargets = [f for f in fields if f in fuzzOnly]
             if not fuzzTargets:
                 continue
 
@@ -104,6 +107,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                 "fuzz_targets": fuzzTargets,
                 "base_text": baseText,
                 "base_status": baseStatus,
+                "values": form.get("values") or {},
             })
 
 
@@ -126,6 +130,8 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
             url, method, fields = targ["url"], targ["method"], targ["fields"]
             baseText = targ["base_text"]
+            allowed = set(targ.get("fuzz_targets") or [])
+            vals = targ.get("values") or {}
 
             for trueCond, falseCond in self.boolPairs:
                 # If bail on first then bail
@@ -148,14 +154,14 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                     dataFalse = {}
 
                     for field in fields:
-                        # Inject into fuzzable fields the 1 plus a true condition and a false condition
-                        if self.ctx.util.is_fuzzable_field(field):
+                        # Inject into target fields; others keep their captured value
+                        if field in allowed:
                             dataTrue[field] = "1" + trueCond
                             dataFalse[field] = "1" + falseCond
 
                         else:
-                            dataTrue[field] = "1"
-                            dataFalse[field] = "1"
+                            dataTrue[field] = vals.get(field, "1")
+                            dataFalse[field] = vals.get(field, "1")
 
                     dataTrue = self.ctx.util.auto_submits(baseText, dataTrue)
                     dataFalse = self.ctx.util.auto_submits(baseText, dataFalse)
@@ -180,14 +186,14 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                     paramsFalse = {}
 
                     for field in fields:
-                        # Inject into fuzzable fields the 1 plus a true condition and a false condition
-                        if self.ctx.util.is_fuzzable_field(field):
+                        # Inject into target fields; others keep their captured value
+                        if field in allowed:
                             paramsTrue[field] = "1" + trueCond
                             paramsFalse[field] = "1" + falseCond
 
                         else:
-                            paramsTrue[field] = "1"
-                            paramsFalse[field] = "1"
+                            paramsTrue[field] = vals.get(field, "1")
+                            paramsFalse[field] = vals.get(field, "1")
 
                     paramsTrue = self.ctx.util.auto_submits(baseText, paramsTrue)
                     paramsFalse = self.ctx.util.auto_submits(baseText, paramsFalse)
@@ -236,6 +242,8 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
             url, method, fields = targ["url"], targ["method"], targ["fields"]
             baseText = targ["base_text"]
+            allowed = set(targ.get("fuzz_targets") or [])
+            vals = targ.get("values") or {}
 
             baselineMs = self.ctx.base.get_blind_baseline(self.session, url, method, fields, util=self.ctx.util, probes = self.cfg["sqli"]["timing_baseline_probes"] ,headers=self.headers)
 
@@ -252,7 +260,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                     continue
 
                 payload = self.ctx.util.expand_time_token(raw)
-                targets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+                targets = [f for f in fields if f in allowed]
                 if not targets:
                     continue
 
@@ -265,12 +273,12 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
                     if method == "POST":
                         # POST form fuzzing
-                        data = {f: (payload if f == target else "1") for f in fields}
+                        data = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
                         data = self.ctx.util.auto_submits(baseText, data)
 
                     else:
                         # GET form fuzzing
-                        params = {f: (payload if f == target else "1") for f in fields}
+                        params = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
                         params = self.ctx.util.auto_submits(baseText, params)
 
                     # Run multiple trials to get more accurate reading
@@ -319,7 +327,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                         try:
                             if method == "POST":
                                 # POST form fuzzing
-                                data = {f: (payload if f == target else "1") for f in fields}
+                                data = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
                                 data = self.ctx.util.auto_submits(baseText, data)
 
                                 res = self.session.post(
@@ -332,7 +340,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
                             else:
                                 # GET form fuzzing
-                                params = {f: (payload if f == target else "1") for f in fields}
+                                params = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
                                 params = self.ctx.util.auto_submits(baseText, params)
 
                                 res = self.session.get(

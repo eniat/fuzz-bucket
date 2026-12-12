@@ -72,6 +72,14 @@ class _Handler(BaseHTTPRequestHandler):
             if "passwd" in f or "../" in f or "..\\" in f or "win.ini" in f or "boot.ini" in f:
                 return self._send(PASSWD)
             return self._send("<html><body>readme contents</body></html>")
+        if u.path == "/hdr":
+            # SQLi via a custom header (X-Api-Version)
+            v = self.headers.get("X-Api-Version", "")
+            return self._send("DB error: " + SQL_ERROR if ("'" in v or '"' in v) else "<html>ok</html>")
+        if u.path == "/ck":
+            # SQLi via a cookie (sid)
+            cookie = self.headers.get("Cookie", "")
+            return self._send("DB error: " + SQL_ERROR if ("'" in cookie or '"' in cookie) else "<html>ok</html>")
         if u.path == "/waf":
             # A WAF-style 403 on anything with a quote; must NOT read as SQLi
             idv = unquote_plus(qs.get("id", [""])[0])
@@ -85,9 +93,34 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
+
+        if u.path == "/api/login":
+            # A JSON API: SQLi on the "user" field (quote -> SQL error)
+            import json as _json
+            try:
+                data = _json.loads(body)
+            except Exception:
+                data = {}
+            user = str(data.get("user", ""))
+            if "'" in user or '"' in user:
+                return self._send(f"DB error: {SQL_ERROR}")
+            return self._send('{"ok": true}')
+
+        fields = {k: v[0] for k, v in parse_qs(body).items()}
         if u.path == "/account/change-password":
             STATE.pwchange_hits += 1
             return self._send("password changed")
+        if u.path == "/account/update":
+            # Only processes (and is injectable on id) when the token is intact;
+            # if a fuzzer blanks the token to '1', the request is rejected.
+            if fields.get("token") != "valid-token-123":
+                return self._send("<html>invalid token</html>", 403)
+            idv = fields.get("id", "")
+            if "'" in idv or '"' in idv:
+                return self._send(f"<html>DB error: {SQL_ERROR}</html>")
+            return self._send("<html>updated</html>")
         return self._send("ok")
 
 
@@ -156,6 +189,42 @@ def test_waf_403_is_not_reported_as_sqli(app, tmp_path):
     sqli = [f for f in findings if "sqli" in f["type"]]
     assert not sqli, f"a WAF 403 was misreported as SQLi: {sqli}"
     assert code == 0, "a clean run should exit 0"
+
+
+def test_json_body_sqli(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/api/login", "--data", '{"user": "admin", "remember": true}',
+                                     "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    sqli = [f for f in findings if "sqli" in f["type"]]
+    assert sqli, f"expected SQLi in the JSON body, got {findings}"
+    # attributed to the JSON leaf
+    assert any(f.get("param") == "user" for f in sqli), f"expected param=user, got {sqli}"
+
+
+def test_header_injection(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/hdr", "--inject-header", "X-Api-Version",
+                                     "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    sqli = [f for f in findings if "sqli" in f["type"]]
+    assert sqli, f"expected SQLi via header, got {findings}"
+    assert any(f.get("param") == "header:X-Api-Version" for f in sqli), sqli
+
+
+def test_cookie_injection(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/ck", "--inject-cookie", "sid",
+                                     "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    sqli = [f for f in findings if "sqli" in f["type"]]
+    assert sqli, f"expected SQLi via cookie, got {findings}"
+    assert any(f.get("param") == "cookie:sid" for f in sqli), sqli
+
+
+def test_r_mode_keeps_other_field_values(app, tmp_path):
+    # -p fuzzes only id; the token field must keep its captured value or the
+    # endpoint rejects the request and the SQLi is never reached.
+    findings, code = _run(tmp_path, [f"{app}/account/update",
+                                     "--data", "id=1&token=valid-token-123",
+                                     "-p", "id", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    sqli = [f for f in findings if "sqli" in f["type"]]
+    assert sqli, f"expected SQLi on id with token preserved, got {findings}"
+    assert any(f.get("param") == "id" for f in sqli)
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):

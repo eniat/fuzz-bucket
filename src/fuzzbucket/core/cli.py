@@ -24,6 +24,8 @@ def buildParser():
     parser.add_argument("-X", "--method", type=str, default=None, help="HTTP method for targeted mode (default GET, or POST with --data)")
     parser.add_argument("-p", "--param", action="append", default=None, metavar="NAME", help="Only fuzz these params/fields. Repeatable or comma-separated")
     parser.add_argument("--ssl", action="store_true", help="Use https for a raw request file without an absolute URL")
+    parser.add_argument("--inject-header", action="append", default=None, metavar="NAME", help="Also fuzz this request header as an injection point. Repeatable")
+    parser.add_argument("--inject-cookie", action="append", default=None, metavar="NAME", help="Also fuzz this cookie as an injection point. Repeatable")
 
     # Crawling
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")

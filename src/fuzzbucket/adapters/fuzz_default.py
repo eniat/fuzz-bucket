@@ -8,6 +8,8 @@ from ..fuzzers.xss_param import ParamXSSFuzzer
 from ..fuzzers.sql_inj import InjSQLFuzzer
 from ..fuzzers.sql_iparam import ParamSQLFuzzer
 from ..fuzzers.sql_iblind import BlindSQLiFuzzer
+from ..fuzzers.json_inject import JsonInjectFuzzer
+from ..fuzzers.hc_inject import HeaderCookieInjectFuzzer
 from ..fuzzers.path_traversal import TraversalPathFuzzer
 from ..fuzzers.path_param import ParamPathFuzzer
 
@@ -24,6 +26,8 @@ class DefaultFuzz(FuzzService):
             "sqli": InjSQLFuzzer,
             "sqli_param": ParamSQLFuzzer,
             "sqli_blind": BlindSQLiFuzzer,
+            "json_inject": JsonInjectFuzzer,
+            "hc_inject": HeaderCookieInjectFuzzer,
             "path": TraversalPathFuzzer,
             "param": ParamPathFuzzer
         }

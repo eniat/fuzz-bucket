@@ -80,6 +80,10 @@ class InjSQLFuzzer(AbstractFuzzer):
             seen.add(tkey)
 
             fuzzTargets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            # -p restricts which params are fuzzed; others still get sent
+            fuzzOnly = form.get("fuzz_only")
+            if fuzzOnly:
+                fuzzTargets = [f for f in fields if f in fuzzOnly]
             if not fuzzTargets:
                 continue
 
@@ -95,7 +99,8 @@ class InjSQLFuzzer(AbstractFuzzer):
                 "fields": fields,
                 "fuzz_targets": fuzzTargets,
                 "base_text": baseText,
-                "base_status": baseStatus
+                "base_status": baseStatus,
+                "values": form.get("values") or {},
             })
         log.info("[SQLi] prepared %d forms (reactive & fuzzable)", len(self.targets))
 
@@ -117,6 +122,7 @@ class InjSQLFuzzer(AbstractFuzzer):
             url, method, fields = targ["url"], targ["method"], targ["fields"]
             fuzzTargets = targ["fuzz_targets"]
             baseText, baseStatus = targ["base_text"], targ["base_status"]
+            vals = targ.get("values") or {}
 
             batch = []
 
@@ -139,8 +145,8 @@ class InjSQLFuzzer(AbstractFuzzer):
                         break
 
                     if method == "POST":
-                        # POST form fuzzing
-                        data = {f: (raw if f == target else "1") for f in fields}
+                        # POST form fuzzing (non-target fields keep their captured value)
+                        data = {f: (raw if f == target else vals.get(f, "1")) for f in fields}
                         data = self.ctx.util.auto_submits(baseText, data)
                         meta = {
                             "url": url, "method": "POST", "target": target, "payload": raw,
@@ -152,8 +158,8 @@ class InjSQLFuzzer(AbstractFuzzer):
                              "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},meta))
 
                     else:
-                        # GET form fuzzing
-                        params = {f: (raw if f == target else "1") for f in fields}
+                        # GET form fuzzing (non-target fields keep their captured value)
+                        params = {f: (raw if f == target else vals.get(f, "1")) for f in fields}
                         params = self.ctx.util.auto_submits(baseText, params)
 
                         # Contruct GET requests

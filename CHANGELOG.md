@@ -9,6 +9,49 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Startup logo
+- The startup banner now shows the FuzzBucket ASCII wordmark (green "Fuzz",
+  amber "Bucket") under an "AUTOMATED WEB SCANNER / FUZZER" tagline, matching the
+  project logo. Falls back to a compact wordmark on narrow terminals, and still
+  auto-disables when output is not a terminal or `--no-banner` is set.
+
+### Session-drop detection (5c)
+- During an authenticated run FuzzBucket now detects a dropped session (a 401, a
+  redirect to the login path, or a login form reappearing) and re-logs in, with
+  a cooldown so threads do not stampede. If it cannot restore the session it
+  stops loudly and exits `2`, so a dead session is never mistaken for a clean
+  scan. New `runtime/session_guard.py`.
+
+### Header and cookie injection (5b-ii)
+- `--inject-header NAME` and `--inject-cookie NAME` (repeatable) add a request
+  header or cookie as an injection point. The rest of the request (query, body,
+  other headers/cookies) is sent intact; only the chosen header/cookie carries
+  the payload. Findings are attributed as `header:NAME` / `cookie:NAME`.
+- Covers SQLi and reflected XSS per `--checks`, and is additive to the main
+  target. Shared detection logic with the JSON fuzzer (`fuzzers/_inject_common.py`).
+
+### JSON body injection (5b)
+- API targets with a JSON body are now fuzzed instead of skipped. A raw request
+  with `Content-Type: application/json` (or `--data '{...}'`) is parsed, every
+  scalar leaf (including nested objects and array items, e.g. `user.name`,
+  `items.0.id`) becomes an injection point, and each is fuzzed with the rest of
+  the body intact. Findings are attributed to the JSON path.
+- Covers SQLi (error/content) and reflected XSS via `--checks sqli` / `xss`, and
+  any HTTP method (PUT/PATCH included). `-p` restricts which leaves are fuzzed.
+- New `fuzzers/json_inject.py`. Header and cookie injection points follow in 5b-ii.
+
+### Request fidelity in targeted mode (5a)
+- `-r`/`--data`/URL targeting now keeps every captured parameter and sends it
+  with its original value; only the injection point is swapped. `-p` restricts
+  which params are fuzzed but no longer drops the others, so requests that need
+  a valid id, token or session field still succeed (sqlmap behaviour). Fixes the
+  false negatives from previously blanking fields to `1`/`test`.
+- `-p` now targets a named field directly even if it looks like a token, without
+  flipping the global skip list (removed a config mutation that leaked between
+  runs).
+- Still to come in phase 5: JSON body / header / cookie injection points (5b)
+  and session-drop detection with re-login (5c).
+
 ### Output and reporting (4c)
 - `--out DIR` writes a timestamped per-target folder (`{host}_{timestamp}/`)
   containing `findings.json`, a Markdown summary, a coloured offline HTML report,

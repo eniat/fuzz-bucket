@@ -10,6 +10,7 @@ from ..core import report
 from ..core.scope import Scope
 from ..runtime import throttle
 from ..runtime import console
+from ..runtime import session_guard
 from ..adapters.auth_default import DefaultAuth
 from ..adapters.util_default import DefaultUtil
 from ..adapters.base_default import DefaultBase
@@ -240,6 +241,96 @@ def _split_params(value):
     return out or None
 
 
+def _run_json_target(appCtx, args, spec, onlyParams, wordlistSqli, wordlistXss):
+    """
+        Fuzz a JSON request body (API target): each scalar leaf is an injection
+        point, fuzzed for SQLi and/or reflected XSS per --checks.
+    """
+    from uuid import uuid4
+
+    checks = set()
+    if args.fuzz_sqli or getattr(args, "all", False):
+        checks.add("sqli")
+    if args.xss_params or args.xss_forms or getattr(args, "all", False):
+        checks.add("xss")
+    if not checks:
+        appCtx.util.status("[-] JSON body target: choose --checks sqli and/or xss.")
+        return []
+
+    leaves = targeting.json_leaf_paths(spec.json_body)
+    if onlyParams:
+        keep = set(onlyParams)
+        leaves = [p for p in leaves if targeting.json_path_str(p) in keep]
+    if not leaves:
+        appCtx.util.status("[-] No JSON leaves to target.")
+        return []
+
+    appCtx.util.status(f"[+] Targeting JSON body of {spec.method} {spec.url} ({len(leaves)} leaf value(s))\n")
+
+    fuzzer = appCtx.fuzz.create(
+        "json_inject",
+        baseUrl=spec.url,
+        method=spec.method,
+        template=spec.json_body,
+        paths=leaves,
+        checks=checks,
+        sqliWordlist=wordlistSqli,
+        xssWordlist=wordlistXss,
+        token=f"XSSCanary-{uuid4().hex[:8]}",
+        ctx=appCtx,
+    )
+    results = fuzzer.run() or []
+    return appCtx.util.collapse_duplicates(results)
+
+
+def _run_inject_points(appCtx, args, spec, wordlistSqli, wordlistXss):
+    """
+        Fuzz --inject-header / --inject-cookie points against the target, with
+        the rest of the request intact. Additive to the main target.
+    """
+    from uuid import uuid4
+
+    injectHeaders = _split_params(getattr(args, "inject_header", None)) or []
+    injectCookies = _split_params(getattr(args, "inject_cookie", None)) or []
+    if not injectHeaders and not injectCookies:
+        return []
+
+    checks = set()
+    if args.fuzz_sqli or getattr(args, "all", False):
+        checks.add("sqli")
+    if args.xss_params or args.xss_forms or getattr(args, "all", False):
+        checks.add("xss")
+    if not checks:
+        appCtx.util.status("[-] --inject-header/--inject-cookie need --checks sqli and/or xss.")
+        return []
+
+    params = dict(spec.query_values) or None
+    data = None if spec.json_body is not None else (dict(spec.body_values) or None)
+
+    appCtx.util.status(f"[+] Fuzzing injection point(s): "
+                       f"{', '.join('header:' + h for h in injectHeaders)}"
+                       f"{', ' if injectHeaders and injectCookies else ''}"
+                       f"{', '.join('cookie:' + c for c in injectCookies)}\n")
+
+    fuzzer = appCtx.fuzz.create(
+        "hc_inject",
+        baseUrl=spec.url,
+        method=spec.method,
+        params=params,
+        data=data,
+        jsonBody=spec.json_body,
+        inject_headers=injectHeaders,
+        inject_cookies=injectCookies,
+        base_cookies=spec.cookies,
+        checks=checks,
+        sqliWordlist=wordlistSqli,
+        xssWordlist=wordlistXss,
+        token=f"XSSCanary-{uuid4().hex[:8]}",
+        ctx=appCtx,
+    )
+    return appCtx.util.collapse_duplicates(fuzzer.run() or [])
+
+
 def _reportCrawl(appCtx, args, endpoints, forms):
     """
         One-line crawl summary by default; the full endpoint/form dump only
@@ -403,6 +494,9 @@ def run(args):
     )
     console.printBanner(__version__)
 
+    # Detect and recover a dropped authenticated session during fuzzing
+    session_guard.configure(args)
+
     # Report folder + per-request audit log
     outFolder = None
     if getattr(args, "out", None):
@@ -440,6 +534,10 @@ def run(args):
     finally:
         printSummary(appCtx, startTime)
         throttle.set_audit_log(None)
+
+    # A lost, unrecoverable session means results are unreliable
+    if session_guard.is_dead() and status == 0:
+        status = 2
 
     # Central reporting for any fuzzing run (findings is None for crawler-only)
     if findings is not None:
@@ -533,19 +631,28 @@ def _dispatch(args, appCtx):
     if not hasFuzz:
         spec = getattr(args, "_reqspec", None) or targeting.spec_from_args(args)
         onlyParams = _split_params(getattr(args, "param", None))
-        if onlyParams:
-            # Explicit targeting means fuzz exactly what was named, even tokens
-            appCtx.cfg["fuzz"]["fuzz_all_fields"] = True
+
+        # Header/cookie injection points are additive to the main target
+        extra = _run_inject_points(appCtx, args, spec, wordlistSqli, wordlistXss)
+
+        # JSON body target (API): fuzz the JSON leaves, not form fields
+        if spec.json_body is not None:
+            main = _run_json_target(appCtx, args, spec, onlyParams, wordlistSqli, wordlistXss)
+            return (main or []) + extra
+
         endpoints, forms, base = targeting.build_targets(spec, onlyParams=onlyParams)
 
         if not endpoints and not forms:
+            if extra:
+                return extra
             appCtx.util.status("[-] No parameters to target. Provide a URL with a query string, "
                                "--data, or -r a request file (or put FUZZ in the URL for a single marker).")
             return []
 
         appCtx.util.status(f"[+] Targeting {spec.method} {spec.url}\n")
-        return run_phases(appCtx, args, endpoints, forms, forms[:], base,
+        main = run_phases(appCtx, args, endpoints, forms, forms[:], base,
                           (wordlistPathsParams, wordlistXss, wordlistSqli))
+        return (main or []) + extra
 
     # Legacy single-URL FUZZ marker mode
     unsupported = [name for name, on in (

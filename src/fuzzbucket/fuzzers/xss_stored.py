@@ -116,6 +116,10 @@ class StoredXSSFuzzer(AbstractFuzzer):
                 url = f"{origin}{url}"
 
             fuzzFields = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            fuzzOnly = form.get("fuzz_only")
+            if fuzzOnly:
+                fuzzFields = [f for f in fields if f in fuzzOnly]
+            vals = form.get("values") or {}
 
             if not fuzzFields:
                 log.debug("No fuzzable fields for form %s", url)
@@ -135,7 +139,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
 
             if method == "POST":
                 # POST form fuzzing
-                baseD = {f: "test" for f in fields}
+                baseD = {f: vals.get(f, "test") for f in fields}
                 baseD = self.ctx.util.auto_submits(baseHtml, baseD)
                 for raw, marked, enc in self.prebuiltPayloads:
                     # If bail on first then bail
@@ -154,7 +158,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
 
             else:
                 # GET form fuzzing
-                baseP = {f: "test" for f in fields}
+                baseP = {f: vals.get(f, "test") for f in fields}
                 separator = "&" if "?" in url else "?"
                 for raw, marked, enc in self.prebuiltPayloads:
                     # If bail on first then bail
