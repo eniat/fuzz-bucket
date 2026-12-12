@@ -141,9 +141,15 @@ def detectSQLiDiff(baseHtml, html, isNotSQLIBlind=True, true= None, false=None, 
             log.debug("SQLi content: table row/col count increased")
             return True
 
+    # Size change on its own is a weak signal. Require both an absolute floor
+    # and a meaningful change relative to the baseline, so a large dynamic page
+    # drifting by a couple hundred bytes does not read as SQLi.
     delta = abs(len(h) - len(b))
-    if delta >= int(cfg["sqli"]["confirm_min_size_delta"]):
-        log.debug("SQLi content: size delta %d >= threshold", delta)
+    floor = int(cfg["sqli"]["confirm_min_size_delta"])
+    ratio = float(cfg["sqli"].get("confirm_min_size_ratio", 0.3))
+    relDelta = delta / max(1, len(b))
+    if delta >= floor and relDelta >= ratio:
+        log.debug("SQLi content: size delta %d (%.0f%% of baseline) >= thresholds", delta, relDelta * 100)
         return True
 
     return False
@@ -156,10 +162,17 @@ def detectPathTraversal(response, baseline=None, similarity_skip_threshold=cfg["
     indicators = cfg["path_traversal"]["indicators"]
     content = response.text.lower()
     status = response.status_code
+    baselineContent = (baseline or {}).get("content", "") or ""
+    baselineLow = baselineContent.lower()
 
-    # Check for indicators in response
+    # Check for indicators in response, but ignore any that already appear on the
+    # baseline page (e.g. a site that always shows a stack trace or PHP source),
+    # so only payload-induced indicators count.
     for indicator in indicators:
         if re.search(rf'\b{re.escape(indicator)}\b', content):
+            if baselineLow and indicator.lower() in baselineLow:
+                log.debug("Path traversal indicator %s ignored (present in baseline)", indicator)
+                continue
             log.debug("Path traversal indicator matched: %s", indicator)
             return "vulnerable", indicator
 

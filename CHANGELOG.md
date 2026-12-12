@@ -9,6 +9,22 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Heuristics and latent bugs (4b)
+- Fewer false positives on real apps:
+  - Dropped the bare `error: ` SQL signature (matched far too much).
+  - A client error (4xx, e.g. a WAF 403) is never treated as SQLi now; only a
+    real SQL error or a differing 5xx counts.
+  - The content size-change rule is baseline-relative (an absolute floor plus a
+    fraction of the baseline), so a large dynamic page drifting a little no
+    longer reads as SQLi.
+  - Path-traversal indicators are compared to the baseline page, so a site that
+    always shows a stack trace or source is not flagged on every payload.
+- Fixed latent bugs: `probeReflexivity` argument order is now consistent across
+  the port, adapter and caller (was a double-swap that only happened to work);
+  `sql_inj.run` no longer overwrites its results each target iteration.
+- Benchmarks: the figures still need re-running in a DVWA/bWAPP lab; they remain
+  labelled "v0.1, before generalisation" until then.
+
 ### Cleanup, CLI redesign and safer defaults (4a)
 - Checks are now selected with one flag: `--checks sqli,xss,traversal,...`
   (`--checks all` replaces `-A`). The eight per-class switches are gone.

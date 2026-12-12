@@ -194,7 +194,14 @@ class ParamSQLFuzzer(AbstractFuzzer):
         if isErr and indicator and indicator.lower() in baseLower:
             isErr = False
 
-        if isErr or (statusC != baseStatus and statusC >= 400):
+        # A client error (4xx) with no SQL error text is never a SQLi hit
+        # (e.g. a WAF 403), so do not let the content diff flag it either.
+        if 400 <= statusC < 500 and not isErr:
+            return None
+
+        # A real SQL error, or a server error (5xx) the baseline did not produce.
+        # Client errors (4xx, e.g. a WAF 403) are NOT treated as SQLi.
+        if isErr or (statusC >= 500 and statusC != baseStatus):
             pageKey = finUrl.split("?", 1)[0].split("#", 1)[0]
             resultsKey = (pageKey, method, target, "sql_error", "sqli_potential")
             find = self.vulnerableParams.get(resultsKey)

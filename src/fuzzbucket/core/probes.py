@@ -98,7 +98,7 @@ def probeDom(driver, tokenLow):
         log.debug("probeDom JS execution failed", exc_info=True)
         return {}
 
-def probeReflexivity(session, url,method, fields, fuzzField, headers, token):
+def probeReflexivity(session, url, method, fields, fuzzField, token, headers):
     """
         Probe to check if reflected back for form fuzzing
     """

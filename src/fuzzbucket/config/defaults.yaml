@@ -123,7 +123,6 @@ sqli:
     - "warning: mysql"
     - "odbc sql server driver"
     - "quoted string not properly terminated"
-    - "error: "
     - "incorrect syntax"
   blind_markers:
     - "sleep("
@@ -142,6 +141,7 @@ sqli:
   timing_confirm_probes: 2
   plain_preprobe_min_delta: 1
   confirm_min_size_delta: 200
+  confirm_min_size_ratio: 0.3   # size delta must also be this fraction of the baseline
   boolean_true:
     - "1=1"
     - "2>1"

@@ -106,7 +106,7 @@ class InjSQLFuzzer(AbstractFuzzer):
         """
         self.prepare(ctx)
 
-        findings = []
+        allFindings = []
         seen = set()
 
         if not self.targets or not self.payloads:
@@ -172,8 +172,8 @@ class InjSQLFuzzer(AbstractFuzzer):
                             "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]}, meta
                         ))
 
-            findings = self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
-        return findings or list(self.vulnerableForms.values())
+            allFindings.extend(self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"]) or [])
+        return allFindings or list(self.vulnerableForms.values())
 
 
     def analyzeResponse(self, response, meta):
@@ -199,10 +199,17 @@ class InjSQLFuzzer(AbstractFuzzer):
         # Check for SQL Error
         isErr, indicator = self.ctx.dete.detect_sql_error(body)
 
-        if isErr or (statusC != baseStatus and statusC >= 400):
+        # A client error (4xx) with no SQL error text is never a SQLi hit
+        # (e.g. a WAF 403), so do not let the content diff flag it either.
+        if 400 <= statusC < 500 and not isErr:
+            return None
+
+        # A real SQL error, or a server error (5xx) that the baseline did not
+        # produce. Client errors (4xx, e.g. a WAF 403) are NOT treated as SQLi.
+        if isErr or (statusC >= 500 and statusC != baseStatus):
 
             fErr, _ = self.ctx.dete.detect_sql_error(freshText or "")
-            if fErr or (freshStatus != baseStatus and freshStatus >= 400):
+            if fErr or (freshStatus >= 500 and freshStatus != baseStatus):
                 log.debug("Second baseline matched (%s) false positive", actionUrl)
                 return None
 

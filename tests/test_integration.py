@@ -72,6 +72,12 @@ class _Handler(BaseHTTPRequestHandler):
             if "passwd" in f or "../" in f or "..\\" in f or "win.ini" in f or "boot.ini" in f:
                 return self._send(PASSWD)
             return self._send("<html><body>readme contents</body></html>")
+        if u.path == "/waf":
+            # A WAF-style 403 on anything with a quote; must NOT read as SQLi
+            idv = unquote_plus(qs.get("id", [""])[0])
+            if "'" in idv or '"' in idv:
+                return self._send("<html>403 Forbidden (blocked)</html>", 403)
+            return self._send("<html>ok</html>")
         if u.path == "/logout":
             STATE.logout_hits += 1
             return self._send("bye")
@@ -133,6 +139,12 @@ def test_targeted_path_traversal(app, tmp_path):
     findings = _run(tmp_path, [f"{app}/download?file=readme.txt", "--checks", "traversal-params", "--pwordlist", "lfi"])
     trav = [f for f in findings if f["type"] in ("param", "path")]
     assert trav, f"expected a traversal finding, got {findings}"
+
+
+def test_waf_403_is_not_reported_as_sqli(app, tmp_path):
+    findings = _run(tmp_path, [f"{app}/waf?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    sqli = [f for f in findings if "sqli" in f["type"]]
+    assert not sqli, f"a WAF 403 was misreported as SQLi: {sqli}"
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):

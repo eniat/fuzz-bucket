@@ -125,7 +125,7 @@ class FormXSSFuzzer(AbstractFuzzer):
 
             # Singular probe to check if reflective
             try:
-                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzzField, self.headers, self.token):
+                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzzField, self.token, self.headers):
                     log.debug("Form not reflective %s", url)
                     continue
 
