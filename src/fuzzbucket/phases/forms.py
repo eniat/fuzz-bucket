@@ -65,7 +65,7 @@ class FormsPhase (FuzzerPhase):
             if self.run_xss_forms:
                 runToken = f"XSSCanary-{uuid4().hex[:8]}"
 
-                ctx.runtime.util.status(f"[Thread] XSS Form Fuzzing: {fullUrl}")
+                console.verbose(f"[Thread] XSS Form Fuzzing: {fullUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 xss_form_fuzzer = ctx.runtime.fuzz.create(
@@ -87,7 +87,7 @@ class FormsPhase (FuzzerPhase):
             if self.run_xss_stored:
                 runToken = f"XSSCanary-{uuid4().hex[:8]}"
 
-                ctx.runtime.util.status(f"[Thread] XSS Stored Fuzzing: {fullUrl}")
+                console.verbose(f"[Thread] XSS Stored Fuzzing: {fullUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 xss_stored_fuzzer = ctx.runtime.fuzz.create(
@@ -108,7 +108,7 @@ class FormsPhase (FuzzerPhase):
 
             if self.run_sqli:
 
-                ctx.runtime.util.status(f"[Thread] SQLi Form Fuzzing: {fullUrl}")
+                console.verbose(f"[Thread] SQLi Form Fuzzing: {fullUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 sqli_form_fuzzer = ctx.runtime.fuzz.create(
@@ -124,11 +124,11 @@ class FormsPhase (FuzzerPhase):
                 res = sqli_form_fuzzer.run({"forms": [form]})
 
                 if res:
-                    results.extend(res if args.report_all else [v for v in res if v.type != "sqli_potential"])
+                    results.extend(res)
 
             if self.run_sqli_b:
 
-                ctx.runtime.util.status(f"[Thread] SQLi Blind Form Fuzzing: {fullUrl}")
+                console.verbose(f"[Thread] SQLi Blind Form Fuzzing: {fullUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 sqli_blind_fuzzer = ctx.runtime.fuzz.create(

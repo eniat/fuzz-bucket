@@ -10,6 +10,7 @@ import threading
 _COLOR = False
 _PROGRESS = False
 _BANNER = True
+_VERBOSE = False
 _ACTIVE = None  # the Progress bar currently owning the line, if any
 
 CODES = {
@@ -33,18 +34,31 @@ def _autoColor(stream):
     return bool(getattr(stream, "isatty", lambda: False)())
 
 
-def configure(color=None, progress=None, banner=True, stream=None):
+def configure(color=None, progress=None, banner=True, verbose=False, stream=None):
     """
-        Decide colour/progress/banner once, from CLI flags and whether stdout
-        is a terminal. color/progress None means auto-detect.
+        Decide colour/progress/banner/verbose once, from CLI flags and whether
+        stdout is a terminal. color/progress None means auto-detect.
     """
-    global _COLOR, _PROGRESS, _BANNER
+    global _COLOR, _PROGRESS, _BANNER, _VERBOSE
     stream = stream or sys.stdout
     isatty = bool(getattr(stream, "isatty", lambda: False)())
 
     _COLOR = _autoColor(stream) if color is None else bool(color)
     _PROGRESS = isatty if progress is None else bool(progress)
     _BANNER = bool(banner) and isatty
+    _VERBOSE = bool(verbose)
+
+
+def is_verbose():
+    return _VERBOSE
+
+
+def verbose(text):
+    """
+        Print only when -v/--verbose is on (routed above any active bar).
+    """
+    if _VERBOSE:
+        emit(text)
 
 
 def colorEnabled():

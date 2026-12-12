@@ -102,55 +102,66 @@ def app():
 
 def _run(tmp_path, argv):
     """
-        Run FuzzBucket with JSON output in an isolated cwd and return the
-        parsed findings list.
+        Run FuzzBucket, write a report folder under tmp_path, and return
+        (findings list, exit code).
     """
-    argv = list(argv) + ["--output-to-json", "--no-banner", "--no-progress", "--no-color", "--max-rps", "0"]
+    outdir = tmp_path / "out"
+    argv = list(argv) + ["--out", str(outdir), "--no-banner", "--no-progress", "--no-color", "--max-rps", "0"]
     args = buildParser().parse_args(argv)
-    prev = os.getcwd()
-    os.chdir(tmp_path)
-    try:
-        controller.run(args)
-    finally:
-        os.chdir(prev)
-    out = tmp_path / "fuzzer-output.json"
-    if not out.exists():
-        return []
-    return json.loads(out.read_text()).get("findings", [])
+    code = controller.run(args)
+    folders = sorted(outdir.glob("*")) if outdir.exists() else []
+    if not folders:
+        return [], code
+    findings = json.loads((folders[-1] / "findings.json").read_text()).get("findings", [])
+    return findings, code
 
 
 def test_targeted_reflected_xss(app, tmp_path):
-    findings = _run(tmp_path, [f"{app}/search?q=1", "--checks", "xss", "--xwordlist", "xss"])
+    findings, code = _run(tmp_path, [f"{app}/search?q=1", "--checks", "xss", "--xwordlist", "xss"])
     xss = [f for f in findings if f["type"].startswith("xss")]
     assert xss, f"expected an XSS finding, got {findings}"
     assert "/search" in xss[0]["url"]
+    assert code == 1, "exit code should be 1 when confirmed findings exist"
+    assert all(f.get("confidence") for f in findings), "every finding should carry a confidence"
 
 
 def test_targeted_sqli_in_url_param_with_attribution(app, tmp_path):
     # This is the case the review flagged: SQLi in a URL param was never tested
-    findings = _run(tmp_path, [f"{app}/item?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    findings, code = _run(tmp_path, [f"{app}/item?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
     sqli = [f for f in findings if "sqli" in f["type"]]
     assert sqli, f"expected a SQLi finding on the URL param, got {findings}"
     # the param-level fuzzer attributes the vulnerable parameter
     assert any(f.get("param") == "id" for f in sqli), f"expected param=id attribution, got {sqli}"
+    # evidence is captured for reporting / EvidenceGoblin
+    assert any(f.get("evidence") and f["evidence"].get("curl") for f in sqli), "expected replayable evidence"
+
+
+def test_report_folder_has_json_md_html(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/search?q=1", "--checks", "xss", "--xwordlist", "xss"])
+    folder = sorted((tmp_path / "out").glob("*"))[-1]
+    for name in ("findings.json", "report.md", "report.html", "requests.jsonl"):
+        assert (folder / name).exists(), f"missing {name}"
+    # the request audit log has at least one JSON line
+    assert (folder / "requests.jsonl").read_text().strip()
 
 
 def test_targeted_path_traversal(app, tmp_path):
-    findings = _run(tmp_path, [f"{app}/download?file=readme.txt", "--checks", "traversal-params", "--pwordlist", "lfi"])
+    findings, code = _run(tmp_path, [f"{app}/download?file=readme.txt", "--checks", "traversal-params", "--pwordlist", "lfi"])
     trav = [f for f in findings if f["type"] in ("param", "path")]
     assert trav, f"expected a traversal finding, got {findings}"
 
 
 def test_waf_403_is_not_reported_as_sqli(app, tmp_path):
-    findings = _run(tmp_path, [f"{app}/waf?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    findings, code = _run(tmp_path, [f"{app}/waf?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
     sqli = [f for f in findings if "sqli" in f["type"]]
     assert not sqli, f"a WAF 403 was misreported as SQLi: {sqli}"
+    assert code == 0, "a clean run should exit 0"
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):
     before_logout, before_pw = STATE.logout_hits, STATE.pwchange_hits
-    findings = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
-                               "--checks", "xss", "--xwordlist", "xss", "--safe"])
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--checks", "xss", "--xwordlist", "xss", "--safe"])
     # It still finds the reflected XSS by crawling to /search
     assert any(f["type"].startswith("xss") for f in findings), f"expected XSS via crawl, got {findings}"
     # ...but never logs itself out or submits the change-password form

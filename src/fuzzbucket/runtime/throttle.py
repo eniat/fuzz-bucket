@@ -117,6 +117,47 @@ class Stats:
 LIMITER = RateLimiter()
 STATS = Stats()
 
+# Optional JSONL audit log of every request (time, method, URL, status).
+_AUDIT = {"fh": None, "lock": threading.Lock()}
+
+
+def _audit_write(method, url, status, ms):
+    fh = _AUDIT["fh"]
+    if fh is None:
+        return
+    import json as _json
+    line = _json.dumps({
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "method": method,
+        "url": url,
+        "status": status,
+        "ms": round(ms, 1),
+    })
+    with _AUDIT["lock"]:
+        try:
+            fh.write(line + "\n")
+            fh.flush()
+        except Exception:
+            pass
+
+
+def set_audit_log(path):
+    """
+        Start (or stop, with None) a JSONL audit log of every request.
+    """
+    with _AUDIT["lock"]:
+        if _AUDIT["fh"] is not None:
+            try:
+                _AUDIT["fh"].close()
+            except Exception:
+                pass
+            _AUDIT["fh"] = None
+        if path:
+            try:
+                _AUDIT["fh"] = open(path, "a", encoding="utf-8")
+            except Exception:
+                _AUDIT["fh"] = None
+
 _CONFIG = {
     "retries": 0,
     "backoff": 0.3,
@@ -202,6 +243,7 @@ class ThrottledHTTPAdapter(HTTPAdapter):
                 pass
 
             self.stats.addRequest()
+            _audit_write(request.method, request.url, response.status_code, netMs)
 
             if response.status_code in BACKOFF_STATUSES and attempt < self.retries:
                 retryAfter = _retryAfterSeconds(response) if self.honorRetryAfter else None

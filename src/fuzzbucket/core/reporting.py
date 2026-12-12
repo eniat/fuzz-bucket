@@ -18,6 +18,8 @@ class Finding:
     count: Optional[int] = None
     payload_samples: List[str] = field(default_factory=list)
     response_snippet: Optional[str] = None
+    confidence: Optional[str] = None
+    evidence: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         dic = asdict(self)

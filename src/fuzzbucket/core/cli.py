@@ -69,10 +69,10 @@ def buildParser():
     parser.add_argument("--submit-name", type=str, help="Override the login submit field name (else auto-detected)")
 
     # Output & behaviour
-    parser.add_argument("-R", "--report-all", action="store_true", default=False, help="Include potential/interesting findings in the report")
+    parser.add_argument("-R", "--report-all", action="store_true", default=False, help="Also show tentative findings in the console")
     parser.add_argument("-B", "--bail-on-hit", action="store_true", help="Stop a thread on its first confirmed hit")
-    parser.add_argument("-o", "--output-to-file", action="store_true", help="Also save console output to a file")
-    parser.add_argument("-O", "--output-to-json", action="store_true", help="Save findings to a JSON file")
+    parser.add_argument("--out", type=str, default=None, metavar="DIR", help="Write a timestamped per-target report folder (JSON, Markdown, HTML, log, request audit) under DIR")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Verbose: show per-thread progress and the full crawl dump")
     parser.add_argument("--no-color", action="store_true", help="Disable coloured output")
     parser.add_argument("--no-progress", action="store_true", help="Disable the live progress bar")
     parser.add_argument("--no-banner", action="store_true", help="Do not print the banner")
@@ -92,7 +92,7 @@ def main():
     args = parser.parse_args()
     if not args.start_url and not args.request:
         parser.error("a target URL is required (or use -r/--request with a request file)")
-    run(args)
+    raise SystemExit(run(args))
 
 
 if __name__ == "__main__":

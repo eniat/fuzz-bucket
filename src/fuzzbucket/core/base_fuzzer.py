@@ -126,6 +126,13 @@ class AbstractFuzzer (ABC):
                     continue
 
                 if finding:
+                    # Capture full request/response/curl evidence once per finding
+                    if getattr(finding, "evidence", None) is None:
+                        try:
+                            from ..core.report import build_evidence
+                            finding.evidence = build_evidence(res)
+                        except Exception:
+                            log.debug("evidence capture failed", exc_info=True)
                     findings.append(finding)
                     bail = getattr(finding, "bail", False)
                     if self.bailEvent and bail:

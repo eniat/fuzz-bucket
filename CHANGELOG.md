@@ -9,6 +9,20 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Output and reporting (4c)
+- `--out DIR` writes a timestamped per-target folder (`{host}_{timestamp}/`)
+  containing `findings.json`, a Markdown summary, a coloured offline HTML report,
+  and `requests.jsonl`, a JSON-lines audit log of every request (time, method,
+  URL, status). Replaces the old `-o`/`-O` that overwrote fixed filenames.
+- Console is quieter by default: the per-thread lines and the full crawl dump
+  are behind `-v/--verbose`, and a run ends with a findings table.
+- Findings carry a confidence tier (confirmed, firm, tentative). The console
+  shows confirmed and firm by default; `--report-all` also shows tentative
+  leads, and the JSON/report always include them.
+- Each finding stores full evidence: the complete request, the response, and a
+  replayable `curl` command (what EvidenceGoblin consumes).
+- Exit codes: `0` clean, `1` findings, `2` error.
+
 ### Heuristics and latent bugs (4b)
 - Fewer false positives on real apps:
   - Dropped the bare `error: ` SQL signature (matched far too much).

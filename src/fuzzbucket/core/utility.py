@@ -145,10 +145,16 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
                 payload_samples=[],
                 response_snippet=((getattr(item, "response_snippet", "") or "")[:200])
             )
+            from ..core.report import classify_confidence
+            rep.confidence = classify_confidence(rep)
+            rep.evidence = getattr(item, "evidence", None)
             groups[key] = rep
             emitted.append(rep)
 
         rep = groups[key]
+        # Keep the first captured evidence for the group
+        if getattr(rep, "evidence", None) is None and getattr(item, "evidence", None) is not None:
+            rep.evidence = item.evidence
 
         try:
             rep.count = int(rep.count or 0) + (int(getattr(item, "count", 0) or 1))

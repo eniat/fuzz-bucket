@@ -101,7 +101,7 @@ class EndpointsPhase (FuzzerPhase):
             if self.run_paths:
 
                 # Path traversal fuzzing
-                ctx.runtime.util.status(f"[Thread] Path Fuzzing: {fullUrl}")
+                console.verbose(f"[Thread] Path Fuzzing: {fullUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 path_fuzzer = ctx.runtime.fuzz.create(
@@ -123,11 +123,12 @@ class EndpointsPhase (FuzzerPhase):
                 vulnerablePaths = getattr(path_fuzzer, "vulnerablePaths", {})
                 if vulnerablePaths:
                     results.extend(list(vulnerablePaths.values()))
-                if args.report_all:
-                    interesting200 = getattr(path_fuzzer, "interesting200", None)
-                    if interesting200: results.extend(interesting200)
-                    interesting = getattr(path_fuzzer, "interesting", None)
-                    if interesting: results.extend(interesting)
+                # Collected as tentative findings; the reporter hides them from
+                # the console by default but keeps them in the JSON/report.
+                interesting200 = getattr(path_fuzzer, "interesting200", None)
+                if interesting200: results.extend(interesting200)
+                interesting = getattr(path_fuzzer, "interesting", None)
+                if interesting: results.extend(interesting)
 
             if self.run_params and params:
 
@@ -135,7 +136,7 @@ class EndpointsPhase (FuzzerPhase):
                 fuzzQuery = "&".join([f"{p}=FUZZ" for p in params])
                 fuzzedUrl = f"{fullUrl}?{fuzzQuery}" if "?" not in fullUrl else f"{fullUrl}&{fuzzQuery}"
 
-                ctx.runtime.util.status(f"[Thread] Param Fuzzing: {fuzzedUrl}")
+                console.verbose(f"[Thread] Param Fuzzing: {fuzzedUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 param_fuzzer = ctx.runtime.fuzz.create(
@@ -159,7 +160,7 @@ class EndpointsPhase (FuzzerPhase):
                 fuzzQuery = "&".join([f"{p}=FUZZ" for p in params])
                 fuzzedUrl = f"{fullUrl}?{fuzzQuery}" if "?" not in fullUrl else f"{fullUrl}&{fuzzQuery}"
 
-                ctx.runtime.util.status(f"[Thread] XSS Param Fuzzing: {fuzzedUrl}")
+                console.verbose(f"[Thread] XSS Param Fuzzing: {fuzzedUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 xss_param_fuzzer = ctx.runtime.fuzz.create(
@@ -181,7 +182,7 @@ class EndpointsPhase (FuzzerPhase):
             if self.run_sqli and params:
 
                 # SQLi fuzzing of URL query params (per-param attribution)
-                ctx.runtime.util.status(f"[Thread] SQLi Param Fuzzing: {fullUrl}")
+                console.verbose(f"[Thread] SQLi Param Fuzzing: {fullUrl}")
                 bail = threading.Event() if args.bail_on_hit else None
 
                 sqli_param_fuzzer = ctx.runtime.fuzz.create(
@@ -197,7 +198,7 @@ class EndpointsPhase (FuzzerPhase):
                 res = sqli_param_fuzzer.run({"endpoints": [{"url": fullUrl, "method": "GET", "params": params}]})
 
                 if res:
-                    results.extend(res if args.report_all else [v for v in res if v.type != "sqli_potential"])
+                    results.extend(res)
 
             return results
 

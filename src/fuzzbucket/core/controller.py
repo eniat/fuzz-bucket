@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from .. import __version__
 from ..core.utility import get_cfg
 from ..core import targeting
+from ..core import report
 from ..core.scope import Scope
 from ..runtime import throttle
 from ..runtime import console
@@ -239,6 +240,18 @@ def _split_params(value):
     return out or None
 
 
+def _reportCrawl(appCtx, args, endpoints, forms):
+    """
+        One-line crawl summary by default; the full endpoint/form dump only
+        under -v so the console is not drowned in it.
+    """
+    if getattr(args, "verbose", False):
+        appCtx.repo.crawler_print(endpoints, forms)
+    else:
+        appCtx.util.status(f"[+] Crawled {len(endpoints or [])} endpoint(s) and {len(forms or [])} form(s) "
+                           "(use -v for the full list)")
+
+
 def _build_phases(args, wlPathsParams, wlXss, wlSqli):
     """
         The ordered phase list for a run (shared by crawl and targeted modes)
@@ -310,7 +323,7 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
     if not endpoints and not forms:
         appCtx.util.status("[-] No endpoints or forms to fuzz.")
         if not (args.xss_forms or args.xss_stored or args.xss_dom or args.fuzz_sqli or getattr(args, "all", False)):
-            return
+            return []
 
     phaseCtx = PhaseContext(
         args=args, cfg=appCtx.cfg, endpoints=endpoints, forms=filteredForms,
@@ -320,7 +333,7 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
     phases = _build_phases(args, wlPathsParams, wlXss, wlSqli)
     if not phases:
         appCtx.util.status("[-] No phases selected to run")
-        return
+        return []
 
     allVulnerabilities = []
     for phase in phases:
@@ -340,10 +353,7 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
         if out:
             allVulnerabilities.extend(out)
 
-    allVulnerabilities = appCtx.util.collapse_duplicates(allVulnerabilities)
-    appCtx.repo.fuzzer_print(allVulnerabilities, output_to_file=args.output_to_file)
-    if args.output_to_json:
-        appCtx.repo.fuzzer_json(allVulnerabilities, output_to_json=True)
+    return appCtx.util.collapse_duplicates(allVulnerabilities)
 
 
 def run(args):
@@ -389,8 +399,20 @@ def run(args):
         color=False if getattr(args, "no_color", False) else None,
         progress=False if getattr(args, "no_progress", False) else None,
         banner=not getattr(args, "no_banner", False),
+        verbose=getattr(args, "verbose", False),
     )
     console.printBanner(__version__)
+
+    # Report folder + per-request audit log
+    outFolder = None
+    if getattr(args, "out", None):
+        try:
+            outFolder = report.output_dir(args.out, args.start_url)
+            throttle.set_audit_log(str(outFolder / "requests.jsonl"))
+            appCtx.util.status(f"[*] Writing report to {outFolder}")
+        except Exception as e:
+            appCtx.util.status(f"[!] Could not create report folder under {args.out}: {e}")
+            outFolder = None
 
     if args.log:
         setupLogging(
@@ -405,12 +427,33 @@ def run(args):
     preflightProxy(appCtx, args)
 
     startTime = time.monotonic()
+    findings = None
+    status = 0
     try:
-        _dispatch(args, appCtx)
+        findings = _dispatch(args, appCtx)
     except KeyboardInterrupt:
         appCtx.util.status("\n[!] Interrupted by user, stopping and summarising partial results...")
+    except Exception:
+        log.debug("Run failed", exc_info=True)
+        appCtx.util.status("[!] Run failed with an unexpected error (use --log for the traceback)")
+        status = 2
     finally:
         printSummary(appCtx, startTime)
+        throttle.set_audit_log(None)
+
+    # Central reporting for any fuzzing run (findings is None for crawler-only)
+    if findings is not None:
+        report.print_findings_table(findings, show_tentative=getattr(args, "report_all", False))
+        if outFolder is not None:
+            try:
+                report.write_reports(outFolder, args.start_url, findings, stats=throttle.STATS.snapshot())
+                appCtx.util.status(f"[+] Report written to {outFolder}")
+            except Exception as e:
+                appCtx.util.status(f"[!] Failed to write report: {e}")
+        if status == 0:
+            status = report.exit_code(findings)
+
+    return status
 
 
 def _dispatch(args, appCtx):
@@ -453,11 +496,8 @@ def _dispatch(args, appCtx):
 
 
         endpoints, forms = crawler.run(args.start_url)
-
-        appCtx.repo.crawler_print(endpoints, forms, output_to_file=args.output_to_file)
-        if args.output_to_json:
-            appCtx.repo.crawler_json(endpoints, forms, output_to_json=True)
-        return
+        _reportCrawl(appCtx, args, endpoints, forms)
+        return None
 
     if args.use_crawler:
 
@@ -475,10 +515,7 @@ def _dispatch(args, appCtx):
             ctx=appCtx
         )
         endpoints, forms = crawler.run(args.start_url)
-
-        appCtx.repo.crawler_print(endpoints, forms, output_to_file=args.output_to_file)
-        if args.output_to_json:
-            appCtx.repo.crawler_json(endpoints, forms, output_to_json=True)
+        _reportCrawl(appCtx, args, endpoints, forms)
 
         # Derive base url for relative links
         parsed = urlparse(args.start_url)
@@ -486,9 +523,8 @@ def _dispatch(args, appCtx):
 
         appCtx.util.status(f"[+] Beginning fuzzing... \n")
 
-        run_phases(appCtx, args, endpoints, forms, forms[:], base,
-                   (wordlistPathsParams, wordlistXss, wordlistSqli))
-        return
+        return run_phases(appCtx, args, endpoints, forms, forms[:], base,
+                          (wordlistPathsParams, wordlistXss, wordlistSqli))
 
     # No crawler. If the URL carries an explicit FUZZ marker, use the legacy
     # single-point mode below; otherwise aim at the target's own params/body.
@@ -505,12 +541,11 @@ def _dispatch(args, appCtx):
         if not endpoints and not forms:
             appCtx.util.status("[-] No parameters to target. Provide a URL with a query string, "
                                "--data, or -r a request file (or put FUZZ in the URL for a single marker).")
-            return
+            return []
 
         appCtx.util.status(f"[+] Targeting {spec.method} {spec.url}\n")
-        run_phases(appCtx, args, endpoints, forms, forms[:], base,
-                   (wordlistPathsParams, wordlistXss, wordlistSqli))
-        return
+        return run_phases(appCtx, args, endpoints, forms, forms[:], base,
+                          (wordlistPathsParams, wordlistXss, wordlistSqli))
 
     # Legacy single-URL FUZZ marker mode
     unsupported = [name for name, on in (
@@ -537,11 +572,7 @@ def _dispatch(args, appCtx):
         )
 
         results = fuzzer.run()
-        allVulnerabilities = appCtx.util.collapse_duplicates(results)
-        appCtx.repo.fuzzer_print(allVulnerabilities, output_to_file=args.output_to_file)
-        if args.output_to_json:
-            appCtx.repo.fuzzer_json(allVulnerabilities, output_to_json=True)
-        return
+        return appCtx.util.collapse_duplicates(results)
 
     results = []
 
@@ -562,13 +593,12 @@ def _dispatch(args, appCtx):
             res = fuzzer.run(path=p) or []
             results.extend(res)
 
-        if args.report_all:
-            interesting200 = getattr(fuzzer, "interesting200", None)
-            if interesting200:
-                results.extend(interesting200)
-            interesting = getattr(fuzzer, "interesting", None)
-            if interesting:
-                results.extend(interesting)
+        interesting200 = getattr(fuzzer, "interesting200", None)
+        if interesting200:
+            results.extend(interesting200)
+        interesting = getattr(fuzzer, "interesting", None)
+        if interesting:
+            results.extend(interesting)
 
     if args.fuzz_params:
         fuzzer = appCtx.fuzz.create(
@@ -585,7 +615,4 @@ def _dispatch(args, appCtx):
         res = fuzzer.run() or []
         results.extend(res)
 
-    allVulnerabilities = appCtx.util.collapse_duplicates(results)
-    appCtx.repo.fuzzer_print(allVulnerabilities, output_to_file=args.output_to_file)
-    if args.output_to_json:
-        appCtx.repo.fuzzer_json(allVulnerabilities, output_to_json=True)
+    return appCtx.util.collapse_duplicates(results)

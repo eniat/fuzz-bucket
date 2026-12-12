@@ -46,6 +46,7 @@ The command is `fuzzbucket` (the shorter `fuzz` also works).
 - **SQLi on URL params and forms**, with per-parameter attribution (which param is injectable), not forms only.
 - **Scope-aware and safe**: include/exclude regex, a `--safe` mode that skips state-changing forms, and it never follows logout links.
 - **Works on a fresh clone**: ships small starter wordlists (`--swordlist sqli --xwordlist xss --pwordlist lfi`).
+- **Report output**: `--out DIR` writes a timestamped per-target folder (JSON, Markdown, coloured HTML, and a JSONL request audit log); findings carry a confidence tier and full request/response/curl evidence; exit codes reflect results for CI.
 - **Readable terminal UI**: ASCII banner, colour-coded findings and a live per-phase progress bar that log messages print cleanly above. All auto-disable when piped, so JSON/file output stays clean.
 
 ---
@@ -99,7 +100,7 @@ only used when a field cannot be detected and no override is given.
 Crawler + all fuzzers in sequence, with auth and full reporting:
 
 ```bash
-fuzzbucket https://target.tld --auth --username user --password password --login-path /login.php --swordlist sqli --xwordlist xss --pwordlist lfi --checks all --use-crawler --report-all --output-to-file
+fuzzbucket https://target.tld --auth --username user --password password --login-path /login.php --swordlist sqli --xwordlist xss --pwordlist lfi --checks all --use-crawler --out ./reports
 ```
 
 What happens:
@@ -319,11 +320,13 @@ Below are the most commonly used flags:
   - `traversal` (path), `traversal-params` (query-value traversal)
   - `all` (run everything in a safe sequence)
 - Output & behavior
-  - `--output-to-file` (save console output to file too)
-  - `--output-to-json` (emit machine-readable JSON)
+  - `--out DIR` (write a timestamped per-target folder with `findings.json`, `report.md`, a coloured `report.html`, and a `requests.jsonl` audit log of every request)
+  - `-v/--verbose` (show per-thread progress and the full crawl dump; the default view is a findings table)
+  - `--report-all` (also show tentative leads in the console; they are always in the report)
   - `--no-color`, `--no-progress`, `--no-banner` (plain output; colour and the live progress bar auto-disable when output is not a terminal)
-  - `--report-all` (include “interesting” 200s and potential SQL)
   - `--bail-on-hit` (stop a given thread early on the first confirmed vulnerability)
+  - Findings carry a confidence (confirmed, firm, tentative); the console shows confirmed and firm by default. Each finding stores the full request, response and a replayable curl command.
+  - Exit codes: `0` clean, `1` findings, `2` error.
 - Auth
   - `--auth --username USER --password PASS --login-path /login`
   - `--login-field`, `--password-field`, `--submit-name` (override auto-detected login fields)
