@@ -173,7 +173,8 @@ def printSummary(appCtx, startTime):
 
 
 _CHECK_FLAGS = ("fuzz_paths", "fuzz_params", "xss_params", "xss_forms",
-                "xss_stored", "xss_dom", "fuzz_sqli", "fuzz_sqli_b", "all")
+                "xss_stored", "xss_dom", "fuzz_sqli", "fuzz_sqli_b",
+                "fuzz_cmdi", "fuzz_ssti", "fuzz_redirect", "fuzz_crlf", "all")
 
 
 def applyChecks(args):
@@ -209,6 +210,14 @@ def applyChecks(args):
             args.fuzz_paths = True
         elif t in ("traversal-params", "param-traversal"):
             args.fuzz_params = True
+        elif t in ("cmdi", "cmd", "command"):
+            args.fuzz_cmdi = True
+        elif t == "ssti":
+            args.fuzz_ssti = True
+        elif t in ("redirect", "open-redirect", "openredirect"):
+            args.fuzz_redirect = True
+        elif t == "crlf":
+            args.fuzz_crlf = True
         else:
             unknown.append(t)
     if unknown:
@@ -342,6 +351,109 @@ def _run_inject_points(appCtx, args, spec, wordlistSqli, wordlistXss):
         ctx=appCtx,
     )
     return appCtx.util.collapse_duplicates(fuzzer.run() or [])
+
+
+def _active_selected(args):
+    """
+        Which active checks (cmdi/ssti/redirect/crlf) are on, honouring --checks
+        all. Returns a set of the detector tokens.
+    """
+    sel = set()
+    allOn = getattr(args, "all", False)
+    if getattr(args, "fuzz_cmdi", False) or allOn:
+        sel.add("cmdi")
+    if getattr(args, "fuzz_ssti", False) or allOn:
+        sel.add("ssti")
+    if getattr(args, "fuzz_redirect", False) or allOn:
+        sel.add("redirect")
+    if getattr(args, "fuzz_crlf", False) or allOn:
+        sel.add("crlf")
+    return sel
+
+
+def _run_active_checks(appCtx, args, spec, onlyParams):
+    """
+        Run the active checks (command injection, SSTI, open redirect, CRLF)
+        against the target's query and body parameters in targeted mode. Each
+        parameter is an injection point; the rest of the request is sent intact.
+    """
+    selected = _active_selected(args)
+    if not selected:
+        return []
+
+    from ..fuzzers.active_checks import InjectionPoint, run_point
+    from ..runtime import throttle
+
+    cfg = appCtx.cfg
+    only = set(onlyParams or [])
+
+    queryFields = [f for f in spec.query_values.keys() if not only or f in only]
+    bodyFields = []
+    if spec.json_body is None:
+        bodyFields = [f for f in spec.body_values.keys() if not only or f in only]
+
+    if not queryFields and not bodyFields:
+        return []
+
+    appCtx.util.status(f"[+] Active checks ({', '.join(sorted(selected))}) on "
+                       f"{len(queryFields) + len(bodyFields)} parameter(s)\n")
+
+    session = throttle.buildSession()
+    method = (spec.method or "GET").upper()
+    activeCfg = cfg.get("active", {}) or {}
+    cmdiTime = bool(activeCfg.get("cmdi_timing_enabled", False))
+    cmdiDelay = int(activeCfg.get("cmdi_timing_delay", 5) or 5)
+
+    # Query params are passed separately, so strip any query already on the URL
+    # or requests would send both and the server keeps the untouched copy.
+    sp = urlparse(spec.url)
+    sendUrl = sp._replace(query="", fragment="").geturl()
+
+    def make_send(field, is_query):
+        def send(value, allow_redirects=True):
+            params = dict(spec.query_values)
+            data = dict(spec.body_values)
+            if is_query:
+                params[field] = value
+            else:
+                data[field] = value
+            kw = {
+                "cookies": dict(spec.cookies) or None,
+                "timeout": cfg["http"]["timeout_get_seconds"],
+                "allow_redirects": allow_redirects,
+            }
+            if params:
+                kw["params"] = params
+            if data:
+                kw["data"] = data
+            try:
+                return session.request(method, sendUrl, **kw)
+            except Exception:
+                log.debug("active-check send failed for %s", sendUrl, exc_info=True)
+                return None
+        return send
+
+    findings = []
+    try:
+        points = [InjectionPoint(send=make_send(f, True), param=f, method=method, url=spec.url)
+                  for f in queryFields]
+        points += [InjectionPoint(send=make_send(f, False), param=f, method=method, url=spec.url)
+                   for f in bodyFields]
+
+        for point in points:
+            baseText = ""
+            if "cmdi" in selected or "ssti" in selected:
+                base = point.send("1")
+                baseText = (getattr(base, "text", "") or "") if base is not None else ""
+            findings.extend(run_point(point, selected, baseline_text=baseText,
+                                      cmdi_time=cmdiTime, cmdi_delay=cmdiDelay))
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+    return appCtx.util.collapse_duplicates(findings)
 
 
 def _reportCrawl(appCtx, args, endpoints, forms):
@@ -601,6 +713,12 @@ def _dispatch(args, appCtx):
             and not args.xss_dom
             and not args.fuzz_sqli
             and not args.fuzz_sqli_b
+            and not getattr(args, "fuzz_cmdi", False)
+            and not getattr(args, "fuzz_ssti", False)
+            and not getattr(args, "fuzz_redirect", False)
+            and not getattr(args, "fuzz_crlf", False)
+            and not getattr(args, "inject_header", None)
+            and not getattr(args, "inject_cookie", None)
             and not getattr(args, "all", False)):
 
         crawler = appCtx.craw.create(
@@ -658,16 +776,19 @@ def _dispatch(args, appCtx):
         # Header/cookie injection points are additive to the main target
         extra = _run_inject_points(appCtx, args, spec, wordlistSqli, wordlistXss)
 
+        # Active checks (cmdi/SSTI/open-redirect/CRLF) on query/body params
+        active = _run_active_checks(appCtx, args, spec, onlyParams)
+
         # JSON body target (API): fuzz the JSON leaves, not form fields
         if spec.json_body is not None:
             main = _run_json_target(appCtx, args, spec, onlyParams, wordlistSqli, wordlistXss)
-            return (main or []) + extra
+            return (main or []) + extra + active
 
         endpoints, forms, base = targeting.build_targets(spec, onlyParams=onlyParams)
 
         if not endpoints and not forms:
-            if extra:
-                return extra
+            if extra or active:
+                return extra + active
             appCtx.util.status("[-] No parameters to target. Provide a URL with a query string, "
                                "--data, or -r a request file (or put FUZZ in the URL for a single marker).")
             return []
@@ -675,7 +796,7 @@ def _dispatch(args, appCtx):
         appCtx.util.status(f"[+] Targeting {spec.method} {spec.url}\n")
         main = run_phases(appCtx, args, endpoints, forms, forms[:], base,
                           (wordlistPathsParams, wordlistXss, wordlistSqli))
-        return (main or []) + extra
+        return (main or []) + extra + active
 
     # Legacy single-URL FUZZ marker mode
     unsupported = [name for name, on in (

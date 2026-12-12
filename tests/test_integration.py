@@ -8,6 +8,7 @@
     wordlists, so this runs in CI with no network and no browser.
 """
 import os
+import re
 import json
 import threading
 import contextlib
@@ -48,9 +49,11 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def _send(self, body, code=200):
+    def _send(self, body, code=200, extra_headers=None):
         self.send_response(code)
         self.send_header("Content-Type", "text/html")
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body.encode(errors="ignore"))
 
@@ -86,6 +89,38 @@ class _Handler(BaseHTTPRequestHandler):
             if "'" in idv or '"' in idv:
                 return self._send("<html>403 Forbidden (blocked)</html>", 403)
             return self._send("<html>ok</html>")
+        if u.path == "/ping":
+            # Command injection: a shell that runs `echo MARKER$((a*b))MARKER`
+            host = unquote_plus(qs.get("host", [""])[0])
+            m = re.search(r"echo (Fz[0-9a-f]+)\$\(\((\d+)\*(\d+)\)\)(Fz[0-9a-f]+)", host)
+            if m:
+                out = "%s%d%s" % (m.group(1), int(m.group(2)) * int(m.group(3)), m.group(4))
+                return self._send("PING output: " + out)
+            return self._send("<html>pinging " + host + "</html>")
+        if u.path == "/render":
+            # SSTI: a Jinja-style engine that evaluates {{a*b}}
+            name = unquote_plus(qs.get("name", [""])[0])
+            m = re.search(r"(Fz[0-9a-f]+)\{\{(\d+)\*(\d+)\}\}(Fz[0-9a-f]+)", name)
+            if m:
+                rendered = "%s%d%s" % (m.group(1), int(m.group(2)) * int(m.group(3)), m.group(4))
+                return self._send("<html>Hello " + rendered + "</html>")
+            return self._send("<html>Hello " + name + "</html>")
+        if u.path == "/go":
+            # Open redirect: reflects next= straight into Location
+            nxt = unquote_plus(qs.get("next", [""])[0])
+            if nxt:
+                return self._send("redirecting", 302, extra_headers={"Location": nxt})
+            return self._send("<html>home</html>")
+        if u.path == "/set":
+            # CRLF: folds a CR/LF in lang= into real response headers
+            lang = unquote_plus(qs.get("lang", [""])[0])
+            decoded = lang.replace("%0d", "\r").replace("%0a", "\n").replace("\r", "\n")
+            extra = {}
+            for line in decoded.split("\n")[1:]:
+                if line.lower().startswith("x-fuzzbucket-crlf:"):
+                    k, _, v = line.partition(":")
+                    extra[k.strip()] = v.strip()
+            return self._send("<html>ok</html>", extra_headers=extra)
         if u.path == "/logout":
             STATE.logout_hits += 1
             return self._send("bye")
@@ -225,6 +260,46 @@ def test_r_mode_keeps_other_field_values(app, tmp_path):
     sqli = [f for f in findings if "sqli" in f["type"]]
     assert sqli, f"expected SQLi on id with token preserved, got {findings}"
     assert any(f.get("param") == "id" for f in sqli)
+
+
+def test_active_command_injection(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/ping?host=127.0.0.1", "--checks", "cmdi"])
+    cmdi = [f for f in findings if f["type"] == "cmdi"]
+    assert cmdi, f"expected a command-injection finding, got {findings}"
+    assert cmdi[0].get("param") == "host"
+    assert cmdi[0].get("confidence") == "confirmed"
+    assert code == 1
+
+
+def test_active_ssti(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/render?name=bob", "--checks", "ssti"])
+    ssti = [f for f in findings if f["type"] == "ssti"]
+    assert ssti, f"expected an SSTI finding, got {findings}"
+    assert ssti[0].get("param") == "name"
+    assert "Jinja" in (ssti[0].get("indicator") or "")
+
+
+def test_active_open_redirect(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/go?next=/home", "--checks", "redirect"])
+    red = [f for f in findings if f["type"] == "open_redirect"]
+    assert red, f"expected an open-redirect finding, got {findings}"
+    assert red[0].get("param") == "next"
+    assert red[0].get("confidence") == "confirmed"
+
+
+def test_active_crlf(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/set?lang=en", "--checks", "crlf"])
+    crlf = [f for f in findings if f["type"] == "crlf"]
+    assert crlf, f"expected a CRLF finding, got {findings}"
+    assert crlf[0].get("param") == "lang"
+
+
+def test_active_checks_no_false_positive_on_clean_param(app, tmp_path):
+    # /search just reflects text: none of the active checks should fire
+    findings, code = _run(tmp_path, [f"{app}/search?q=hello",
+                                     "--checks", "cmdi,ssti,redirect,crlf"])
+    active = [f for f in findings if f["type"] in ("cmdi", "cmdi_time", "ssti", "open_redirect", "crlf")]
+    assert not active, f"active checks false-positived on a clean reflector: {active}"
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):

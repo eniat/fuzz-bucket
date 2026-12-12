@@ -170,6 +170,12 @@ sqli:
     - "failed"
     - "does not exist"
 
+active:
+  # Blind command-injection timing: sleep this many seconds on the first probe
+  # (and 2x on the confirm probe). Only attempted when echo/arith proof fails.
+  cmdi_timing_delay: 5
+  cmdi_timing_enabled: false   # off by default: adds slow sleep probes
+
 paths:
   file_extensions:
     - ".php"

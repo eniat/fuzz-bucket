@@ -45,6 +45,7 @@ The command is `fuzzbucket` (the shorter `fuzz` also works).
 - **Targeted mode**: aim it at a single endpoint, a `--data` body, or a captured Burp request (`-r`), and narrow to named params with `-p`, no crawl required (sqlmap-style).
 - **JSON API bodies**: fuzzes each JSON leaf (nested objects and arrays included) with the rest of the body intact, findings attributed to the JSON path.
 - **Payload mutation**: composable sqlmap-style tamper transforms (`--tamper`) and a `--mutate` mode that expands each seed into encoded/recased variants, feeding every check for filter/WAF evasion.
+- **Active checks that confirm, not guess**: command injection (arithmetic echo proof), SSTI (template-eval proof across Jinja2/Twig/Mako/ERB/Smarty/Razor), open redirect (off-site `Location`) and CRLF/header injection, each reported only on real proof.
 - **SQLi on URL params and forms**, with per-parameter attribution (which param is injectable), not forms only.
 - **Scope-aware and safe**: include/exclude regex, a `--safe` mode that skips state-changing forms, and it never follows logout links.
 - **Works on a fresh clone**: ships small starter wordlists (`--swordlist sqli --xwordlist xss --pwordlist lfi`).
@@ -225,6 +226,29 @@ JSON/header/cookie injection points above. Run `fuzzbucket --list-tampers` for
 the full list (URL/double-URL/HTML/byte encoding, inline and versioned SQL
 comments, space swaps, `=`→`LIKE`, NUL append, apostrophe mask, and more).
 
+**Active checks: command injection, SSTI, open redirect, CRLF**
+
+```bash
+fuzzbucket "https://target.tld/ping?host=127.0.0.1" --checks cmdi,ssti,redirect,crlf
+```
+
+These aim at the target's query and body parameters in targeted mode and only
+report on proof the payload actually ran:
+
+- `cmdi`: injects `;echo <marker>$((a*b))<marker>` style payloads and confirms
+  the computed product comes back between the markers (plain reflection is not
+  flagged). Blind timing is available but off by default (it adds slow sleep
+  probes); enable it via `active.cmdi_timing_enabled` in the config.
+- `ssti`: sends an arithmetic marker in Jinja2/Twig, Mako/Freemarker, ERB,
+  Smarty and Razor syntaxes, confirms the engine evaluated it, and names it.
+- `redirect`: injects a unique off-site sentinel and confirms a 3xx `Location`
+  to it (or a meta/JS redirect, reported as firm).
+- `crlf`: confirms a real header split by finding its marker header in the
+  response.
+
+All four are included in `--checks all`. They run in targeted mode (a URL with
+a query string, `--data`, or `-r`), not during a crawl yet.
+
 You can still use an explicit `FUZZ` marker for a single injection point:
 
 ```bash
@@ -360,6 +384,7 @@ Below are the most commonly used flags:
   - `sqli` (error/content, forms and URL params), `sqli-blind` (boolean + timing)
   - `xss` (reflected params and forms), `xss-stored`, `xss-dom`
   - `traversal` (path), `traversal-params` (query-value traversal)
+  - `cmdi` (command injection), `ssti`, `redirect` (open redirect), `crlf` (targeted mode)
   - `all` (run everything in a safe sequence)
 - Payload mutation (filter / WAF evasion)
   - `--tamper LIST` (run every payload through this ordered chain of transforms; comma-separated or repeatable)

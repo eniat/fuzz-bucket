@@ -9,6 +9,27 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### New active checks: cmdi, SSTI, open redirect, CRLF (7)
+- Four new checks that confirm rather than guess, wired into targeted mode on
+  every query and body parameter (`--checks cmdi,ssti,redirect,crlf`, included
+  in `all`):
+  - Command injection: proves execution with an arithmetic echo marker
+    (`;echo <marker>$((a*b))<marker>`) and only fires when the computed product
+    comes back between the markers, so a plain reflection is never flagged.
+    Optional blind timing (off by default) confirmed by linear scaling.
+  - SSTI: an arithmetic marker across Jinja2/Twig, Mako/Freemarker, ERB, Smarty
+    and Razor syntaxes; fires only when the template actually evaluates it, and
+    names the likely engine.
+  - Open redirect: injects a unique off-site sentinel and confirms a 3xx
+    `Location` to it (confirmed) or a meta/JS redirect (firm), never a same-site
+    redirect.
+  - CRLF/header injection: confirms a real header split by looking for its
+    injected marker header in the response.
+- New `core/confirm.py` holds the reusable timing-scaling and boolean-difference
+  maths (SLEEP(N) vs SLEEP(2N)); `fuzzers/active_checks.py` holds the detectors,
+  built around an injection-point abstraction so they are injection-surface
+  agnostic. Findings carry full request/response/curl evidence and a confidence.
+
 ### Payload mutation engine (6)
 - New `mutators/` package: a set of composable tamper transforms (URL / double-URL
   / HTML-entity / byte encoding, random and fixed case, SQL inline and versioned

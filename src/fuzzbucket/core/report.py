@@ -10,7 +10,8 @@ from ..runtime import console
 
 # Confidence tiers for findings.
 CONFIRMED_TYPES = {"xss_param", "xss_form", "xss_stored", "xss_dom",
-                   "sqli_inj", "sqli_blind", "path", "param"}
+                   "sqli_inj", "sqli_blind", "path", "param",
+                   "cmdi", "cmdi_time", "ssti", "open_redirect", "crlf"}
 FIRM_TYPES = {"sqli_potential"}
 
 _CONF_STYLE = {

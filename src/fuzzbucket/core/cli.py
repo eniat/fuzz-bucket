@@ -4,7 +4,8 @@ from ..core.controller import run
 from .. import __version__
 
 CHECKS_HELP = ("Comma-separated checks to run: sqli, sqli-blind, xss, xss-stored, "
-               "xss-dom, traversal, traversal-params, or 'all'. Repeatable.")
+               "xss-dom, traversal, traversal-params, cmdi, ssti, redirect, crlf, "
+               "or 'all'. Repeatable.")
 
 
 def buildParser():
