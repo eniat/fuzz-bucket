@@ -10,12 +10,33 @@ Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
 ### Banner and README
-- The startup banner (goblin + bucket mascot over the FuzzBucket wordmark) now
-  also prints above `fuzzbucket --help`, so the logo is the first thing you see.
-- README rewritten: the logo artwork and a sample-run screenshot at the top
-  (`docs/images/`), clearer install (pipx) and usage, an accurate check table,
-  and removal of stale references (the old `fuzz` alias and the dropped LLM
-  wordlist filter).
+- The startup banner is now the full FuzzBucket logo rendered in braille (the
+  goblin, laptop and bug bucket above the bracketed "FuzzBucket" wordmark, green
+  and amber), converted dot-for-dot from the project artwork so the terminal
+  matches the logo. It prints above `fuzzbucket --help` too. Generated
+  `runtime/art.py`; the old figlet wordmark (`runtime/_banner_art.py`) is gone.
+  Falls back to a compact wordmark on terminals under 94 columns, and still
+  auto-disables when output is not a terminal or `--no-banner` is set.
+- README rewritten: a single sample-run screenshot at the top
+  (`docs/images/run.png`, showing the banner and findings), clearer install
+  (pipx) and usage, an accurate check table, and removal of stale references
+  (the old `fuzz` alias and the dropped LLM wordlist filter).
+
+### Discovery and context-aware XSS (9)
+- `--mine` (with `--use-crawler`): mines extra parameters and endpoints from page
+  HTML and linked same-origin JavaScript (query keys, input names, `searchParams`
+  / `getParameter` / `FormData` calls, `fetch`/`axios`/XHR URLs, path literals),
+  attaches discovered params to the crawled endpoints so the fuzzers test them
+  (Arjun-style), and adds newly found endpoints. New `core/mining.py`.
+- Static DOM-XSS leads: `--mine` also flags source->sink flows in JS (e.g.
+  `location.hash` -> `innerHTML`, `location.search` -> `eval`) as tentative
+  `dom_taint` findings with the snippet, complementing live `--checks xss-dom`.
+- Context-aware reflected-XSS payloads: after the reflexivity probe, FuzzBucket
+  works out where the input landed (HTML text, single/double-quoted attribute,
+  unquoted attribute, `<script>` string or block, HTML comment, `javascript:`
+  URL) and tries break-out payloads tailored to that context first, with the
+  detection token already in an executable position. New `fuzzers/xss_context.py`,
+  wired into the query-param XSS fuzzer.
 
 ### Out-of-band detection (8)
 - `--oob-host HOST` fires DNS/HTTP callback payloads (command injection, SSRF,

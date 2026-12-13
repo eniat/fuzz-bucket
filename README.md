@@ -136,6 +136,28 @@ fuzzbucket "https://target.tld/item?id=1" --checks sqli --tamper space2comment,r
 
 Mutation is applied centrally, so it feeds every check. Transforms include URL / double-URL / HTML / byte encoding, random and fixed case, inline and versioned SQL comments, space swaps, `=`→`LIKE`, NUL append and apostrophe mask.
 
+## Discovery (parameter mining)
+
+`--mine` (with `--use-crawler`) widens the attack surface before fuzzing. It
+reads each crawled page and its same-origin JavaScript and pulls out:
+
+- parameter names (query keys, input names, `searchParams`/`getParameter`/
+  `FormData` calls) that nothing links to directly, and attaches them to the
+  discovered endpoints so the fuzzers test them;
+- endpoints referenced only from JS (`fetch`, `axios`, XHR, path literals);
+- DOM-XSS source-to-sink flows (e.g. `location.hash` -> `innerHTML`,
+  `location.search` -> `eval`), reported as tentative `dom_taint` leads with the
+  code snippet.
+
+```bash
+fuzzbucket https://target.tld --use-crawler --mine --checks xss,sqli --out ./reports
+```
+
+Context-aware XSS is always on: after a reflected value is confirmed, FuzzBucket
+works out where it landed (HTML text, a quoted/unquoted attribute, a `<script>`
+string, an `href`, ...) and tries break-out payloads tailored to that context
+first.
+
 ## Out-of-band detection
 
 Some injection is blind: the response never changes, but the server can be made
@@ -180,7 +202,7 @@ Pace it against fragile targets with `--max-rps` or `--rate-limit`; the throttle
 
 Run `fuzzbucket --help` for the full list. Most-used flags:
 
-- Discovery: `--use-crawler`, `-m/--crawler-mode {static,dynamic,both}`, `-n/--max-pages N`, `--no-headless`
+- Discovery: `--use-crawler`, `--mine` (param/endpoint mining + DOM-XSS leads), `-m/--crawler-mode {static,dynamic,both}`, `-n/--max-pages N`, `--no-headless`
 - Targeting: `-r/--request FILE`, `--data "a=b&c=d"` or `'{"k":"v"}'`, `-X/--method`, `-p/--param NAME`, `--inject-header NAME`, `--inject-cookie NAME`, `--ssl`
 - Checks: `--checks LIST` (see the table above)
 - Mutation: `--tamper LIST`, `--mutate`, `--mutate-cap N`, `--list-tampers`

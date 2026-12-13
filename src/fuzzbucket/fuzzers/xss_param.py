@@ -109,6 +109,19 @@ class ParamXSSFuzzer(AbstractFuzzer):
             self.reflective = True
             self.ready = True
 
+            # Context-aware: prepend break-out payloads tailored to where the
+            # probe was reflected (attribute, script string, href, ...).
+            try:
+                from .xss_context import prebuilt_context_payloads
+                ctxPays = prebuilt_context_payloads(body, probe, self.token)
+                if ctxPays:
+                    tailored = [(marked, marked, enc) for _label, marked, enc in ctxPays]
+                    self.prebuiltPayloads = tailored + self.prebuiltPayloads
+                    log.debug("Prepended %d context-aware payload(s) for %s",
+                              len(tailored), probeUrl)
+            except Exception:
+                log.debug("Context payload build failed", exc_info=True)
+
         except Exception:
             log.debug("Probe request failed for %s", probeUrl, exc_info=True)
             self.reflective = False

@@ -35,6 +35,7 @@ HOME = (
     "<a href='/search?q=test'>search</a>"
     "<a href='/item?id=1'>item</a>"
     "<a href='/download?file=readme.txt'>dl</a>"
+    "<a href='/app'>app</a>"
     "<a href='/logout'>logout</a>"
     "<form method='post' action='/account/change-password'>"
     "<input name='old_password'><input name='new_password'>"
@@ -129,6 +130,20 @@ class _Handler(BaseHTTPRequestHandler):
                     k, _, v = line.partition(":")
                     extra[k.strip()] = v.strip()
             return self._send("<html>ok</html>", extra_headers=extra)
+        if u.path == "/app":
+            # No query param is linked anywhere; 'debug' only appears in the JS,
+            # so it is found by mining. It reflects into the page (XSS), and the
+            # inline JS has a DOM-XSS source->sink flow.
+            dbg = unquote_plus(qs.get("debug", [""])[0])
+            body = (
+                "<html><body>app console: " + dbg +
+                "<div id='o'></div>"
+                "<script>"
+                "document.getElementById('o').innerHTML = location.hash.slice(1);"
+                "var d = new URLSearchParams(location.search).get('debug');"
+                "</script></body></html>"
+            )
+            return self._send(body)
         if u.path == "/logout":
             STATE.logout_hits += 1
             return self._send("bye")
@@ -333,6 +348,27 @@ def test_oob_without_poll_sends_but_confirms_nothing(app, tmp_path):
     # but the correlation map is still written so hits can be matched by hand
     folder = sorted((tmp_path / "out").glob("*"))[-1]
     assert (folder / "oob_correlation.jsonl").exists()
+
+
+def test_mining_discovers_hidden_param_and_dom_lead(app, tmp_path):
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--mine", "--checks", "xss", "--xwordlist", "xss"])
+    # a DOM-XSS source->sink lead is flagged from the inline JS
+    assert any(f["type"] == "dom_taint" for f in findings), f"no DOM lead, got {findings}"
+    lead = next(f for f in findings if f["type"] == "dom_taint")
+    assert "location.hash" in (lead.get("indicator") or "")
+    # 'debug' is only referenced in JS, so only mining could have found it; the
+    # XSS fuzzer then reflects it on /app
+    xss = [f for f in findings if f["type"].startswith("xss") and "/app" in (f.get("url") or "")]
+    assert xss, f"expected XSS on the mined /app param, got {findings}"
+
+
+def test_no_mining_without_flag_leaves_hidden_param_untested(app, tmp_path):
+    # Without --mine, /app has no known params, so it is not fuzzed and no DOM
+    # leads are produced.
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--checks", "xss", "--xwordlist", "xss"])
+    assert not any(f["type"] == "dom_taint" for f in findings)
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):

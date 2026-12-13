@@ -45,6 +45,7 @@ def buildParser():
 
     # Crawling
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")
+    parser.add_argument("--mine", action="store_true", help="Mine extra params/endpoints from page HTML and JS, and flag DOM-XSS source->sink leads (with --use-crawler)")
     parser.add_argument("-m", "--crawler-mode", choices=["static", "dynamic", "both"], default="both", help="Crawling mode. Default = both")
     parser.add_argument("-n", "--max-pages", type=int, default=50, help="Max pages to crawl")
     parser.add_argument("--no-headless", action="store_true", help="Run the browser with a visible window (dynamic crawl / DOM XSS)")
