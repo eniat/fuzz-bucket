@@ -111,7 +111,7 @@ class AbstractFuzzer (ABC):
                     log.debug("Future failed in runBatch", exc_info=True)
                     continue
 
-                if not res:
+                if res is None:
                     continue
 
                 # Detect a dropped authenticated session and re-login (or stop)

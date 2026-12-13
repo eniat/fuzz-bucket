@@ -130,7 +130,7 @@ class StaticCrawler(BaseCrawler):
                 absSrc = urljoin(currentUrl, src)
                 absSrc = urldefrag(absSrc)[0]
 
-                if urlparse(absSrc).netloc == domain and absSrc not in visited:
+                if urlparse(absSrc).netloc == domain and absSrc not in visited and self.inScope(absSrc):
                     visited.add(absSrc)
                     queue.append(absSrc)
 
@@ -173,7 +173,10 @@ class StaticCrawler(BaseCrawler):
 
                 # Check for links hidden behind forms
                 try:
-                    if method == "POST" and self.inScope(actionUrl):
+                    sc = getattr(self.ctx, "scope", None)
+                    hasPassword = form.find("input", attrs={"type": lambda t: (t or "").lower() == "password"}) is not None
+                    formAllowed = sc.fuzz_allows_form({"url": actionUrl, "method": method, "formFields": fields}) if sc is not None else True
+                    if method == "POST" and formAllowed and not hasPassword:
                         # Builds a base payload from inputs and text areas
                         dataBase = {}
                         for inp in form.find_all("input"):

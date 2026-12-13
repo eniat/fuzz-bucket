@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/) and the project aims to
 use [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Error responses (4xx/5xx) are now analysed. They were dropped before
+  analysis, so error-based SQLi answered with HTTP 500 (form, GET, JSON body
+  and header injection points) was never reported, and a 401 never reached the
+  session-drop check.
+- The static crawler no longer submits POST forms that contain a password
+  field, match the field-name denylist, or are blocked by `--safe`. Previously
+  only the form's URL was checked, so a password-change form was submitted
+  even with `--safe`.
+- The static crawler now applies scope and the denylist to `<img>` and
+  `<script>` URLs before fetching them, so a link such as
+  `<img src="/api/delete?id=7">` is no longer requested.
+
 ## [0.2.1] - 2026-12-13
 
 ### Crawler-mode active checks and OOB
