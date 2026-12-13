@@ -381,33 +381,61 @@ def _run_active_checks(appCtx, args, spec, onlyParams):
     if not selected:
         return []
 
-    from ..fuzzers.active_checks import InjectionPoint, run_point
-    from ..runtime import throttle
+    from ..fuzzers.active_checks import run_point
 
     cfg = appCtx.cfg
-    only = set(onlyParams or [])
-
-    queryFields = [f for f in spec.query_values.keys() if not only or f in only]
-    bodyFields = []
-    if spec.json_body is None:
-        bodyFields = [f for f in spec.body_values.keys() if not only or f in only]
-
-    if not queryFields and not bodyFields:
+    points, session = _targeted_injection_points(appCtx, spec, onlyParams)
+    if not points:
         return []
 
     appCtx.util.status(f"[+] Active checks ({', '.join(sorted(selected))}) on "
-                       f"{len(queryFields) + len(bodyFields)} parameter(s)\n")
+                       f"{len(points)} parameter(s)\n")
 
-    session = throttle.buildSession()
-    method = (spec.method or "GET").upper()
     activeCfg = cfg.get("active", {}) or {}
     cmdiTime = bool(activeCfg.get("cmdi_timing_enabled", False))
     cmdiDelay = int(activeCfg.get("cmdi_timing_delay", 5) or 5)
 
+    findings = []
+    try:
+        for point in points:
+            baseText = ""
+            if "cmdi" in selected or "ssti" in selected:
+                base = point.send("1")
+                baseText = (getattr(base, "text", "") or "") if base is not None else ""
+            findings.extend(run_point(point, selected, baseline_text=baseText,
+                                      cmdi_time=cmdiTime, cmdi_delay=cmdiDelay))
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+    return appCtx.util.collapse_duplicates(findings)
+
+
+def _targeted_injection_points(appCtx, spec, onlyParams):
+    """
+        Build an InjectionPoint per query/body parameter of a targeted request,
+        on a fresh throttled session (returned so the caller can close it). Each
+        point sets one value and sends the rest of the request intact.
+    """
+    from ..fuzzers.active_checks import InjectionPoint
+    from ..runtime import throttle
+
+    cfg = appCtx.cfg
+    only = set(onlyParams or [])
+    queryFields = [f for f in spec.query_values.keys() if not only or f in only]
+    bodyFields = []
+    if spec.json_body is None:
+        bodyFields = [f for f in spec.body_values.keys() if not only or f in only]
+    if not queryFields and not bodyFields:
+        return [], None
+
+    session = throttle.buildSession()
+    method = (spec.method or "GET").upper()
     # Query params are passed separately, so strip any query already on the URL
     # or requests would send both and the server keeps the untouched copy.
-    sp = urlparse(spec.url)
-    sendUrl = sp._replace(query="", fragment="").geturl()
+    sendUrl = urlparse(spec.url)._replace(query="", fragment="").geturl()
 
     def make_send(field, is_query):
         def send(value, allow_redirects=True):
@@ -429,31 +457,75 @@ def _run_active_checks(appCtx, args, spec, onlyParams):
             try:
                 return session.request(method, sendUrl, **kw)
             except Exception:
-                log.debug("active-check send failed for %s", sendUrl, exc_info=True)
+                log.debug("targeted send failed for %s", sendUrl, exc_info=True)
                 return None
         return send
 
-    findings = []
-    try:
-        points = [InjectionPoint(send=make_send(f, True), param=f, method=method, url=spec.url)
-                  for f in queryFields]
-        points += [InjectionPoint(send=make_send(f, False), param=f, method=method, url=spec.url)
-                   for f in bodyFields]
+    points = [InjectionPoint(send=make_send(f, True), param=f, method=method, url=spec.url)
+              for f in queryFields]
+    points += [InjectionPoint(send=make_send(f, False), param=f, method=method, url=spec.url)
+               for f in bodyFields]
+    return points, session
 
-        for point in points:
-            baseText = ""
-            if "cmdi" in selected or "ssti" in selected:
-                base = point.send("1")
-                baseText = (getattr(base, "text", "") or "") if base is not None else ""
-            findings.extend(run_point(point, selected, baseline_text=baseText,
-                                      cmdi_time=cmdiTime, cmdi_delay=cmdiDelay))
+
+def _run_oob_checks(appCtx, args, spec, onlyParams):
+    """
+        Out-of-band checks: fire DNS/HTTP callback payloads at each injection
+        point under --oob-host and correlate hits (via --oob-poll, or by writing
+        the token map to the report for manual checking).
+    """
+    host = getattr(args, "oob_host", None)
+    if not host:
+        return []
+
+    from ..fuzzers import oob
+    from ..runtime import throttle
+
+    points, session = _targeted_injection_points(appCtx, spec, onlyParams)
+    if not points:
+        appCtx.util.status("[-] --oob-host needs a target with query/body params.")
+        return []
+
+    classes = _split_params(getattr(args, "oob_classes", None))
+    pollUrl = getattr(args, "oob_poll", None)
+    client = oob.HTTPOOBClient(pollUrl, throttle.buildSession()) if pollUrl else oob.NullOOBClient()
+
+    appCtx.util.status(f"[+] OOB checks on {len(points)} parameter(s), callbacks to *.{host}"
+                       + (f" (polling {pollUrl})" if pollUrl else " (no poll endpoint; check your collaborator)")
+                       + "\n")
+
+    try:
+        findings, correlation = oob.run_oob(points, host, client=client, classes=classes)
     finally:
         try:
             session.close()
         except Exception:
             pass
 
+    # Record the token map so hits can be matched by hand or audited later;
+    # run() writes it into the report folder when --out is set.
+    existing = getattr(args, "_oob_correlation", None) or []
+    args._oob_correlation = existing + correlation
+    if not findings:
+        appCtx.util.status(f"[*] OOB: sent {len(correlation)} callback payload(s); "
+                           "no confirmed hits (check your collaborator for the tokens).")
     return appCtx.util.collapse_duplicates(findings)
+
+
+def _write_oob_correlation(args, outFolder):
+    """
+        Write the OOB token->injection-point map to the report folder so the
+        operator can match collaborator hits to the exact payload by hand.
+    """
+    corr = getattr(args, "_oob_correlation", None)
+    if not corr:
+        return
+    import json
+    from pathlib import Path
+    path = Path(outFolder) / "oob_correlation.jsonl"
+    with open(path, "w", encoding="utf-8") as f:
+        for rec in corr:
+            f.write(json.dumps(rec) + "\n")
 
 
 def _reportCrawl(appCtx, args, endpoints, forms):
@@ -680,6 +752,7 @@ def run(args):
         if outFolder is not None:
             try:
                 report.write_reports(outFolder, args.start_url, findings, stats=throttle.STATS.snapshot())
+                _write_oob_correlation(args, outFolder)
                 appCtx.util.status(f"[+] Report written to {outFolder}")
             except Exception as e:
                 appCtx.util.status(f"[!] Failed to write report: {e}")
@@ -717,6 +790,7 @@ def _dispatch(args, appCtx):
             and not getattr(args, "fuzz_ssti", False)
             and not getattr(args, "fuzz_redirect", False)
             and not getattr(args, "fuzz_crlf", False)
+            and not getattr(args, "oob_host", None)
             and not getattr(args, "inject_header", None)
             and not getattr(args, "inject_cookie", None)
             and not getattr(args, "all", False)):
@@ -779,16 +853,19 @@ def _dispatch(args, appCtx):
         # Active checks (cmdi/SSTI/open-redirect/CRLF) on query/body params
         active = _run_active_checks(appCtx, args, spec, onlyParams)
 
+        # Out-of-band checks (--oob-host), additive to the main target
+        oob = _run_oob_checks(appCtx, args, spec, onlyParams)
+
         # JSON body target (API): fuzz the JSON leaves, not form fields
         if spec.json_body is not None:
             main = _run_json_target(appCtx, args, spec, onlyParams, wordlistSqli, wordlistXss)
-            return (main or []) + extra + active
+            return (main or []) + extra + active + oob
 
         endpoints, forms, base = targeting.build_targets(spec, onlyParams=onlyParams)
 
         if not endpoints and not forms:
-            if extra or active:
-                return extra + active
+            if extra or active or oob:
+                return extra + active + oob
             appCtx.util.status("[-] No parameters to target. Provide a URL with a query string, "
                                "--data, or -r a request file (or put FUZZ in the URL for a single marker).")
             return []
@@ -796,7 +873,7 @@ def _dispatch(args, appCtx):
         appCtx.util.status(f"[+] Targeting {spec.method} {spec.url}\n")
         main = run_phases(appCtx, args, endpoints, forms, forms[:], base,
                           (wordlistPathsParams, wordlistXss, wordlistSqli))
-        return (main or []) + extra + active
+        return (main or []) + extra + active + oob
 
     # Legacy single-URL FUZZ marker mode
     unsupported = [name for name, on in (

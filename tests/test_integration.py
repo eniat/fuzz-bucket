@@ -25,6 +25,7 @@ class _State:
     def __init__(self):
         self.logout_hits = 0
         self.pwchange_hits = 0
+        self.oob_seen = set()   # tokens the 'server' resolved out-of-band
 
 
 STATE = _State()
@@ -92,11 +93,18 @@ class _Handler(BaseHTTPRequestHandler):
         if u.path == "/ping":
             # Command injection: a shell that runs `echo MARKER$((a*b))MARKER`
             host = unquote_plus(qs.get("host", [""])[0])
+            # Simulate the box doing a DNS lookup on any OOB callback host.
+            for tok in re.findall(r"fz[0-9a-f]{12}", host):
+                STATE.oob_seen.add(tok)
             m = re.search(r"echo (Fz[0-9a-f]+)\$\(\((\d+)\*(\d+)\)\)(Fz[0-9a-f]+)", host)
             if m:
                 out = "%s%d%s" % (m.group(1), int(m.group(2)) * int(m.group(3)), m.group(4))
                 return self._send("PING output: " + out)
             return self._send("<html>pinging " + host + "</html>")
+        if u.path == "/oob-seen":
+            # A stand-in collaborator: returns the tokens it has observed.
+            import json as _json
+            return self._send(_json.dumps(sorted(STATE.oob_seen)))
         if u.path == "/render":
             # SSTI: a Jinja-style engine that evaluates {{a*b}}
             name = unquote_plus(qs.get("name", [""])[0])
@@ -300,6 +308,31 @@ def test_active_checks_no_false_positive_on_clean_param(app, tmp_path):
                                      "--checks", "cmdi,ssti,redirect,crlf"])
     active = [f for f in findings if f["type"] in ("cmdi", "cmdi_time", "ssti", "open_redirect", "crlf")]
     assert not active, f"active checks false-positived on a clean reflector: {active}"
+
+
+def test_oob_confirms_via_collaborator_poll(app, tmp_path):
+    STATE.oob_seen.clear()
+    findings, code = _run(tmp_path, [f"{app}/ping?host=127.0.0.1",
+                                     "--oob-host", "oob.test",
+                                     "--oob-poll", f"{app}/oob-seen",
+                                     "--oob-classes", "cmdi"])
+    oob = [f for f in findings if f["type"] == "oob"]
+    assert oob, f"expected a confirmed OOB finding, got {findings}"
+    assert oob[0].get("param") == "host"
+    assert oob[0].get("confidence") == "confirmed"
+    # the token->injection-point map is written for manual correlation too
+    folder = sorted((tmp_path / "out").glob("*"))[-1]
+    assert (folder / "oob_correlation.jsonl").exists()
+
+
+def test_oob_without_poll_sends_but_confirms_nothing(app, tmp_path):
+    STATE.oob_seen.clear()
+    findings, code = _run(tmp_path, [f"{app}/ping?host=127.0.0.1",
+                                     "--oob-host", "oob.test", "--oob-classes", "cmdi"])
+    assert not [f for f in findings if f["type"] == "oob"]
+    # but the correlation map is still written so hits can be matched by hand
+    folder = sorted((tmp_path / "out").glob("*"))[-1]
+    assert (folder / "oob_correlation.jsonl").exists()
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):

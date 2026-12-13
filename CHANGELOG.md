@@ -9,6 +9,24 @@ use [semantic versioning](https://semver.org/).
 Work towards a general-purpose release for real, authorised targets, landing in
 phases. Will be cut as 0.3.0 when the set is complete.
 
+### Banner and README
+- The startup banner (goblin + bucket mascot over the FuzzBucket wordmark) now
+  also prints above `fuzzbucket --help`, so the logo is the first thing you see.
+- README rewritten: the logo artwork and a sample-run screenshot at the top
+  (`docs/images/`), clearer install (pipx) and usage, an accurate check table,
+  and removal of stale references (the old `fuzz` alias and the dropped LLM
+  wordlist filter).
+
+### Out-of-band detection (8)
+- `--oob-host HOST` fires DNS/HTTP callback payloads (command injection, SSRF,
+  OOB SQLi) at each targeted injection point, minting a unique `<token>.HOST`
+  per point so a hit pinpoints the exact parameter and payload.
+- `--oob-poll URL` points at a collaborator that returns the tokens it has seen
+  (interactsh/Burp-Collaborator style); matching hits are reported as confirmed.
+  Without it, the token->injection-point map is written to `oob_correlation.jsonl`
+  in the report folder for manual correlation. `--oob-classes` narrows the
+  payload set. New `fuzzers/oob.py`.
+
 ### New active checks: cmdi, SSTI, open redirect, CRLF (7)
 - Four new checks that confirm rather than guess, wired into targeted mode on
   every query and body parameter (`--checks cmdi,ssti,redirect,crlf`, included

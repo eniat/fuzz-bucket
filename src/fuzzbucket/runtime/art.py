@@ -1,37 +1,58 @@
-"""Generated FuzzBucket mascot, braille-converted from the project logo
-(one braille dot per image dot, like ProbeGoblin). MASCOT_COLOURS marks each
-cell 'g' (green goblin) or 'a' (amber bucket)."""
+"""Banner art. Generated, do not edit by hand.
 
-MASCOT_WIDTH = 84
+The FuzzBucket logo (goblin at a laptop flicking bugs into a bucket, above the bracketed
+FuzzBucket wordmark) is a dot-grid drawing, converted dot for dot to braille: each braille
+cell is 2 dots wide and 4 tall, so the drawing keeps its shape in a terminal.
+BANNER_COLOURS says what colour each cell is: g green, a amber."""
 
-MASCOT = [
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⢤⠶⣿⠷⢶⣤⣀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢤⣀⠀⠀⠀⠀⠰⠋⠁⠠⠊⣡⣶⠿⠛⢛⣛⣿⣿⣷⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⢯⡙⠶⣤⣀⠀⠀⠀⡠⠚⠉⣠⠴⠞⠛⣛⣻⣿⣿⣯⣭⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⣦⢠⠉⠙⠷⣦⣄⠀⠊⣠⣴⣶⠿⠟⠛⠉⠉⠉⠉⠉⠻⡄⣀⠤⠖⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⠶⠈⠳⣇⢇⠀⠈⠛⣠⣾⠟⠉⠀⠀⠲⢶⣤⣹⣿⣇⣄⠀⠹⣠⠊⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⠊⠀⠀⠀⠀⠈⠻⢦⡄⣰⡟⠁⠈⠙⡏⠓⠒⠢⣬⣉⣉⠩⠤⢤⠀⠁⠀⠀⠀⣀⡠⠤⠈⢉⣁⣀⡉⠙⠒⠀⢀⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠰⠀⠀⣠⡶⠿⢦⣄⠀⢠⠟⠀⢾⠿⣄⡑⠤⠤⠔⢡⣦⡈⢀⡠⠊⠀⠀⢀⠤⠀⠁⢠⠴⠤⠀⠀⠈⠀⠐⠒⠂⠠⡀⠑⠀⢀⣀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⣤⣤⣤⣶⣦⣤⣈⠣⠈⢷⣄⠈⠃⢿⣍⠻⢿⣌⠙⠛⢿⣆⠀⠀⣀⠐⠁⠀⠊⠁⠀⠀⠀⠀⠀⠉⠉⠁⠀⠲⢄⠘⠀⠰⣄⠀⠉⠓⣄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⡤⠞⠋⠉⢀⣀⣀⣀⠉⠙⠳⢤⡀⠈⢳⡀⠀⠙⢿⣦⡴⠋⠀⠀⠙⢠⠟⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢩⠆⠀⠀⠀⣀⡠⠅⠸⠀⣀⠠⠤⠤⠈⣷⢀⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⠊⠀⣠⢰⡿⠟⠛⠛⠿⠳⠋⢀⣀⣉⠢⣄⣁⠔⠲⡄⠈⡠⠔⢛⡂⢀⡞⠀⠀⠀⡀⢳⣴⡔⢁⠀⠀⢀⠏⠀⠀⠀⠰⠷⣶⣦⣤⣤⣤⣤⣤⣤⣴⣡⠶⡿⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⣠⣾⢋⡟⠀⣰⣾⠷⠄⠀⠰⠋⠁⠈⠁⠀⣀⣤⣤⣤⣤⡀⠀⠁⢁⡾⠀⠀⢀⠤⢭⣿⣿⡯⢥⡀⠀⡞⠀⠀⠀⠀⠀⢱⣄⠀⠀⠉⣍⡉⡉⠀⠀⠀⣴⠃⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⡾⠋⠀⠀⠁⢠⣿⣡⡶⢋⡶⣢⣴⠖⣠⣾⣿⠟⠛⢶⡌⢷⡙⡆⠀⣼⠃⠀⠀⠀⠔⠁⠛⠋⠙⠀⠀⡸⠁⠀⠀⠀⠀⠀⠈⣿⠀⠀⣑⣾⣿⣖⡃⠀⢠⡟⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
-    '⠀⠀⠀⠀⠀⠀⠀⠀⠀⢰⠋⠀⣠⠶⡇⠀⠈⠛⠿⠃⠾⠀⠃⠋⠘⠋⠉⢠⠤⠤⠤⠧⠤⠧⠄⠸⠃⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⢴⠃⠀⠀⠀⠀⠀⠀⠀⢸⡆⠀⠡⠈⠛⠑⠈⠀⣾⠇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀',
+BANNER_WIDTH = 92
+
+BANNER = [
+    '                            ⣀⣤⣶⣶⣤⣀⡀',
+    '                  ⡀      ⢠⠴⠛⢙⡭⠟⣻⣿⣿⣿⣿⣿⣶⣶⣄',
+    '                  ⠘⣷⣦⣀⡀ ⠐⠋  ⢘⣰⣾⠟⢋⣩⣷⣶⣿⣿⣿⣿⣿⢦⡀',
+    '                   ⠈⢷⣝⠛⠷⣶⣤⣀⠠⠟⠉⣠⠞⠛⢋⣩⣵⣶⣿⡿⠿⠿⢿⣷⣆   ⢀⡀',
+    '                    ⢀⡹⣿⣦⢀⣉⠻⢷⣦⠈⣁⣴⣿⡿⠟⠛⠉ ⣤⣤⣤⡀ ⠹⣧⡴⢖⠏',
+    '                   ⣰⠞⠓⠘⢿⣞⢇ ⠈⢟⣴⡿⢏⣁⣀⡐⠛⠿⣿⣮⣿⣿⣷⣦ ⠹⣼⠁         ⢀⣀⣀',
+    '                 ⢠⠞     ⠉⠻⢷⡆⣾⡟⠁⣀⠈⡏⠉⠛⠓⢶⣬⣭⣭⠤⠤⢤⢀⠇   ⣀⣠⠤⠌⠉⣉⣁⣀⡀⠙⠛ ⢀⣀⡀',
+    '                 ⠸⡄ ⢠⣶⠿⢿⣦⣄ ⣼⡟ ⢾⡿⣧⣝⠦⠤⠴⢋⣴⣤⡃⣀⡠⠋  ⣀⡤ ⠉⢠⡴⠶⠦  ⠉ ⠛⠛⠃⠦⣄⠙⠆⢀⣀⣀',
+    '                 ⢀⣤⣤⣯⣴⣶⣦⣌⡙⢧⡙⣶⣄⠈⠳⣿⣭⡻⣿⣧⡙⠻⢿⣿⡄   ⠰⠏ ⠾⠋ ⠁   ⠈⠉⠛⠉⠐⠲⣄⠘⠆⠰⣆⡀⠈⠛⢶⡄',
+    '               ⣠⣶⠿⠛⠋⢉⣉⡉⠙⠛⠻⢷⣅ ⠙⢧⡀⠈⠻⣷⣦⣭⡽⠃ ⠈⠇⢠⡾⠙⠛⠛⠛⠛⠛⠛⠛⠛⠛⠛⣻⠄   ⢀⣈⡃⢸⡆⢉⡁⣀⣀⣀⢻⡆⣀',
+    '             ⢀⡞⠉⢀⣀⣾⣾⡿⢿⣿⡿⡷⠖ ⣙⠳⣤⣈⠳⣠⢤⡀⠙⠋⣠⡾⠷⣄⢠⡿  ⢀ ⢧⣠⣤⡜⢀  ⢰⡟   ⢰⣿⣥⣄⣀⣁⣘⣃⣀⣀⣀⡜⣣⣬⣷',
+    '             ⠘⢀⣴⡿⣿⠏⢁⣴⣶⣄⠉⠁⣠⠿⠛⠛⠦⠙⠛⠁⢀⣛⣀⠚⠁⡔⠛⢂⣿⠁  ⢈⣓⣾⣿⣿⣒⠋ ⢠⡿    ⠈⢯⣍⠛⠛⠛⢛⠛⠛⡛⠛⠛⢋⣭⠏',
+    '            ⢀⣴⡿⠛ ⡇ ⣼⡿⣋⣭⢥⣤⡅⣀⣤⢀⣠⣴⣶⣿⣟⡻⣿⡻⣦  ⣾⠃  ⠘⣩⠞⣿⣿⠿⡍⠛ ⡼⠁     ⢸⣿⡿ ⢠⣘⣶⣾⣡⠄⢀⣿⡿',
+    '           ⢠⡿⠋ ⣀⡄  ⣿⣿⣿⢃⡾⢱⣾⣿⢱⡿⠿⠟⠃ ⠙⢷⠘⢷⠹⠃⣼⠏    ⠉    ⠁ ⣸⠃       ⢿⣿ ⡴⣺⣿⡿⡒⠆⢰⣿⡇',
+    ' ⢀⣀⣀⣀⣀⡀    ⡏ ⢠⡞⠋⡇⢀⣀⣈⣉⣉⣘⡃⣨⣬⣥⣬⣤⣤⣼⣋⣉⣉⣉⣉⣉⣉⣁⣛⣈⣉⣉⣉⣉⣉⣉⣉⣉⣉⣉⣩⡟⠠⠤⠤⣤⣀⣀⣀⣀⢸⣿⣅ ⠃⠈ ⠘⢀⣼⣿⢁⣀⣀          ⢀⣀⣀⣀⣀⡀',
+    '⢰⡟⠉⠉⠉⠁ ⣀⣀⣀⣀⣀⣀⣈⣀                        ⢀⣀⣀⣀⣀⣀⣀⡀               ⠈⠉⠉⠉⣉⣉⡉⠉⠉               ⠈⠉⠉⠙⣻⡆',
+    '⢸⡇    ⣼⣿⣿⡿⠿⠿⠿⠿⠇                       ⢀⣿⣿⣿⠿⠿⣿⣿⣿⡄                 ⢰⣿⣿⠇              ⣼⣿⣿⠂   ⢿⠇',
+    '     ⢰⣿⣿⣯⣀⣀⣀⡀ ⣼⣿⣿⠁ ⢰⣿⣿⠇⣾⣿⣿⣿⣿⣿⣿⢣⣿⣿⣿⣿⣿⣿⡟⣼⣿⣿⣅⣀⣀⣼⣿⡿⠁⣾⣿⡿  ⣸⣿⣿⠇⣴⣾⣿⣿⣿⣿⣷⠄⣿⣿⡿ ⣠⣾⣿⠟⢃⣴⣾⣿⣿⣿⣿⣷⣠⣿⣿⣿⣿⣿⠇',
+    '     ⣾⣿⣿⣿⣿⣿⣿⠃⢰⣿⣿⠇ ⢀⣿⣿⡟  ⢀⣴⣿⣿⠟⠁  ⣠⣾⣿⠿⠋⢠⣿⣿⣿⣿⣿⣿⣿⣿⡀⢸⣿⣿⠇ ⢀⣿⣿⡟⢸⣿⣿⠁ ⠈⠛⠛⢸⣿⣿⣧⣾⣿⠟⠁⢀⣾⣿⣿⣀⣀⣽⣿⣿ ⣸⣿⣿⠃',
+    '    ⢰⣿⣿⡏    ⢀⣿⣿⣟  ⣼⣿⣿⠁⣠⣴⣿⣿⠋  ⢀⣤⣾⣿⡟⠁  ⣼⣿⣿⠁  ⣸⣿⣿⠇⣿⣿⣿  ⣼⣿⣿⠃⣿⣿⡏ ⢀⣀⣀⢀⣿⣿⡿⢿⣿⣿⣆ ⢸⣿⣿⡟⠛⠛⠛⠛⠃⢀⣿⣿⡏',
+    '⢸⡇  ⣾⣿⡿     ⠸⣿⣿⣿⣿⣿⣿⣿⡏⣼⣿⣿⣿⣿⣿⣿⣧⣿⣿⣿⣿⣿⣿⣿⢣⣿⣿⣿⣿⣿⣿⣿⡿⠋ ⢿⣿⣿⣿⣿⣿⣿⠋⠈⢿⣿⣿⣿⣿⣿⠟⢸⣿⣿⠃ ⠻⣿⣿⣧⠘⢿⣿⣿⣶⣾⣿⡟ ⠘⣿⣿⣿⣿    ⣾⡇',
+    '⠘⢷⣤⣤⣤⣄                                                                                ⣠⣤⣤⣤⡿⠃',
 ]
 
-MASCOT_COLOURS = [
-    '                        gggggggggg                                                  ',
-    '                gg    gggggggggggggggg                                              ',
-    '                gggggg   ggggggggggggggg                                            ',
-    '                  gggggggg ggggggggggggggggg                                        ',
-    '                 gggggg gggggg  ggggggg ggg                                         ',
-    '               gg    ggggggggggggggggggg g   aaaaaaaaaa aa                          ',
-    '               g  ggggg gg ggggggggggggg  aa aaaa  a aaaaaa aaa                     ',
-    '               ggggggggggggggggggggggg  gaa aa     aaa aaa aa aaa                   ',
-    '            ggggggggggggggggg ggggg  ggggggggggggggg   aaaa aaaaaaaa                ',
-    '           gg ggggggggggggggggggggggggg   aaaaa  gg   aaaaaaaaaaaaaa                ',
-    '           ggggg gggg ggggg gggggg ggg  aaaaaaaa g     aa  aaaa   aa                ',
-    '          ggg  gggggggggggggggggggg gg   aaaaa  gg     aa  aaaaa aa                 ',
-    '         gg ggg ggggg ggggggggggggggggggggggggggg       aa aaaaa aa                 ',
+BANNER_COLOURS = [
+    '                            ggggggg',
+    '                  g      ggggggggggggggg',
+    '                  ggggg gg  ggggggggggggggg',
+    '                   ggggggggggggggggggggggggg   gg',
+    '                    ggggggggggggggggg gggg ggggg',
+    '                   ggggggg gggggggggggggggg ggg         aaa',
+    '                 gg     gggggggggggggggggggggg   aaaaaaaaaaa aaa',
+    '                 gg gggggg gg gggggggggggggg  aa aaaaa  a aaaaaaaaaa',
+    '                 ggggggggggggggggggggggggg   aa aa a   aaaaaaaaaaaaaaaa',
+    '               ggggggggggggg gggggggggg ggggggggggggggggg   aaaaaaaaaaaaa',
+    '             ggggggggggggg gggggggggggggggg  a aaaaa  gg   aaaaaaaaaaaaaaa',
+    '             gggggggggggggggggggggggggggggg  aaaaaaa gg    aaaaaaaaaaaaaaa',
+    '            gggg g ggggggggggggggggggg  gg  aaaaaaaa gg     aaa aaaaaaaaa',
+    '           ggg gg  ggggggggggggg gggggggg    a    a gg       aa aaaaaaaaa',
+    ' gggggg    g ggggggggggggggggggggggggggggggggggggggggggggggggaaa aa aaaaggg          gggggg',
+    'gggggg gggggggg                        aaaaaaaa               aaaaaaaaa               gggggg',
+    'gg    ggggggggg                       aaaaaaaaaa                 aaaa              aaaa   gg',
+    '     gggggggg gggg gggggggggggggggggggaaaaaaaaaaaaa  aaaaaaaaaaaaaaa aaaaaaaaaaaaaaaaaaa',
+    '     gggggggggggg gggg  gggggg  gggggaaaaaaaaaaaaaa aaaaaaaa aaaaaaaaaaaaaaaaaaaa aaaa',
+    '    gggg    gggg  ggggggggg  gggggg  aaaa  aaaaaaa  aaaaaaa aaaaaaaaaaa aaaaaaaaaaaaa',
+    'gg  ggg     gggggggggggggggggggggggggaaaaaaaaa aaaaaaaaaaaaaaaaaaaa aaaaaaaaaaaa aaaaa    gg',
+    'gggggg                                                                                gggggg',
 ]

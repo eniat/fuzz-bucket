@@ -101,25 +101,24 @@ _RULE = "=" * 52
 _TAGLINE = "AUTOMATED WEB SCANNER / FUZZER"
 
 
-def _colour_mascot_line(chars, cmap):
+def _colour_art_line(chars, cmap):
     """
-        Colour a mascot row by its per-cell colour map ('g' green, 'a' amber),
+        Colour an art row by its per-cell colour map ('g' green, 'a' amber),
         grouping runs so the line stays compact.
     """
     out = []
     i = 0
     n = len(chars)
     while i < n:
-        ch = chars[i]
         col = cmap[i] if i < len(cmap) else " "
         j = i
         while j < n and (cmap[j] if j < len(cmap) else " ") == col:
             j += 1
         chunk = chars[i:j]
         if col == "g":
-            out.append(colorize(chunk, "green"))
+            out.append(colorize(chunk, "green", "bold"))
         elif col == "a":
-            out.append(colorize(chunk, "yellow"))
+            out.append(colorize(chunk, "yellow", "bold"))
         else:
             out.append(chunk)
         i = j
@@ -128,31 +127,22 @@ def _colour_mascot_line(chars, cmap):
 
 def _art_banner(version):
     """
-        The FuzzBucket logo: braille mascot (green goblin / amber bucket) above
-        the two-colour wordmark and a bracketed tagline. Mirrors ProbeGoblin's
-        braille-mascot-plus-figlet-title banner.
+        The FuzzBucket logo in braille: goblin, laptop and bug bucket above the
+        bracketed two-colour wordmark, then a spaced tagline rule and the version.
     """
-    from ._banner_art import FUZZ_LINES, BUCKET_LINES
+    from . import art
 
-    width = len(FUZZ_LINES[0]) + len(BUCKET_LINES[0])
+    width = art.BANNER_WIDTH
     out = ["\n"]
+    for line, cmap in zip(art.BANNER, art.BANNER_COLOURS):
+        out.append(_colour_art_line(line, cmap))
 
-    try:
-        from . import art
-        pad = max(0, (width - art.MASCOT_WIDTH) // 2)
-        for line, cmap in zip(art.MASCOT, art.MASCOT_COLOURS):
-            out.append(" " * pad + _colour_mascot_line(line, cmap))
-    except Exception:
-        pass
-
-    for fz, bk in zip(FUZZ_LINES, BUCKET_LINES):
-        out.append(colorize(fz, "green", "bold") + colorize(bk, "yellow", "bold"))
-
-    tag = f" {_TAGLINE} "
-    dashes = max(2, (width - len(tag)) // 2)
-    left = colorize("└" + "─" * (dashes - 1), "green")
-    right = colorize("─" * (dashes - 1) + "┘", "yellow")
-    out.append(f"{left}{colorize(tag, 'grey')}{right}  {colorize('v' + version, 'grey')}")
+    tag = " " + " ".join(_TAGLINE) + " "
+    ver = f"v{version}"
+    dashes = max(2, (width - len(tag) - len(ver) - 8) // 2)
+    pad = " " * max(0, (width - len(tag) - 2 * dashes - 2 - len(ver)) // 2)
+    rule = colorize("╌" * dashes, "green")
+    out.append(f"{pad}{rule}{colorize(tag, 'green')}{rule}  {colorize(ver, 'grey')}")
 
     return "\n".join(out) + "\n"
 
@@ -160,13 +150,14 @@ def _art_banner(version):
 def banner(version="", tagline=None):
     """
         Return the FuzzBucket banner (coloured if enabled, empty if suppressed).
-        Shows the full ASCII logo on wide terminals, a compact wordmark otherwise.
+        Shows the full braille logo on wide terminals (94+ columns), a compact
+        wordmark otherwise.
     """
     if not _BANNER:
         return ""
 
     cols = shutil.get_terminal_size((80, 24)).columns
-    if cols >= 84:
+    if cols >= 94:
         try:
             return _art_banner(version)
         except Exception:

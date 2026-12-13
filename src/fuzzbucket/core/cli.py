@@ -8,10 +8,25 @@ CHECKS_HELP = ("Comma-separated checks to run: sqli, sqli-blind, xss, xss-stored
                "or 'all'. Repeatable.")
 
 
+class _BannerParser(argparse.ArgumentParser):
+    """
+        An ArgumentParser that prints the FuzzBucket banner above --help, so the
+        logo is the first thing you see (like PortGoblin).
+    """
+    def format_help(self):
+        try:
+            from ..runtime import console
+            console.configure(color=None, progress=False, banner=True)
+            art = console.banner(__version__)
+        except Exception:
+            art = ""
+        return (art + "\n" if art else "") + super().format_help()
+
+
 def buildParser():
 
-    parser = argparse.ArgumentParser(prog="fuzzbucket",
-                                     description="FuzzBucket - web vulnerability fuzzer (crawl, target, confirm)")
+    parser = _BannerParser(prog="fuzzbucket",
+                           description="FuzzBucket - web vulnerability fuzzer (crawl, target, confirm)")
 
     parser.add_argument("--version", action="version", version=f"FuzzBucket {__version__}")
     parser.add_argument("start_url", nargs="?", help="The target URL (optional when -r/--request is given)")
@@ -52,6 +67,11 @@ def buildParser():
     parser.add_argument("--tamper", action="append", default=None, metavar="LIST", help="Run every payload through these tamper transforms, in order. Comma-separated or repeatable. See --list-tampers")
     parser.add_argument("--mutate-cap", type=int, default=5000, metavar="N", help="Ceiling on payloads per wordlist after mutation (default 5000)")
     parser.add_argument("--list-tampers", action="store_true", help="List the available tamper transforms and exit")
+
+    # Out-of-band (OOB) detection
+    parser.add_argument("--oob-host", type=str, default=None, metavar="HOST", help="Collaborator domain for out-of-band checks, e.g. an interactsh/Burp Collaborator host. Mints <token>.HOST callbacks")
+    parser.add_argument("--oob-poll", type=str, default=None, metavar="URL", help="Collaborator poll endpoint that returns seen tokens as text/JSON; hits are auto-confirmed. Without it the token map is written to the report")
+    parser.add_argument("--oob-classes", action="append", default=None, metavar="LIST", help="Which OOB payload classes to send: cmdi, ssrf, sqli (default: all). Comma-separated or repeatable")
 
     # Network / pacing
     parser.add_argument("--rate-limit", type=float, default=None, help="Minimum delay in seconds between requests per host")
