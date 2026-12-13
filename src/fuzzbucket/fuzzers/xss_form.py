@@ -80,6 +80,35 @@ class FormXSSFuzzer(AbstractFuzzer):
         self.prepared = True
 
 
+    def _context_payloads(self, url, method, fields, fuzzField, vals):
+        """
+            Probe once with a marker, see where it lands, and return break-out
+            payloads tailored to that context as (label, marked, enc) tuples.
+        """
+        try:
+            from .xss_context import detect_contexts, context_payloads
+        except Exception:
+            return []
+        probe = f"xssprobe-{self.token}"
+        try:
+            if method == "POST":
+                data = {f: (probe if f in fuzzField else vals.get(f, "test")) for f in fields}
+                res = self.session.post(url, data=data, headers=self.headers,
+                                        timeout=self.cfg["http"]["timeout_get_seconds"],
+                                        allow_redirects=False)
+            else:
+                params = {f: (probe if f in fuzzField else vals.get(f, "test")) for f in fields}
+                res = self.session.get(url, params=params, headers=self.headers,
+                                       timeout=self.cfg["http"]["timeout_get_seconds"],
+                                       allow_redirects=False)
+            body = res.text or ""
+        except Exception:
+            log.debug("Context probe failed for %s", url, exc_info=True)
+            return []
+        contexts = detect_contexts(body, probe)
+        return [(marked, marked, quote(marked, safe=""))
+                for _label, marked in context_payloads(contexts, self.token)]
+
     def run(self, ctx):
         """
             Build batch and execute via runBatch
@@ -145,11 +174,14 @@ class FormXSSFuzzer(AbstractFuzzer):
                 log.debug("baselineForm failed for %s", url, exc_info=True)
                 baseHtml = ""
 
+            # Context-aware: try break-out payloads for where the value lands first
+            formPayloads = self._context_payloads(url, method, fields, fuzzField, vals) + self.prebuiltPayloads
+
             if method == "POST":
                 # POST form fuzzing (non-target fields keep their captured value)
                 baseD = {f: vals.get(f, "test") for f in fields}
                 baseD = self.ctx.util.auto_submits(baseHtml, baseD)
-                for raw, marked, _enc in self.prebuiltPayloads:
+                for raw, marked, _enc in formPayloads:
                     # If bail on first then bail
                     if self.bailEvent and self.bailEvent.is_set():
                         break
@@ -173,7 +205,7 @@ class FormXSSFuzzer(AbstractFuzzer):
                 baseP = {f: vals.get(f, "test") for f in fields}
                 separator = "&" if "?" in url else "?"
 
-                for raw, marked, enc in self.prebuiltPayloads:
+                for raw, marked, enc in formPayloads:
                     # If bail on first then bail
                     if self.bailEvent and self.bailEvent.is_set():
                         break

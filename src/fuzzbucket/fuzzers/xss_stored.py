@@ -78,6 +78,34 @@ class StoredXSSFuzzer(AbstractFuzzer):
         self.prepared = True
 
 
+    def _context_payloads(self, url, method, fields, fuzzFields, vals):
+        """
+            Submit a marker, revisit the page, and return break-out payloads
+            tailored to where the stored value lands as (label, marked, enc).
+        """
+        try:
+            from .xss_context import detect_contexts, context_payloads
+        except Exception:
+            return []
+        probe = f"xssprobe-{self.token}"
+        submitRedirects = self.cfg["http"]["redirects"]["submit"]
+        t = self.cfg["http"]["timeout_get_seconds"]
+        try:
+            if method == "POST":
+                data = {f: (probe if f in fuzzFields else vals.get(f, "test")) for f in fields}
+                self.session.post(url, data=data, headers=self.headers, timeout=t, allow_redirects=submitRedirects)
+            else:
+                params = {f: (probe if f in fuzzFields else vals.get(f, "test")) for f in fields}
+                self.session.get(url, params=params, headers=self.headers, timeout=t, allow_redirects=submitRedirects)
+            res = self.session.get(url.split("?", 1)[0], headers=self.headers, timeout=t, allow_redirects=True)
+            body = res.text or ""
+        except Exception:
+            log.debug("Stored context probe failed for %s", url, exc_info=True)
+            return []
+        contexts = detect_contexts(body, probe)
+        return [(marked, marked, quote(marked, safe=""))
+                for _label, marked in context_payloads(contexts, self.token)]
+
     def run(self, ctx):
         """
             Build batch and execute via runBatch
@@ -137,11 +165,14 @@ class StoredXSSFuzzer(AbstractFuzzer):
             if url not in pages:
                 pages.append(url)
 
+            # Context-aware: break-out payloads for where the stored value lands
+            formPayloads = self._context_payloads(url, method, fields, fuzzFields, vals) + self.prebuiltPayloads
+
             if method == "POST":
                 # POST form fuzzing
                 baseD = {f: vals.get(f, "test") for f in fields}
                 baseD = self.ctx.util.auto_submits(baseHtml, baseD)
-                for raw, marked, enc in self.prebuiltPayloads:
+                for raw, marked, enc in formPayloads:
                     # If bail on first then bail
                     if self.bailEvent and self.bailEvent.is_set():
                         break
@@ -160,7 +191,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
                 # GET form fuzzing
                 baseP = {f: vals.get(f, "test") for f in fields}
                 separator = "&" if "?" in url else "?"
-                for raw, marked, enc in self.prebuiltPayloads:
+                for raw, marked, enc in formPayloads:
                     # If bail on first then bail
                     if self.bailEvent and self.bailEvent.is_set():
                         break

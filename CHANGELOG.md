@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/) and the project aims to
 use [semantic versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-13
+
+### Crawler-mode active checks and OOB
+- The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) and out-of-band
+  detection (`--oob-host`) now run over every in-scope discovered endpoint during
+  a crawl, not just in targeted mode. A full `--use-crawler` run exercises them
+  across the whole surface, with the safety denylist and scope still applied.
+
+### Context-aware XSS for forms and stored
+- Context-aware payload selection now covers reflected **form** XSS and **stored**
+  XSS as well as query parameters. Each form is probed to see where its value is
+  reflected (for stored XSS, after a submit-and-revisit), and break-out payloads
+  tailored to that context are tried first.
+
 ## [0.2.0] - 2026-12-13
 
 A general-purpose release for real, authorised targets: targeting, confirmation,

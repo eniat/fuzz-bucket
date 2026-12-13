@@ -36,10 +36,13 @@ HOME = (
     "<a href='/item?id=1'>item</a>"
     "<a href='/download?file=readme.txt'>dl</a>"
     "<a href='/app'>app</a>"
+    "<a href='/ping?host=127.0.0.1'>ping</a>"
     "<a href='/logout'>logout</a>"
     "<form method='post' action='/account/change-password'>"
     "<input name='old_password'><input name='new_password'>"
     "<input type='submit' name='save'></form>"
+    "<form method='get' action='/comment'>"
+    "<input name='c'><input type='submit' name='go'></form>"
     "</body></html>"
 )
 
@@ -144,6 +147,11 @@ class _Handler(BaseHTTPRequestHandler):
                 "</script></body></html>"
             )
             return self._send(body)
+        if u.path == "/comment":
+            # Reflects 'c' ONLY inside a double-quoted attribute, so a payload
+            # must break out of the attribute to execute.
+            c = unquote_plus(qs.get("c", [""])[0])
+            return self._send('<html><body><input type="text" value="' + c + '"></body></html>')
         if u.path == "/logout":
             STATE.logout_hits += 1
             return self._send("bye")
@@ -369,6 +377,37 @@ def test_no_mining_without_flag_leaves_hidden_param_untested(app, tmp_path):
     findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
                                      "--checks", "xss", "--xwordlist", "xss"])
     assert not any(f["type"] == "dom_taint" for f in findings)
+
+
+def test_context_aware_form_breaks_out_of_attribute(app, tmp_path):
+    # A wordlist payload that cannot escape a quoted attribute on its own. The
+    # only way /comment gets flagged is the context-aware attribute break-out.
+    wl = tmp_path / "wl.txt"
+    wl.write_text("ZZnobreakZZ\n")
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--checks", "xss", "--xwordlist", str(wl)])
+    comment = [f for f in findings if f["type"].startswith("xss") and "/comment" in (f.get("url") or "")]
+    assert comment, f"expected a context-aware form break-out on /comment, got {findings}"
+
+
+def test_crawler_mode_active_checks(app, tmp_path):
+    # /ping (command injection) is only reached by crawling; the active checks
+    # must run over crawled endpoints, not just targeted mode.
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--checks", "cmdi"])
+    cmdi = [f for f in findings if f["type"] == "cmdi"]
+    assert cmdi, f"expected cmdi via crawl, got {findings}"
+    assert any(f.get("param") == "host" for f in cmdi)
+
+
+def test_crawler_mode_oob(app, tmp_path):
+    STATE.oob_seen.clear()
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--oob-host", "oob.test", "--oob-poll", f"{app}/oob-seen",
+                                     "--oob-classes", "cmdi"])
+    oob = [f for f in findings if f["type"] == "oob"]
+    assert oob, f"expected a confirmed OOB finding via crawl, got {findings}"
+    assert any(f.get("param") == "host" for f in oob)
 
 
 def test_safe_crawl_avoids_logout_and_state_change(app, tmp_path):

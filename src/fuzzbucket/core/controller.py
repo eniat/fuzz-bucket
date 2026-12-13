@@ -371,46 +371,147 @@ def _active_selected(args):
     return sel
 
 
+def _run_active_on_points(appCtx, selected, points):
+    """Run the selected active detectors over a list of injection points."""
+    from ..fuzzers.active_checks import run_point
+    activeCfg = appCtx.cfg.get("active", {}) or {}
+    cmdiTime = bool(activeCfg.get("cmdi_timing_enabled", False))
+    cmdiDelay = int(activeCfg.get("cmdi_timing_delay", 5) or 5)
+    findings = []
+    for point in points:
+        baseText = ""
+        if "cmdi" in selected or "ssti" in selected:
+            base = point.send("1")
+            baseText = (getattr(base, "text", "") or "") if base is not None else ""
+        findings.extend(run_point(point, selected, baseline_text=baseText,
+                                  cmdi_time=cmdiTime, cmdi_delay=cmdiDelay))
+    return findings
+
+
+def _run_oob_on_points(appCtx, args, points):
+    """Fire OOB callbacks over a list of injection points and correlate hits."""
+    from ..fuzzers import oob
+    from ..runtime import throttle
+    classes = _split_params(getattr(args, "oob_classes", None))
+    pollUrl = getattr(args, "oob_poll", None)
+    client = oob.HTTPOOBClient(pollUrl, throttle.buildSession()) if pollUrl else oob.NullOOBClient()
+    host = args.oob_host
+    appCtx.util.status(f"[+] OOB checks on {len(points)} parameter(s), callbacks to *.{host}"
+                       + (f" (polling {pollUrl})" if pollUrl else " (no poll endpoint; check your collaborator)"))
+    findings, correlation = oob.run_oob(points, host, client=client, classes=classes)
+    existing = getattr(args, "_oob_correlation", None) or []
+    args._oob_correlation = existing + correlation
+    if not findings:
+        appCtx.util.status(f"[*] OOB: sent {len(correlation)} callback payload(s); "
+                           "no confirmed hits (check your collaborator for the tokens).")
+    return findings
+
+
 def _run_active_checks(appCtx, args, spec, onlyParams):
     """
-        Run the active checks (command injection, SSTI, open redirect, CRLF)
-        against the target's query and body parameters in targeted mode. Each
-        parameter is an injection point; the rest of the request is sent intact.
+        Active checks (cmdi/SSTI/open-redirect/CRLF) on a targeted request's
+        query and body parameters. Each parameter is an injection point; the rest
+        of the request is sent intact.
     """
     selected = _active_selected(args)
     if not selected:
         return []
 
-    from ..fuzzers.active_checks import run_point
-
-    cfg = appCtx.cfg
     points, session = _targeted_injection_points(appCtx, spec, onlyParams)
     if not points:
         return []
 
     appCtx.util.status(f"[+] Active checks ({', '.join(sorted(selected))}) on "
                        f"{len(points)} parameter(s)\n")
-
-    activeCfg = cfg.get("active", {}) or {}
-    cmdiTime = bool(activeCfg.get("cmdi_timing_enabled", False))
-    cmdiDelay = int(activeCfg.get("cmdi_timing_delay", 5) or 5)
-
-    findings = []
     try:
-        for point in points:
-            baseText = ""
-            if "cmdi" in selected or "ssti" in selected:
-                base = point.send("1")
-                baseText = (getattr(base, "text", "") or "") if base is not None else ""
-            findings.extend(run_point(point, selected, baseline_text=baseText,
-                                      cmdi_time=cmdiTime, cmdi_delay=cmdiDelay))
+        findings = _run_active_on_points(appCtx, selected, points)
     finally:
         try:
             session.close()
         except Exception:
             pass
-
     return appCtx.util.collapse_duplicates(findings)
+
+
+def _run_active_oob_crawl(appCtx, args, endpoints, base):
+    """
+        Crawler-mode counterpart: run the active checks and/or OOB over the
+        query parameters of every in-scope discovered endpoint.
+    """
+    selected = _active_selected(args)
+    oobHost = getattr(args, "oob_host", None)
+    if not selected and not oobHost:
+        return []
+
+    from ..runtime import throttle
+
+    scope = getattr(appCtx, "scope", None)
+    eps = [e for e in endpoints
+           if (scope is None or scope.fuzz_allows_endpoint(e.get("url", "")))]
+
+    session = throttle.buildSession()
+    out = []
+    try:
+        points = _crawl_injection_points(appCtx, eps, session, base)
+        if not points:
+            return []
+        if selected:
+            appCtx.util.status(f"[+] Active checks ({', '.join(sorted(selected))}) on "
+                               f"{len(points)} crawled parameter(s)")
+            out += _run_active_on_points(appCtx, selected, points)
+        if oobHost:
+            out += _run_oob_on_points(appCtx, args, points)
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+    return appCtx.util.collapse_duplicates(out)
+
+
+def _crawl_injection_points(appCtx, endpoints, session, base=""):
+    """
+        Build an InjectionPoint per query parameter of each crawled GET endpoint,
+        all sharing one session. Other params keep their captured (or '1') value.
+    """
+    from ..fuzzers.active_checks import InjectionPoint
+    cfg = appCtx.cfg
+    points = []
+    seen = set()
+
+    def make_send(sendUrl, method, baseVals, field):
+        def send(value, allow_redirects=True):
+            params = dict(baseVals)
+            params[field] = value
+            try:
+                return session.request(method, sendUrl, params=params,
+                                       timeout=cfg["http"]["timeout_get_seconds"],
+                                       allow_redirects=allow_redirects)
+            except Exception:
+                log.debug("crawl active send failed for %s", sendUrl, exc_info=True)
+                return None
+        return send
+
+    for ep in endpoints:
+        url = ep.get("url")
+        params = ep.get("params") or []
+        method = (ep.get("method") or "GET").upper()
+        if not url or not params or method != "GET":
+            continue
+        url = urljoin(base, url)  # crawled URLs may be site-relative
+        parsed = urlparse(url)
+        baseVals = {k: (v[0] if v else "1") for k, v in parse_qs(parsed.query).items()}
+        for p in params:
+            baseVals.setdefault(p, "1")
+        sendUrl = parsed._replace(query="", fragment="").geturl()
+        for field in params:
+            key = (sendUrl, field)
+            if key in seen:
+                continue
+            seen.add(key)
+            points.append(InjectionPoint(send=make_send(sendUrl, method, baseVals, field),
+                                         param=field, method=method, url=url))
+    return points
 
 
 def _targeted_injection_points(appCtx, spec, onlyParams):
@@ -478,37 +579,18 @@ def _run_oob_checks(appCtx, args, spec, onlyParams):
     if not host:
         return []
 
-    from ..fuzzers import oob
-    from ..runtime import throttle
-
     points, session = _targeted_injection_points(appCtx, spec, onlyParams)
     if not points:
         appCtx.util.status("[-] --oob-host needs a target with query/body params.")
         return []
 
-    classes = _split_params(getattr(args, "oob_classes", None))
-    pollUrl = getattr(args, "oob_poll", None)
-    client = oob.HTTPOOBClient(pollUrl, throttle.buildSession()) if pollUrl else oob.NullOOBClient()
-
-    appCtx.util.status(f"[+] OOB checks on {len(points)} parameter(s), callbacks to *.{host}"
-                       + (f" (polling {pollUrl})" if pollUrl else " (no poll endpoint; check your collaborator)")
-                       + "\n")
-
     try:
-        findings, correlation = oob.run_oob(points, host, client=client, classes=classes)
+        findings = _run_oob_on_points(appCtx, args, points)
     finally:
         try:
             session.close()
         except Exception:
             pass
-
-    # Record the token map so hits can be matched by hand or audited later;
-    # run() writes it into the report folder when --out is set.
-    existing = getattr(args, "_oob_correlation", None) or []
-    args._oob_correlation = existing + correlation
-    if not findings:
-        appCtx.util.status(f"[*] OOB: sent {len(correlation)} callback payload(s); "
-                           "no confirmed hits (check your collaborator for the tokens).")
     return appCtx.util.collapse_duplicates(findings)
 
 
@@ -1000,7 +1082,12 @@ def _dispatch(args, appCtx):
 
         main = run_phases(appCtx, args, endpoints, forms, forms[:], base,
                           (wordlistPathsParams, wordlistXss, wordlistSqli))
-        return (main or []) + mineFindings
+
+        # Active checks and OOB over the crawled endpoints (targeted mode runs
+        # these on the single target; here they cover the whole crawl).
+        activeOob = _run_active_oob_crawl(appCtx, args, endpoints, base)
+
+        return (main or []) + mineFindings + activeOob
 
     # No crawler. If the URL carries an explicit FUZZ marker, use the legacy
     # single-point mode below; otherwise aim at the target's own params/body.

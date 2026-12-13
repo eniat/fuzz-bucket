@@ -92,7 +92,7 @@ Exit codes: `0` clean, `1` confirmed/firm findings, `2` error. Good for CI.
 | `redirect` | Open redirect, confirmed by an off-site `Location` (or a meta/JS redirect) |
 | `crlf` | CRLF / response header injection, confirmed by a reflected marker header |
 
-The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) run in targeted mode (a URL with a query string, `--data`, or `-r`), on the query and body parameters.
+The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) run in targeted mode on the query and body parameters, and during a crawl (`--use-crawler`) over every in-scope discovered endpoint.
 
 ## How to aim it
 
@@ -153,10 +153,10 @@ reads each crawled page and its same-origin JavaScript and pulls out:
 fuzzbucket https://target.tld --use-crawler --mine --checks xss,sqli --out ./reports
 ```
 
-Context-aware XSS is always on: after a reflected value is confirmed, FuzzBucket
-works out where it landed (HTML text, a quoted/unquoted attribute, a `<script>`
-string, an `href`, ...) and tries break-out payloads tailored to that context
-first.
+Context-aware XSS is always on, for reflected query parameters, forms and stored
+XSS: after a reflection is confirmed, FuzzBucket works out where the value landed
+(HTML text, a quoted/unquoted attribute, a `<script>` string, an `href`, ...) and
+tries break-out payloads tailored to that context first.
 
 ## Out-of-band detection
 
