@@ -17,7 +17,7 @@ _STATE = {
     "cooldown": 5.0,
     "max_fails": 3,
     "lock": threading.Lock(),
-    "last_relogin": float("-inf"),
+    "last_relogin": {},
     "fails": 0,
     "relogins": 0,
     "dead": False,
@@ -30,13 +30,21 @@ def configure(args):
         Arm the guard from the run's auth settings. No-op unless --auth.
     """
     enabled = bool(getattr(args, "auth", False) and getattr(args, "username", None))
+    loginPath = getattr(args, "login_path", None)
+    if not loginPath:
+        # Same default the HTTP login uses, so a redirect to it is recognised
+        try:
+            from ..core.utility import get_cfg
+            loginPath = get_cfg()["auth"]["login_path"]
+        except Exception:
+            loginPath = "/login"
     _STATE.update({
         "enabled": enabled,
-        "login_path": getattr(args, "login_path", None),
+        "login_path": loginPath,
         "start_url": getattr(args, "start_url", None),
         "username": getattr(args, "username", None),
         "password": getattr(args, "password", None),
-        "last_relogin": float("-inf"),
+        "last_relogin": {},
         "fails": 0,
         "relogins": 0,
         "dead": False,
@@ -69,6 +77,9 @@ def looks_logged_out(response):
             return True
 
         loginPath = (_STATE.get("login_path") or "").strip("/")
+        if loginPath.startswith(("http://", "https://")):
+            from urllib.parse import urlparse
+            loginPath = urlparse(loginPath).path.strip("/")
         loc = response.headers.get("Location", "") or ""
         if 300 <= status < 400 and loginPath and loginPath in loc:
             return True
@@ -86,8 +97,12 @@ def looks_logged_out(response):
 
 def recover(session, ctx):
     """
-        Re-login the session (cooldown-guarded so threads do not stampede).
-        After max_fails failures the run is marked dead and stops loudly.
+        Re-login this session. Each session object is re-logged in on its own
+        (threads sharing one session are cooldown-guarded so they do not
+        stampede). A re-login that fails is retried once straight away; if that
+        also fails the run is marked dead and stops loudly, because carrying on
+        would fuzz logged-out pages and report them as clean (or as findings).
+        Returns True only when this session is logged in again.
     """
     if not _STATE["enabled"] or _STATE["dead"] or ctx is None:
         return False
@@ -95,30 +110,45 @@ def recover(session, ctx):
         _mark_dead(ctx, "no stored credentials to re-login with")
         return False
 
+    key = id(session)
     with _STATE["lock"]:
+        if _STATE["dead"]:
+            return False
         now = time.monotonic()
-        # A peer thread just re-logged in; assume recovered
-        if now - _STATE["last_relogin"] < _STATE["cooldown"]:
+        # A thread sharing this same session just re-logged it in
+        if now - _STATE["last_relogin"].get(key, float("-inf")) < _STATE["cooldown"]:
             return True
-        _STATE["last_relogin"] = now
 
-        try:
-            ok = ctx.auth.http_login(session, _STATE["start_url"], _STATE["username"],
-                                     _STATE["password"], _STATE["login_path"])
-        except Exception:
-            log.debug("re-login raised", exc_info=True)
-            ok = False
+        ok = False
+        for _attempt in range(2):
+            try:
+                ok = ctx.auth.http_login(session, _STATE["start_url"], _STATE["username"],
+                                         _STATE["password"], _STATE["login_path"])
+            except Exception:
+                log.debug("re-login raised", exc_info=True)
+                ok = False
+            if ok:
+                break
 
         if ok:
+            _STATE["last_relogin"][key] = time.monotonic()
             _STATE["fails"] = 0
             _STATE["relogins"] += 1
             ctx.util.status("[*] Session had dropped; re-logged in and continuing")
             return True
 
         _STATE["fails"] += 1
-        if _STATE["fails"] >= _STATE["max_fails"]:
-            _mark_dead(ctx, f"re-login failed {_STATE['fails']} times")
+        _mark_dead(ctx, "re-login failed")
         return False
+
+
+def mark_dead(ctx, why):
+    """
+        Public: stop the run loudly (e.g. no authenticated session could be
+        created for a phase).
+    """
+    if _STATE["enabled"]:
+        _mark_dead(ctx, why)
 
 
 def _mark_dead(ctx, why):

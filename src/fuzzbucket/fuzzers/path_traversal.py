@@ -113,6 +113,11 @@ class TraversalPathFuzzer(AbstractFuzzer):
                 self.visitedPaths.add(normalizedPayloadPath)
 
             targetUrl = f"{base}/{fullPath.lstrip('/')}"
+            # Never step outside --scope / the denylist, e.g. walking up to the
+            # site root when only a sub-path is in scope
+            sc = getattr(self.ctx, "scope", None)
+            if sc is not None and not sc.allows_url(targetUrl):
+                continue
             meta = {"payload": payload, "depth": currDepth, "kind": "path"}
             batch.append(("GET", targetUrl, {"headers": self.headers}, meta))
 

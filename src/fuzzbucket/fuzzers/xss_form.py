@@ -158,7 +158,8 @@ class FormXSSFuzzer(AbstractFuzzer):
 
             # Singular probe to check if reflective
             try:
-                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzzField, self.token, self.headers):
+                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzzField, self.token, self.headers,
+                                                       values=vals):
                     log.debug("Form not reflective %s", url)
                     continue
 
@@ -195,7 +196,8 @@ class FormXSSFuzzer(AbstractFuzzer):
                         "marked": marked,
                         "method": "POST",
                         "phase": "submit",
-                        "origin_url": url
+                        "origin_url": url,
+                        "fields": list(fuzzField)
                     }
 
                     batch.append(("POST", url, {"headers": self.headers, "data": data, "allow_redirects": False},meta))
@@ -222,7 +224,8 @@ class FormXSSFuzzer(AbstractFuzzer):
                         "marked": marked,
                         "method": "GET",
                         "phase": "submit",
-                        "origin_url": url
+                        "origin_url": url,
+                        "fields": list(fuzzField)
                     }
 
                     batch.append(( "GET", fullUrl,{"headers": self.headers, "allow_redirects": False}, meta))
@@ -288,8 +291,9 @@ class FormXSSFuzzer(AbstractFuzzer):
         method = (meta or {}).get("method")
         finding = Finding(
             type="xss_form",
-            url=response.url,
+            url=(meta or {}).get("origin_url") or response.url.split("?", 1)[0],
             method=method,
+            param=",".join((meta or {}).get("fields") or []) or None,
             payload=payload,
             indicator=(indicator or "N/A"),
             status_code=response.status_code,

@@ -7,7 +7,8 @@ from .. import __version__
 from ..core.utility import get_cfg
 from ..core import targeting
 from ..core import report
-from ..core.scope import Scope
+from ..core.scope import Scope, ScopeError
+from ..runtime import runstate
 from ..runtime import throttle
 from ..runtime import console
 from ..runtime import session_guard
@@ -58,10 +59,16 @@ def applyOverrides(cfg, args):
     if getattr(args, "max_workers", None):
         cfg["concurrency"]["max_workers"] = int(args.max_workers)
     if getattr(args, "timeout", None) is not None:
+        # Every non-timing request honours --timeout: fuzzing, baselines and the
+        # crawler. Blind-SQLi timing probes keep their own (longer) ceiling but
+        # never less than --timeout.
         cfg["http"]["timeout_get_seconds"] = args.timeout
         cfg["http"]["timeout_post_seconds"] = args.timeout
+        cfg["http"]["crawl_get"] = args.timeout
+        cfg["http"]["crawl_post"] = args.timeout
     if getattr(args, "user_agent", None):
         cfg["http"]["user_agent"] = args.user_agent
+    cfg["http"]["user_agent"] = str(cfg["http"].get("user_agent") or "FuzzBucket").replace("{version}", __version__)
     if getattr(args, "proxy", None):
         cfg["http"]["proxy"] = args.proxy
     if getattr(args, "insecure", False):
@@ -134,7 +141,7 @@ def preflightProxy(appCtx, args):
     """
     proxy = appCtx.cfg["http"].get("proxy")
     if not proxy:
-        return
+        return True
 
     verify = appCtx.cfg["http"].get("verify_tls", True)
     appCtx.util.status(f"[*] Routing all requests through proxy {proxy}"
@@ -143,11 +150,14 @@ def preflightProxy(appCtx, args):
     sess = throttle.buildSession()
     try:
         sess.get(args.start_url, timeout=appCtx.cfg["http"]["timeout_get_seconds"])
+        return True
     except Exception as e:
         appCtx.util.status(f"[!] Proxy pre-flight to {args.start_url} failed: {e.__class__.__name__}. "
                            "Check the proxy is running and the address is correct"
-                           + ("" if not verify else ", or pass --insecure for HTTPS through Burp") + ".")
+                           + ("" if not verify else ", or pass --insecure for HTTPS through Burp")
+                           + ". Not starting the scan.")
         log.debug("Proxy preflight failed", exc_info=True)
+        return False
     finally:
         try:
             sess.close()
@@ -166,8 +176,9 @@ def printSummary(appCtx, startTime):
     appCtx.util.status(
         console.colorize(
             "\n[+] Run summary: %d requests in %.1fs (%.1f req/s), "
-            "%d retries, %d throttled (429/503), %d network errors"
-            % (snap["requests"], elapsed, rps, snap["retries"], snap["throttled"], snap["errors"]),
+            "%d retries, %d throttled (429/503), %d network errors (%d timeouts)"
+            % (snap["requests"], elapsed, rps, snap["retries"], snap["throttled"], snap["errors"],
+               snap.get("timeouts", 0)),
             "green", "bold")
     )
 
@@ -383,8 +394,10 @@ def _run_active_on_points(appCtx, selected, points):
         if "cmdi" in selected or "ssti" in selected:
             base = point.send("1")
             baseText = (getattr(base, "text", "") or "") if base is not None else ""
-        findings.extend(run_point(point, selected, baseline_text=baseText,
-                                  cmdi_time=cmdiTime, cmdi_delay=cmdiDelay))
+        hits = run_point(point, selected, baseline_text=baseText,
+                         cmdi_time=cmdiTime, cmdi_delay=cmdiDelay)
+        runstate.add_findings(hits)
+        findings.extend(hits)
     return findings
 
 
@@ -399,6 +412,7 @@ def _run_oob_on_points(appCtx, args, points):
     appCtx.util.status(f"[+] OOB checks on {len(points)} parameter(s), callbacks to *.{host}"
                        + (f" (polling {pollUrl})" if pollUrl else " (no poll endpoint; check your collaborator)"))
     findings, correlation = oob.run_oob(points, host, client=client, classes=classes)
+    runstate.add_findings(findings)
     existing = getattr(args, "_oob_correlation", None) or []
     args._oob_correlation = existing + correlation
     if not findings:
@@ -447,7 +461,7 @@ def _run_active_oob_crawl(appCtx, args, endpoints, base):
 
     scope = getattr(appCtx, "scope", None)
     eps = [e for e in endpoints
-           if (scope is None or scope.fuzz_allows_endpoint(e.get("url", "")))]
+           if (scope is None or scope.fuzz_allows_endpoint(urljoin(base, e.get("url", "")), e.get("params")))]
 
     session = throttle.buildSession()
     out = []
@@ -634,7 +648,6 @@ def _run_mining(appCtx, args, endpoints, base):
     cfg = appCtx.cfg
     cap_pages = max(1, int(getattr(args, "max_pages", 50) or 50))
     cap_js = 25
-    cap_new_params = 30
 
     scope = getattr(appCtx, "scope", None)
     session = throttle.buildSession()
@@ -683,19 +696,40 @@ def _run_mining(appCtx, args, endpoints, base):
     if base not in seen_pages:
         page_urls.insert(0, base)
 
-    mined_params, mined_eps, leads = set(), set(), []
+    mined_eps, leads = set(), []
+    # Params are attached only where they were found: a page's own params to
+    # that page, a script's params to the pages that load it and to the
+    # endpoints the script references. Spraying every mined param onto every
+    # endpoint multiplied traffic about tenfold for no extra coverage.
+    page_params = {}        # page url (no query) -> params mined for it
+    ep_params = {}          # mined endpoint (no query) -> params from the same source
+    cap = max(1, int(getattr(args, "mine_cap", 10) or 10))
     js_seen = set()
+
+    def note(text, owner_pages):
+        params = mining.mine_params(text, links=False)
+        eps = mining.mine_endpoints(text, base=base)
+        for page in owner_pages:
+            page_params.setdefault(page, set()).update(params)
+        for u in eps:
+            ep_params.setdefault(u.split("?", 1)[0], set()).update(params)
+        return eps
+
     try:
         for url in page_urls[:cap_pages]:
             html = fetch(url)
             if not html:
                 continue
-            mined_params |= mining.mine_params(html)
-            mined_eps |= mining.mine_endpoints(html, base=base)
+            pageKey = url.split("?", 1)[0]
+            mined_eps |= note(html, [pageKey])
             leads += [{**l, "url": url} for l in mining.dom_taint_leads(html)]
             for m in script_src.finditer(html):
                 js_url = urljoin(url, m.group(1))
-                if js_url in js_seen or urlparse(js_url).netloc.lower() not in ("", base_host):
+                if urlparse(js_url).netloc.lower() not in ("", base_host):
+                    continue
+                if scope is not None and not scope.allows_url(js_url):
+                    continue
+                if js_url in js_seen:
                     continue
                 js_seen.add(js_url)
                 if len(js_seen) > cap_js:
@@ -703,8 +737,7 @@ def _run_mining(appCtx, args, endpoints, base):
                 js = fetch(js_url)
                 if not js:
                     continue
-                mined_params |= mining.mine_params(js)
-                mined_eps |= mining.mine_endpoints(js, base=base)
+                mined_eps |= note(js, [pageKey])
                 leads += [{**l, "url": js_url} for l in mining.dom_taint_leads(js)]
     finally:
         try:
@@ -712,30 +745,34 @@ def _run_mining(appCtx, args, endpoints, base):
         except Exception:
             pass
 
-    known = {p for ep in endpoints for p in (ep.get("params") or [])}
-    new_params = sorted(mined_params - known)[:cap_new_params]
+    new_total = 0
+    for ep in endpoints:
+        absKey = urljoin(base, ep.get("url") or "").split("?", 1)[0]
+        have = list(ep.get("params") or [])
+        extra = sorted(page_params.get(absKey, set()) - set(have))[:cap]
+        if extra:
+            ep["params"] = have + extra
+            new_total += len(extra)
 
-    # Attach mined params to every discovered endpoint so the param fuzzers test
-    # them (Arjun-style), and add newly discovered endpoints.
-    if new_params:
-        for ep in endpoints:
-            ep["params"] = list(dict.fromkeys((ep.get("params") or []) + new_params))
-
-    existing = {ep.get("url") for ep in endpoints}
+    existing = {urljoin(base, ep.get("url") or "").split("?", 1)[0] for ep in endpoints}
     added = 0
     for u in sorted(mined_eps):
         bare = u.split("?", 1)[0]
         if _is_fuzz_skippable_asset(bare):   # don't fuzz scripts/styles/images
             continue
-        if scope is not None and not scope.allows_url(bare):
+        if urlparse(urljoin(base, bare)).netloc.lower() != base_host:
+            continue
+        if scope is not None and not scope.allows_url(urljoin(base, bare)):
             continue
         q = urlparse(u).query
-        qp = [k for k in parse_qs(q)] if q else []
-        allp = list(dict.fromkeys(qp + new_params))
-        if bare not in existing and (qp or new_params):
+        qp = [k for k in parse_qs(q, keep_blank_values=True)] if q else []
+        extra = sorted(ep_params.get(bare, set()) - set(qp))[:cap]
+        allp = list(dict.fromkeys(qp + extra))
+        if urljoin(base, bare) not in existing and allp:
             endpoints.append({"url": bare, "method": "GET", "params": allp})
-            existing.add(bare)
+            existing.add(urljoin(base, bare))
             added += 1
+            new_total += len(extra)
 
     findings = []
     for lead in leads:
@@ -746,7 +783,7 @@ def _run_mining(appCtx, args, endpoints, base):
                     response_snippet=lead.get("snippet", ""), confidence="tentative")
         findings.append(f)
 
-    appCtx.util.status(f"[+] Mining: {len(new_params)} new param(s), "
+    appCtx.util.status(f"[+] Mining: {new_total} param(s) attached where they were found, "
                        f"{added} new endpoint(s) added ({len(mined_eps)} seen), "
                        f"{len(findings)} DOM-XSS lead(s)")
     return endpoints, findings
@@ -827,13 +864,22 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
     scope = getattr(appCtx, "scope", None)
     if scope is not None:
         nE, nF = len(endpoints), len(forms)
-        endpoints = [e for e in endpoints if scope.fuzz_allows_endpoint(e.get("url", ""))]
+        endpoints = [e for e in endpoints if scope.fuzz_allows_endpoint(urljoin(base, e.get("url", "")), e.get("params"))]
         forms = [f for f in forms if scope.fuzz_allows_form(f)]
         if len(endpoints) != nE or len(forms) != nF:
             appCtx.util.status(
                 f"[*] Scope: fuzzing {len(endpoints)}/{nE} endpoint(s) and {len(forms)}/{nF} form(s); "
                 "the rest are out of scope or on the safety denylist (logout/delete/reset/password/...). "
                 "Use --allow to re-permit, --scope to narrow.")
+
+    # Submit buttons are sent with their own value, never fuzzed (fuzzing a
+    # button only produces noise and false positives)
+    for f in forms:
+        subs = set(f.get("submitFields") or [])
+        if subs and not f.get("fuzz_only"):
+            keep = [x for x in f.get("formFields", []) if x not in subs and appCtx.util.is_fuzzable_field(x)]
+            if keep:
+                f["fuzz_only"] = keep
 
     filteredForms = [
         f for f in forms
@@ -871,6 +917,7 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
         except Exception as e:
             appCtx.util.status(f"[!] Phase '{getattr(phase, 'name', '?')}' crashed: "
                                f"{e.__class__.__name__}: {e} (run with --log for the traceback)")
+            runstate.problem(f"phase '{getattr(phase, 'name', '?')}' crashed ({e.__class__.__name__})")
             log.debug("Phase failed", exc_info=True)
             out = []
         finally:
@@ -887,17 +934,24 @@ def run_phases(appCtx, args, endpoints, forms, rawForms, base, wordlists):
 def run(args):
     appCtx = build_ctx(args)
     cfg = appCtx.cfg
+    runstate.reset()
 
     applyChecks(args)
     promptPassword(args)
     wordlistDefaults(args)
 
-    appCtx.scope = Scope(
-        scope=getattr(args, "scope", None),
-        exclude=getattr(args, "exclude", None),
-        allow=getattr(args, "allow", None),
-        safe=getattr(args, "safe", False),
-    )
+    # A bad pattern must stop the run before any traffic: dropping it would
+    # silently widen (--scope) or loosen (--exclude) what gets touched.
+    try:
+        appCtx.scope = Scope(
+            scope=getattr(args, "scope", None),
+            exclude=getattr(args, "exclude", None),
+            allow=getattr(args, "allow", None),
+            safe=getattr(args, "safe", False),
+        )
+    except ScopeError as e:
+        appCtx.util.status(f"[!] {e}. Not starting the scan.")
+        return 2
 
     # CLI overrides and the shared request throttle must be set before any
     # session is created by a crawler or fuzzer.
@@ -919,9 +973,10 @@ def run(args):
                 args.start_url = args._reqspec.url
         except Exception as e:
             appCtx.util.status(f"[!] Failed to read request file {args.request}: {e}")
-            return
+            return 2
 
     throttle.configure(cfg, headers=headers, cookies=cookies)
+    report.set_redaction(not getattr(args, "no_redact", False))
 
     console.configure(
         color=False if getattr(args, "no_color", False) else None,
@@ -955,7 +1010,11 @@ def run(args):
             backUpCount=3)
 
     appCtx.util.status("Starting run")
-    preflightProxy(appCtx, args)
+    if not preflightProxy(appCtx, args):
+        throttle.set_audit_log(None)
+        return 2
+
+    _write_notices(appCtx, args)
 
     mut = cfg.get("mutate")
     if mut:
@@ -970,28 +1029,57 @@ def run(args):
     startTime = time.monotonic()
     findings = None
     status = 0
+    interrupted = False
     try:
         findings = _dispatch(args, appCtx)
     except KeyboardInterrupt:
+        interrupted = True
+        status = 130
         appCtx.util.status("\n[!] Interrupted by user, stopping and summarising partial results...")
-    except Exception:
+        findings = appCtx.util.collapse_duplicates(runstate.findings())
+    except FileNotFoundError as e:
         log.debug("Run failed", exc_info=True)
-        appCtx.util.status("[!] Run failed with an unexpected error (use --log for the traceback)")
-        status = 2
+        appCtx.util.status(f"[!] {e}")
+        runstate.problem(str(e))
+        findings = appCtx.util.collapse_duplicates(runstate.findings()) or None
+    except Exception as e:
+        log.debug("Run failed", exc_info=True)
+        appCtx.util.status(f"[!] Run failed with an unexpected error: {e.__class__.__name__}: {e} "
+                           "(use --log for the traceback)")
+        runstate.problem(f"unexpected error ({e.__class__.__name__})")
+        findings = appCtx.util.collapse_duplicates(runstate.findings()) or None
     finally:
         printSummary(appCtx, startTime)
         throttle.set_audit_log(None)
 
+    # A scan that never got a response from the target is not a clean scan
+    snap = throttle.STATS.snapshot()
+    if not interrupted and snap["requests"] == 0 and snap["errors"] > 0:
+        runstate.problem("no response was received from the target (unreachable, DNS failure, "
+                         "timeouts or a broken proxy)")
+
     # A lost, unrecoverable session means results are unreliable
-    if session_guard.is_dead() and status == 0:
+    if session_guard.is_dead():
+        runstate.problem("the authenticated session was lost and could not be restored")
+
+    problems = runstate.problems()
+    for why in problems:
+        appCtx.util.status(f"[!] Scan incomplete: {why}")
+    if problems and status == 0:
         status = 2
 
     # Central reporting for any fuzzing run (findings is None for crawler-only)
     if findings is not None:
+        findings = appCtx.util.collapse_duplicates(findings)
         report.print_findings_table(findings, show_tentative=getattr(args, "report_all", False))
         if outFolder is not None:
             try:
-                report.write_reports(outFolder, args.start_url, findings, stats=throttle.STATS.snapshot())
+                stats = throttle.STATS.snapshot()
+                if interrupted:
+                    stats["interrupted"] = True
+                if problems:
+                    stats["incomplete"] = problems
+                report.write_reports(outFolder, args.start_url, findings, stats=stats)
                 _write_oob_correlation(args, outFolder)
                 appCtx.util.status(f"[+] Report written to {outFolder}")
             except Exception as e:
@@ -1000,6 +1088,31 @@ def run(args):
             status = report.exit_code(findings)
 
     return status
+
+
+def _target_allowed(appCtx, url):
+    scope = getattr(appCtx, "scope", None)
+    if scope is None or scope.allows_url(url):
+        return True
+    appCtx.util.status(f"[!] Target {url} is out of --scope or on the safety denylist "
+                       "(logout/delete/reset/password/...); nothing was sent. "
+                       "Use --allow to re-permit it if it is in scope for this engagement.")
+    runstate.problem("the target is out of --scope or on the safety denylist, so nothing was tested")
+    return False
+
+
+def _write_notices(appCtx, args):
+    """
+        One-off notices about checks that change target state, so an operator
+        never mistakes a run for read-only.
+    """
+    if getattr(args, "xss_stored", False) or getattr(args, "all", False):
+        appCtx.util.status("[*] Note: stored-XSS testing (xss-stored, part of 'all') submits payloads "
+                           "that persist in the target (comments, profiles...). Leave it out of "
+                           "--checks for a read-only scan.")
+    if getattr(args, "use_crawler", False) and not getattr(args, "safe", False):
+        appCtx.util.status("[*] Note: the crawler submits same-site POST forms (never ones with password "
+                           "fields or denylisted names) to find pages behind them. Use --safe to stop that.")
 
 
 def _dispatch(args, appCtx):
@@ -1100,6 +1213,19 @@ def _dispatch(args, appCtx):
         spec = getattr(args, "_reqspec", None) or targeting.spec_from_args(args)
         onlyParams = _split_params(getattr(args, "param", None))
 
+        try:
+            targeting.check_method(spec)
+        except ValueError as e:
+            appCtx.util.status(f"[!] {e}. Not starting the scan.")
+            runstate.problem(str(e))
+            return []
+
+        # One gate for every targeted check (endpoint/form phases, active
+        # checks, OOB, header/cookie and JSON injection): nothing is sent to a
+        # target that --scope excludes or the safety denylist blocks.
+        if not _target_allowed(appCtx, spec.url):
+            return []
+
         # Header/cookie injection points are additive to the main target
         extra = _run_inject_points(appCtx, args, spec, wordlistSqli, wordlistXss)
 
@@ -1129,6 +1255,8 @@ def _dispatch(args, appCtx):
         return (main or []) + extra + active + oob
 
     # Legacy single-URL FUZZ marker mode
+    if not _target_allowed(appCtx, args.start_url.replace("FUZZ", "")):
+        return []
     unsupported = [name for name, on in (
         ("--fuzz-sqli", args.fuzz_sqli), ("--fuzz-sqli-b", args.fuzz_sqli_b),
         ("--xss-forms", args.xss_forms), ("--xss-stored", args.xss_stored), ("--xss-dom", args.xss_dom),

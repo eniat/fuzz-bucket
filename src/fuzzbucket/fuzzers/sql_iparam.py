@@ -93,7 +93,8 @@ class ParamSQLFuzzer(AbstractFuzzer):
             # Get a baseline for later comparisons
             baseText, baseStatus = self.ctx.base.sqli_baseline(self.session, url, method, fields, util=self.ctx.util, headers= self.headers)
 
-            if not self.ctx.prob.probe_reactivity(self.session, url, method, fields, fuzzTargets, dete=self.ctx.dete, headers=self.headers):
+            if not self.ctx.prob.probe_reactivity(self.session, url, method, fields, fuzzTargets, dete=self.ctx.dete,
+                                                  headers=self.headers, values=ep.get("values") or {}):
                 continue
 
             self.targets.append({

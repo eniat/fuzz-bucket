@@ -92,12 +92,14 @@ class ProbService(Protocol):
         Port for Probes.py
     """
     def probe_reactivity(self, session: requests.Session, url: str, method: str, fields: list[str],
-                         fuzz_field: list[str], dete: Optional["DeteService"] = None, headers: Optional[dict[str,str]] = None) -> bool:...
+                         fuzz_field: list[str], dete: Optional["DeteService"] = None, headers: Optional[dict[str,str]] = None,
+                         values: Optional[dict[str, str]] = None) -> bool:...
 
     def probe_dom(self, driver: Any, token_low: str) -> dict[str, bool]:...
 
     def probe_reflexivity(self, session: requests.Session, url: str, method: str, fields: list[str], fuzz_field: str,
-                          token: str, headers: Optional[dict[str,str]] = None) -> bool: ...
+                          token: str, headers: Optional[dict[str,str]] = None,
+                          values: Optional[dict[str, str]] = None) -> bool: ...
 
 class RepoService(Protocol):
     """

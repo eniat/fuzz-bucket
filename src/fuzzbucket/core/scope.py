@@ -1,6 +1,8 @@
 import re
 import logging
 
+from urllib.parse import urlsplit, urlunsplit
+
 log = logging.getLogger(__name__)
 
 # Excluded by default on every run, so the tool does not log itself out or
@@ -13,31 +15,80 @@ DEFAULT_EXCLUDE = re.compile(
 )
 
 
+class ScopeError(ValueError):
+    """
+        A --scope/--exclude/--allow pattern that is not a valid regex. Raised
+        so the run refuses to start rather than silently dropping the pattern.
+    """
+
+
+def _remove_dot_segments(path):
+    out = []
+    for seg in path.split("/"):
+        if seg == "..":
+            if len(out) > 1:
+                out.pop()
+        elif seg != ".":
+            out.append(seg)
+    res = "/".join(out)
+    if path.endswith(("/.", "/..")):
+        res += "/"
+    return res or "/"
+
+
+def canonical(url):
+    """
+        The URL as it will actually be requested: requests/urllib3 resolve
+        '.' and '..' path segments before sending, so /about/../../etc/passwd
+        is really /etc/passwd and must be judged as that.
+    """
+    try:
+        parts = urlsplit(url or "")
+        if ".." not in parts.path and "/." not in parts.path:
+            return url or ""
+        return urlunsplit((parts.scheme, parts.netloc, _remove_dot_segments(parts.path), parts.query, parts.fragment))
+    except ValueError:
+        return url or ""
+
+
+def _strip_query(url):
+    """
+        scheme://host/path only, so an allowlist pattern cannot be satisfied by
+        something in the query string (e.g. /go?next=/about for --scope /about).
+    """
+    try:
+        parts = urlsplit(url or "")
+        return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except ValueError:
+        return url or ""
+
+
 class Scope:
     """
         Decides which URLs and forms are in scope to touch.
 
-        - scope:   allowlist; if set, only matching URLs are touched.
+        - scope:   allowlist; if set, only URLs whose scheme://host/path matches
+                   are touched (the query string is not considered).
         - exclude: extra denylist patterns, on top of the built-in defaults.
         - allow:   re-permit patterns that the defaults/denylist would block.
         - safe:    never submit a crawler-found POST form unless --allow-ed.
     """
 
     def __init__(self, scope=None, exclude=None, allow=None, safe=False, use_default_exclude=True):
-        self.scope = self._compile(scope)
-        self.exclude = self._compile(exclude)
-        self.allow = self._compile(allow)
+        self.scope = self._compile(scope, "--scope")
+        self.exclude = self._compile(exclude, "--exclude")
+        self.allow = self._compile(allow, "--allow")
         self.safe = bool(safe)
         self.default_exclude = DEFAULT_EXCLUDE if use_default_exclude else None
 
     @staticmethod
-    def _compile(patterns):
+    def _compile(patterns, flag="--scope"):
         out = []
         for p in (patterns or []):
             try:
                 out.append(re.compile(p, re.I))
             except re.error as e:
-                log.warning("Ignoring bad scope regex %r: %s", p, e)
+                raise ScopeError(f"invalid {flag} regex {p!r}: {e}") from None
         return out
 
     def _allowed_override(self, text):
@@ -47,10 +98,10 @@ class Scope:
         """
             Whether this URL may be touched at all (crawl or fuzz).
         """
-        url = url or ""
+        url = canonical(url or "")
         if self._allowed_override(url):
             return True
-        if self.scope and not any(r.search(url) for r in self.scope):
+        if self.scope and not any(r.search(_strip_query(url)) for r in self.scope):
             return False
         if self.default_exclude is not None and self.default_exclude.search(url):
             return False
@@ -58,9 +109,25 @@ class Scope:
             return False
         return True
 
-    # The crawler and the endpoint fuzzers share the URL gate
+    # The crawler shares the URL gate
     crawl_allows = allows_url
-    fuzz_allows_endpoint = allows_url
+
+    def fuzz_allows_endpoint(self, url, params=None):
+        """
+            Whether an endpoint may be fuzzed: the URL gate, plus the denylist
+            applied to its parameter names (an endpoint taking new_password or
+            confirm_password is treated like a password-change form).
+        """
+        if not self.allows_url(url):
+            return False
+        text = " ".join(params or [])
+        if not text or self._allowed_override(url) or self._allowed_override(text):
+            return True
+        if self.default_exclude is not None and self.default_exclude.search(text):
+            return False
+        if any(r.search(text) for r in self.exclude):
+            return False
+        return True
 
     def is_logout(self, url):
         return bool(re.search(r"(?i)(log[\-_]?out|sign[\-_]?out|logoff)", url or ""))

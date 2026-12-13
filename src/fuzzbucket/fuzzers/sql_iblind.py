@@ -6,6 +6,7 @@ from ..runtime.context import AppContext
 from ..runtime.throttle import netElapsedMs
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..runtime import runstate
 
 log = logging.getLogger(__name__)
 
@@ -170,14 +171,14 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                             "POST", url, {"headers": self.headers, "data": dataTrue,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
                             {"phase": "bool", "kind": "bool_true", "pair_id": pairId, "method": "POST",
-                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": trueCond}
+                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": trueCond, "targets": ",".join(sorted(allowed))}
                         ))
                     if doFalse:
                         boolBatch.append((
                             "POST", url, {"headers": self.headers, "data": dataFalse,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
                             {"phase": "bool", "kind": "bool_false", "pair_id": pairId, "method": "POST",
-                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": falseCond}
+                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": falseCond, "targets": ",".join(sorted(allowed))}
                         ))
 
                 else:
@@ -212,14 +213,14 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                             "GET", url, {"headers": self.headers, "params": paramsTrue,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
                             {"phase": "bool", "kind": "bool_true", "pair_id": pairId, "method": "GET",
-                             "url": fullUrlT, "raw_url": url, "fields": tuple(sorted(fields)), "cond": trueCond}
+                             "url": fullUrlT, "raw_url": url, "fields": tuple(sorted(fields)), "cond": trueCond, "targets": ",".join(sorted(allowed))}
                         ))
                     if doFalse:
                         boolBatch.append((
                             "GET", url,{"headers": self.headers, "params": paramsFalse,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
                             {"phase": "bool", "kind": "bool_false", "pair_id": pairId, "method": "GET",
-                             "url": fullUrlF, "raw_url": url, "fields": tuple(sorted(fields)), "cond": falseCond}
+                             "url": fullUrlF, "raw_url": url, "fields": tuple(sorted(fields)), "cond": falseCond, "targets": ",".join(sorted(allowed))}
                         ))
 
         boolFindings = self.runBatch(boolBatch, concurrency=self.cfg["concurrency"]["max_workers"])
@@ -363,7 +364,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                         # Record the confirmed payload
                         finUrl = getattr(res, "url", url) or url
                         pageKey = finUrl.split("?", 1)[0].split("#", 1)[0]
-                        resultsKey = (pageKey, "blind_sql_timing", "sqli_blind")
+                        resultsKey = (pageKey, "blind_sql_timing", "sqli_blind", target)
 
                         find = self.vulnerableForms.get(resultsKey)
                         if not find:
@@ -371,7 +372,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                                 type="sqli_blind",
                                 url=pageKey,
                                 method=method,
-                                param=None,
+                                param=target,
                                 payload=payload,
                                 indicator="blind_sql_timing",
                                 status_code=res.status_code,
@@ -380,6 +381,12 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                                 response_snippet=(res.text or "")[:200]
                             )
                             find = self.vulnerableForms[resultsKey]
+                            try:
+                                from ..core.report import build_evidence
+                                find.evidence = build_evidence(res)
+                            except Exception:
+                                log.debug("blind evidence capture failed", exc_info=True)
+                            runstate.add_findings([find])
 
                         else:
                             find.count = (find.count or 0) + 1
@@ -436,7 +443,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                         type="sqli_blind",
                         url=pageKey,
                         method=method,
-                        param=None,
+                        param=meta.get("targets") or None,
                         payload=payloadUsed,
                         indicator="blind_sql_boolean",
                         status_code=true["status"],

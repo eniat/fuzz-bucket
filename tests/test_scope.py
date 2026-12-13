@@ -50,6 +50,17 @@ def test_safe_skips_all_post_forms_unless_allowed():
     assert allowed.fuzz_allows_form(post)
 
 
-def test_bad_regex_is_ignored_not_fatal():
-    s = Scope(exclude=["(unclosed"])
-    assert s.allows_url("http://t/(unclosed")
+def test_bad_regex_is_fatal_not_ignored():
+    # Dropping a bad pattern would silently widen (--scope) or loosen
+    # (--exclude) what gets touched, so every flag refuses it
+    import pytest
+    from fuzzbucket.core.scope import ScopeError
+    for kw in ("scope", "exclude", "allow"):
+        with pytest.raises(ScopeError):
+            Scope(**{kw: ["(unclosed"]})
+
+
+def test_scope_ignores_the_query_string():
+    s = Scope(scope=[r"/about"])
+    assert s.allows_url("http://t/about/team")
+    assert not s.allows_url("http://t/go?next=/about")

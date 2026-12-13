@@ -238,7 +238,9 @@ def buildSessions(auth, username, password, start_url, login_path, desiredTasks=
         pool_size = TPS + headroom
 
         # Shared throttled adapter: rate limiting, retries and 429 back off
-        sess = buildSession(poolSize=pool_size, block=True)
+        # Non-blocking pool: a thread must not sit waiting for a connection
+        # after the rate limiter gave it a slot, or requests bunch up
+        sess = buildSession(poolSize=pool_size, block=False)
         sess.cookies.clear()
 
         wait = int(cfg["auth"]["post_cookie_clear_wait"])

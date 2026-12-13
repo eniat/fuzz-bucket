@@ -44,4 +44,9 @@ class DefaultAuth(AuthService):
         )
         if self.util and auth and (not pool):
             self.util.status(f"[-] Failed to create any authenticated sessions for {start_url}")
+            # Carrying on unauthenticated would report logged-out pages as clean
+            from ..runtime import session_guard
+            from types import SimpleNamespace
+            session_guard.mark_dead(SimpleNamespace(util=self.util),
+                                    "no authenticated session could be created")
         return pool

@@ -22,6 +22,7 @@ class StaticCrawler(BaseCrawler):
 
         endpointsMap: dict[tuple[str, str], set[str]] = {}
         formsMap: dict[tuple[str, str], set[str]] = {}
+        submitMap: dict[tuple[str, str], set[str]] = {}
 
         # Extract domain from start
         domain = urlparse(startUrl).netloc
@@ -112,8 +113,12 @@ class StaticCrawler(BaseCrawler):
                     visited.add(absUrlC)
                     queue.append(absUrlC)
 
-                # Record endpoint and any query parameters
+                # Record endpoint and any query parameters. Links to other hosts
+                # are not endpoints of this target, so their paths are never
+                # fuzzed here.
                 parsed = urlparse(absUrl)
+                if parsed.netloc != domain:
+                    continue
                 params = list(parse_qs(parsed.query).keys()) if parsed.query else []
                 endpointPath = parsed.path or "/"
                 if parsed.fragment:
@@ -130,7 +135,9 @@ class StaticCrawler(BaseCrawler):
                 absSrc = urljoin(currentUrl, src)
                 absSrc = urldefrag(absSrc)[0]
 
-                if urlparse(absSrc).netloc == domain and absSrc not in visited and self.inScope(absSrc):
+                if urlparse(absSrc).netloc != domain:
+                    continue
+                if absSrc not in visited and self.inScope(absSrc):
                     visited.add(absSrc)
                     queue.append(absSrc)
 
@@ -170,6 +177,11 @@ class StaticCrawler(BaseCrawler):
 
                 # Get all input fields
                 formsMap.setdefault((formPath, method), set()).update(fields)
+                # Buttons are not inputs worth injecting into
+                submitMap.setdefault((formPath, method), set()).update(
+                    (b.get("name") or "").strip() for b in form.find_all(["input", "button"])
+                    if (b.get("type") or ("submit" if b.name == "button" else "")).lower()
+                    in ("submit", "button", "image", "reset") and (b.get("name") or "").strip())
 
                 # Check for links hidden behind forms
                 try:
@@ -247,7 +259,7 @@ class StaticCrawler(BaseCrawler):
                             payload = urlparse(res.url or "")
 
                             # If not linked outside domain record and not visited record and queue
-                            if payload.netloc == domain:
+                            if payload.netloc == domain and self.inScope(res.url or ""):
                                 if res.url and res.url not in visited:
                                     visited.add(res.url)
                                     queue.append(res.url)
@@ -293,7 +305,8 @@ class StaticCrawler(BaseCrawler):
         ]
 
         formsList = [
-            {"url": path, "method": method, "formFields": sorted(list(fields))}
+            {"url": path, "method": method, "formFields": sorted(list(fields)),
+             "submitFields": sorted(submitMap.get((path, method), set()))}
             for (path, method), fields in formsMap.items()
         ]
 

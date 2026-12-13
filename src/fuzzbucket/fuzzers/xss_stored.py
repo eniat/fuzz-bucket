@@ -181,7 +181,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
                         data[f] = marked
 
                     meta = {"phase": "submit", "kind": "xss_stored_submit",
-                            "payload": raw, "marked": marked,
+                            "payload": raw, "marked": marked, "fields": fuzzFields,
                             "submit_method": "POST", "origin_url": url}
 
                     batch.append(("POST", url,{"headers": self.headers,"data": data,
@@ -203,7 +203,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
                     fullUrl = f"{url}{separator}{'&'.join(logParams)}"
 
                     meta = {"phase": "submit", "kind": "xss_stored_submit",
-                            "payload": raw, "marked": marked,
+                            "payload": raw, "marked": marked, "fields": fuzzFields,
                             "submit_method": "GET", "origin_url": url}
 
                     batch.append(("GET", fullUrl, {"headers": self.headers,
@@ -263,15 +263,23 @@ class StoredXSSFuzzer(AbstractFuzzer):
             return None
 
         payload = (meta or {}).get("payload")
-        method = (meta or {}).get("method")
+        method = (meta or {}).get("submit_method") or (meta or {}).get("method")
         finding = Finding(
             type="xss_stored",
             url=res.url,
             method=method,
+            param=",".join((meta or {}).get("fields") or []) or None,
             payload=payload,
             indicator=(indicator or "N/A"),
             status_code=res.status_code,
             response_snippet=body[:200],
         )
+        # Replay needs the submit first, then the page that shows the payload
+        try:
+            from ..core.report import build_evidence
+            submit = response.history[0] if getattr(response, "history", None) else response
+            finding.evidence = build_evidence(res, setup=submit)
+        except Exception:
+            log.debug("stored evidence capture failed", exc_info=True)
         setattr(finding, "bail", True)
         return finding

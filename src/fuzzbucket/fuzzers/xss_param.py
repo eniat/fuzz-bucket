@@ -16,9 +16,10 @@ class ParamXSSFuzzer(AbstractFuzzer):
     """
     name: str = "xss_param"
 
-    def __init__(self, baseUrl, wordlistPath=None,session=None, bailEvent=None, cfg=None,auth=False, loginUsername=None,loginPassword=None, loginPath=None, token=None, headers=None, ctx: AppContext | None = None):
+    def __init__(self, baseUrl, wordlistPath=None,session=None, bailEvent=None, cfg=None,auth=False, loginUsername=None,loginPassword=None, loginPath=None, token=None, headers=None, param=None, ctx: AppContext | None = None):
         super().__init__(baseUrl=baseUrl, session=session, headers=headers, wordlistPath=wordlistPath, bailEvent=bailEvent, cfg=cfg)
         self.ctx=ctx
+        self.param = param
         if self.ctx is None:
             raise ValueError("XSS Param Fuzzer requires an AppContext")
 
@@ -202,8 +203,9 @@ class ParamXSSFuzzer(AbstractFuzzer):
         payload = (meta or {}).get("payload")
         finding = Finding(
             type="xss_param",
-            url=response.url,
+            url=response.url.split("?", 1)[0],
             method="GET",
+            param=self.param,
             payload=payload,
             indicator=(indicator or "N/A"),
             status_code=response.status_code,

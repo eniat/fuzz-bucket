@@ -1,3 +1,4 @@
+import shlex
 import time
 import logging
 
@@ -103,8 +104,8 @@ class DomXSSFuzzer(AbstractFuzzer):
                 marked = raw.replace("{CANARY}", self.token)
                 parts = [f"{field}={quote(marked, safe='')}" for field in fields]
                 separator = "&" if "?" in url else "?"
-                cand.append((f"{url}{separator}{'&'.join(parts)}", raw, marked))
-                cand.append((f"{url}#{quote(marked, safe='')}", raw, marked))
+                cand.append((f"{url}{separator}{'&'.join(parts)}", raw, marked, ",".join(fields)))
+                cand.append((f"{url}#{quote(marked, safe='')}", raw, marked, "#fragment"))
 
         for ep in (endpoints or []):
             # Build URLs from endpoints
@@ -113,6 +114,8 @@ class DomXSSFuzzer(AbstractFuzzer):
 
             rawUrl = ep.get("url")
             params = list(ep.get("params") or [])
+            if ep.get("fuzz_only"):
+                params = [p for p in params if p in ep.get("fuzz_only")]
 
             if not rawUrl or not params:
                 continue
@@ -124,13 +127,13 @@ class DomXSSFuzzer(AbstractFuzzer):
                 marked = raw.replace("{CANARY}", self.token)
                 parts = [f"{p}={quote(marked, safe='')}" for p in params]
                 sep = "&" if "?" in fullUrl else "?"
-                cand.append((f"{fullUrl}{sep}{'&'.join(parts)}", raw, marked))
-                cand.append((f"{fullUrl}#{quote(marked, safe='')}", raw, marked))
+                cand.append((f"{fullUrl}{sep}{'&'.join(parts)}", raw, marked, ",".join(params)))
+                cand.append((f"{fullUrl}#{quote(marked, safe='')}", raw, marked, "#fragment"))
 
         dedup = {}
-        for (u, raw, marked) in cand:
+        for (u, raw, marked, label) in cand:
             pageKey = u.split("?", 1)[0].split("#", 1)[0]
-            dedup.setdefault((pageKey, raw), (u, raw, marked))
+            dedup.setdefault((pageKey, raw), (u, raw, marked, label))
         self.candidates = list(dedup.values())
 
 
@@ -147,33 +150,19 @@ class DomXSSFuzzer(AbstractFuzzer):
         if not candidates:
             return []
 
-        # Imported lazily so non-DOM runs do not need Selenium installed
-        try:
-            from selenium import webdriver
-            from selenium.webdriver.chrome.options import Options
-        except ImportError:
-            self.ctx.util.status('[-] Selenium not installed, skipping DOM XSS. Install with: pip install -e ".[browser]"')
-            log.warning("Selenium not installed, DOM XSS skipped")
-            return []
-
-        # Configure the selenium webdriver
-        options = Options()
-        if self.headless:
-            options.headless = True
-            options.add_argument("--headless=new")
-        options.add_argument("--window-size=1920,1080")
-
-        # TO silence console
-        options.add_argument("--log-level=3")
-        options.add_experimental_option("excludeSwitches", ["enable-logging"])
-
         findings = {}
         seen = set()
         pageRep = set() if self.bailEvent is not None else None
 
-        driver = None
+        # Chrome is routed through the filtering proxy (scope, denylist, rate
+        # limit, audit, --proxy); a browser that will not start is reported.
+        from ..runtime.browser import start_browser
+        browser = start_browser(self.ctx, headless=self.headless, purpose="DOM XSS")
+        if browser is None:
+            return []
+
+        driver = browser.driver
         try:
-            driver = webdriver.Chrome(options=options)
             try:
                 # Extra to match cookies from initial session
                 driver.get(origin)
@@ -241,7 +230,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                 except Exception:
                     log.debug("Copying cookies from driver back to session failed during collection", exc_info=True)
 
-            for finUrl, raw, marked in candidates:
+            for finUrl, raw, marked, label in candidates:
                 # If bail on first then bail
                 if self.bailEvent and self.bailEvent.is_set():
                     break
@@ -292,7 +281,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                             type="xss_dom",
                             url=pageKey,
                             method="GET",
-                            param=None,
+                            param=label or None,
                             payload=raw,
                             indicator=indicator,
                             status_code=200,
@@ -300,6 +289,14 @@ class DomXSSFuzzer(AbstractFuzzer):
                             payload_samples=[raw],
                             response_snippet=(driver.page_source or "")[:200]
                         )
+                        findings[resultsKey].evidence = {
+                            "request": {"method": "GET", "url": finUrl, "headers": {}, "body": None},
+                            "response": {"status": None, "headers": {},
+                                         "body": (driver.page_source or "")[:4000]},
+                            "curl": "curl -i " + shlex.quote(finUrl),
+                            "replay": "Open the request URL in a browser: confirmed by script execution "
+                                      f"({indicator}), which curl alone cannot show.",
+                        }
                         setattr(findings[resultsKey], "bail", True)
                         if pageRep is not None:
                             pageRep.add(pageKey)
@@ -319,11 +316,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                     log.debug("DOM candidate failed for %s", finUrl, exc_info=True)
                     continue
         finally:
-            if driver:
-                try:
-                    driver.quit()
-                except Exception:
-                    log.debug("driver.quit() failed", exc_info=True)
+            browser.close()
 
         return list(findings.values())
 

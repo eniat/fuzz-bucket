@@ -42,7 +42,7 @@ pip install ".[dev]"                                                            
 ```
 
 - Python 3.10 or later.
-- DOM XSS and the dynamic crawler need Google Chrome and the `browser` extra; Selenium ≥ 4.6 manages ChromeDriver itself. Ask for a feature without its extra and the tool says so and skips that step rather than crashing.
+- DOM XSS and the dynamic crawler need Google Chrome, a ChromeDriver that matches its version, and the `browser` extra. Put the matching `chromedriver` on your `PATH`: FuzzBucket then uses it directly and Selenium makes no online lookups (its usage stats are always turned off). If Chrome cannot start, the tool says why and the run exits `2` instead of skipping the check silently.
 
 ## Quick start
 
@@ -72,7 +72,12 @@ fuzzbucket https://target.tld --use-crawler --checks all \
   --auth --username user --password pass --login-path /login --out ./reports
 ```
 
-Exit codes: `0` clean, `1` confirmed/firm findings, `2` error. Good for CI.
+Exit codes, for CI:
+
+- `0`: the scan ran as asked and found nothing confirmed or firm.
+- `1`: confirmed or firm findings.
+- `2`: the scan did not run as asked. Examples: target unreachable or no response at all, bad `-r` file, bad `--scope`/`--exclude`/`--allow` regex, missing wordlist, dead `--proxy`, target out of scope, Chrome would not start, a lost authenticated session. The reason is printed as `[!] Scan incomplete: ...` and recorded in the report.
+- `130`: interrupted with Ctrl-C. Findings so far are still printed and written to the report, marked as partial.
 
 ## What it checks
 
@@ -183,18 +188,22 @@ By default the console shows a findings table (confirmed and firm; tentative lea
 
 - `findings.json` — every finding with confidence and evidence
 - `report.md` / `report.html` — readable reports, HTML coloured
-- `requests.jsonl` — an audit log of every request sent
+- `requests.jsonl`: an audit log of every request sent, browser traffic included, with millisecond timestamps. Failed requests are logged as `error` or `timeout`, and requests the scope or denylist refused as `blocked`.
 
-Each finding carries a confidence tier (confirmed / firm / tentative) and the full request, response and a replayable `curl`. Duplicate findings are collapsed by normalised path, keeping the highest status and a capped set of sample payloads.
+Each finding carries a confidence tier (confirmed / firm / tentative), the parameter it was found in, and the full request, response and a replayable `curl`. For stored XSS the curl replays the submit and then the page that shows the payload. Findings for the same class, page, method and parameter are merged into one, keeping every context in its indicator.
 
 ## Scope and safety
 
 - By default FuzzBucket never touches logout/sign-out, delete, reset, password or setup URLs and forms, so it will not log itself out or submit a change-password form. No flag needed.
-- `--scope REGEX` allowlist: only touch matching URLs (repeatable).
+- `--scope REGEX` allowlist: only touch URLs whose `scheme://host/path` matches (repeatable). The query string is not considered, so `--scope /about` does not let in `/go?next=/about`. Scope applies to everything: the crawler (links, scripts, images), every check including path traversal, the active checks, OOB and header/cookie injection, and the browser.
 - `--exclude REGEX` extra denylist on top of the built-in one (repeatable).
 - `--allow REGEX` re-permit something the denylist blocks (e.g. a delete endpoint you are authorised to test).
-- `--safe` never submit crawler-found POST forms unless `--allow`-ed.
-- On an authenticated run it detects a dropped session (a 401, a login redirect, or the login form reappearing) and re-logs in, or stops loudly rather than reporting a dead session as clean.
+- An invalid regex in any of these stops the run before any request is sent (exit `2`).
+- The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. `--safe` stops crawler POSTs entirely.
+- `--checks all` includes stored-XSS testing, which leaves payloads in the target's stored content. A notice says so at the start; leave `xss-stored` out for a read-only scan.
+- The browser (dynamic crawl, DOM XSS) is forced through a local filtering proxy, so its traffic gets the same scope, denylist, rate limit, audit log and `--proxy` as the rest of the tool.
+- On an authenticated run it detects a dropped session (a 401, a login redirect, or the login form reappearing). It never analyses the logged-out response, re-logs in and resends the request, or stops loudly with exit `2` if it cannot log back in.
+- Reports redact `Authorization`, `Cookie`, `Set-Cookie` and similar credential headers. Pass `--no-redact` to keep them for replay.
 
 Pace it against fragile targets with `--max-rps` or `--rate-limit`; the throttle is shared across every thread and session, so the cap is a true per-host rate. Retries and adaptive back-off honour a server's `Retry-After` on `429`/`503` instead of pushing harder.
 
@@ -202,7 +211,7 @@ Pace it against fragile targets with `--max-rps` or `--rate-limit`; the throttle
 
 Run `fuzzbucket --help` for the full list. Most-used flags:
 
-- Discovery: `--use-crawler`, `--mine` (param/endpoint mining + DOM-XSS leads), `-m/--crawler-mode {static,dynamic,both}`, `-n/--max-pages N`, `--no-headless`
+- Discovery: `--use-crawler`, `--mine` (param/endpoint mining + DOM-XSS leads), `--mine-cap N` (mined params per endpoint, default 10), `-m/--crawler-mode {static,dynamic,both}`, `-n/--max-pages N`, `--no-headless`
 - Targeting: `-r/--request FILE`, `--data "a=b&c=d"` or `'{"k":"v"}'`, `-X/--method`, `-p/--param NAME`, `--inject-header NAME`, `--inject-cookie NAME`, `--ssl`
 - Checks: `--checks LIST` (see the table above)
 - Mutation: `--tamper LIST`, `--mutate`, `--mutate-cap N`, `--list-tampers`
@@ -212,7 +221,7 @@ Run `fuzzbucket --help` for the full list. Most-used flags:
 - Request shaping: `-H/--header "K: V"`, `--cookie "k=v"`, `--user-agent`
 - Auth: `--auth --username --password --login-path`; `--login-field`, `--password-field`, `--submit-name` override auto-detection
 - Scope/safety: `--scope`, `--exclude`, `--allow`, `--safe`, `--fuzz-all-fields`
-- Output: `--out DIR`, `-v/--verbose`, `--report-all`, `--bail-on-hit`, `--no-color`, `--no-progress`, `--no-banner`
+- Output: `--out DIR`, `--no-redact`, `-v/--verbose`, `--report-all`, `--bail-on-hit`, `--no-color`, `--no-progress`, `--no-banner`
 - Logging: `--log`, `--log-level`, `--log-file`, `--log-console`, `--log-json`
 
 Extra wordlists dropped into `src/fuzzbucket/resources/wordlists/` can be used by their name (without `.txt`) with any of the wordlist flags.

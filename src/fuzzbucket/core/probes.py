@@ -9,7 +9,7 @@ from ..runtime.ports import DeteService
 cfg = get_cfg()
 log = logging.getLogger(__name__)
 
-def probeReactivity(session, url, method, fields, fuzzField, dete: "DeteService", headers):
+def probeReactivity(session, url, method, fields, fuzzField, dete: "DeteService", headers, values=None):
     """
         Tests form to see if it is reactionary to avoid irrelevant fuzzing
     """
@@ -20,14 +20,17 @@ def probeReactivity(session, url, method, fields, fuzzField, dete: "DeteService"
 
         if method == "POST":
             # Build POST
-            baseData = {f: "' OR 1=1--" for f in fields}
+            # Only the fields being fuzzed get the probe; the rest keep their
+            # captured value so a field excluded with -p is never touched
+            vals = values or {}
+            baseData = {f: ("' OR 1=1--" if f in fuzzField else vals.get(f, "1")) for f in fields}
 
             baseRes = session.post(url, data=baseData, headers=headers, timeout=cfg["http"]["timeout_post_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
             baseBody = baseRes.text or ""
             baseStatus = baseRes.status_code
 
             # Flip the 1 to 2
-            data = {f: ("2" if f in fuzzField else "1") for f in fields}
+            data = {f: ("2" if f in fuzzField else vals.get(f, "1")) for f in fields}
 
             res = session.post(url, data=data, headers=headers,timeout=cfg["http"]["timeout_post_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
             body = res.text or ""
@@ -35,7 +38,9 @@ def probeReactivity(session, url, method, fields, fuzzField, dete: "DeteService"
 
         else:
             # Build GET
-            baseParams = {f"{f}=' OR 1=1--" for f in fields}
+            vals = values or {}
+            baseParams = [f"{f}=" + (quote("' OR 1=1--", safe="") if f in fuzzField else quote(str(vals.get(f, "1")), safe=""))
+                          for f in fields]
             sep = "&" if "?" in url else "?"
             baseUrl = f"{url}{sep}{'&'.join(baseParams)}"
 
@@ -44,7 +49,7 @@ def probeReactivity(session, url, method, fields, fuzzField, dete: "DeteService"
             baseStatus = baseRes.status_code
 
             # Flip the 1 to 2
-            params = {f"{f}=2" if f in fuzzField else f"{f}=1" for f in fields}
+            params = [f"{f}=2" if f in fuzzField else f"{f}=" + quote(str(vals.get(f, "1")), safe="") for f in fields]
             fullUrl = f"{url}{sep}{'&'.join(params)}"
 
             res = session.get(fullUrl,headers=headers,timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
@@ -98,7 +103,7 @@ def probeDom(driver, tokenLow):
         log.debug("probeDom JS execution failed", exc_info=True)
         return {}
 
-def probeReflexivity(session, url, method, fields, fuzzField, token, headers):
+def probeReflexivity(session, url, method, fields, fuzzField, token, headers, values=None):
     """
         Probe to check if reflected back for form fuzzing
     """
@@ -106,11 +111,12 @@ def probeReflexivity(session, url, method, fields, fuzzField, token, headers):
 
     try:
         if method == "POST":
-            data = {f: (probe if f in fuzzField else "test") for f in fields}
+            data = {f: (probe if f in fuzzField else (values or {}).get(f, "test")) for f in fields}
             res = session.post(url, data=data, headers=headers, timeout=cfg["http"]["timeout_get_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
 
         else:
-            params = [f"{f}={quote(probe, safe='')}" if f in fuzzField else f"{f}=test" for f in fields]
+            params = [f"{f}={quote(probe, safe='')}" if f in fuzzField
+                      else f"{f}=" + quote(str((values or {}).get(f, "test")), safe="") for f in fields]
             separator = "&" if "?" in url else "?"
             fullUrl = f"{url}{separator}{'&'.join(params)}"
 

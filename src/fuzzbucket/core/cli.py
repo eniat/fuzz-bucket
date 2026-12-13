@@ -46,6 +46,7 @@ def buildParser():
     # Crawling
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")
     parser.add_argument("--mine", action="store_true", help="Mine extra params/endpoints from page HTML and JS, and flag DOM-XSS source->sink leads (with --use-crawler)")
+    parser.add_argument("--mine-cap", type=int, default=10, metavar="N", help="Most mined params attached to any one endpoint (default 10)")
     parser.add_argument("-m", "--crawler-mode", choices=["static", "dynamic", "both"], default="both", help="Crawling mode. Default = both")
     parser.add_argument("-n", "--max-pages", type=int, default=50, help="Max pages to crawl")
     parser.add_argument("--no-headless", action="store_true", help="Run the browser with a visible window (dynamic crawl / DOM XSS)")
@@ -101,6 +102,7 @@ def buildParser():
     # Output & behaviour
     parser.add_argument("-R", "--report-all", action="store_true", default=False, help="Also show tentative findings in the console")
     parser.add_argument("-B", "--bail-on-hit", action="store_true", help="Stop a thread on its first confirmed hit")
+    parser.add_argument("--no-redact", action="store_true", help="Keep Authorization/Cookie and similar credential headers in report files (redacted by default)")
     parser.add_argument("--out", type=str, default=None, metavar="DIR", help="Write a timestamped per-target report folder (JSON, Markdown, HTML, log, request audit) under DIR")
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose: show per-thread progress and the full crawl dump")
     parser.add_argument("--no-color", action="store_true", help="Disable coloured output")

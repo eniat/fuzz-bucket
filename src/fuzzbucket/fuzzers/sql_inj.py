@@ -87,7 +87,8 @@ class InjSQLFuzzer(AbstractFuzzer):
             if not fuzzTargets:
                 continue
 
-            if not self.ctx.prob.probe_reactivity(self.session, url, method, fields, fuzzTargets, dete=self.ctx.dete, headers=self.headers):
+            if not self.ctx.prob.probe_reactivity(self.session, url, method, fields, fuzzTargets, dete=self.ctx.dete,
+                                                  headers=self.headers, values=form.get("values") or {}):
                 continue
 
             # Get a baseline for later comparisons

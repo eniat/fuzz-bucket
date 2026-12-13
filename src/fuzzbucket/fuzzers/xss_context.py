@@ -126,13 +126,26 @@ def context_payloads(contexts, token):
     """
     out = []
     seen = set()
+    chain = _tamper_chain()
     for ctx in sorted(contexts):
         for marked in _breakouts(ctx, token):
+            if chain:
+                # --tamper applies to every payload sent, these included
+                from ..mutators import apply_chain
+                marked = apply_chain(marked, chain)
             if marked in seen:
                 continue
             seen.add(marked)
             out.append(("ctx:%s" % ctx, marked))
     return out
+
+
+def _tamper_chain():
+    try:
+        from ..core.utility import get_cfg
+        return list((get_cfg().get("mutate") or {}).get("tamper") or [])
+    except Exception:
+        return []
 
 
 def prebuilt_context_payloads(html, marker, token):

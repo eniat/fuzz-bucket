@@ -1,5 +1,5 @@
 http:
-  user_agent: "fuzzer/0.1 (local testing)"
+  user_agent: "FuzzBucket/{version} (authorised security testing)"   # override with --user-agent
   add_referer: true
   # proxy: "http://127.0.0.1:8080"   # set with --proxy to route through Burp/ZAP
   verify_tls: true                    # set false with --insecure for HTTPS through Burp

@@ -30,9 +30,32 @@ def classify_confidence(finding):
     return "tentative"
 
 
+# Header values that are credentials. Redacted in every report file (findings
+# JSON, Markdown, HTML, curl) unless the operator passes --no-redact, because
+# reports are shared with clients and teammates.
+SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie",
+                     "x-api-key", "x-auth-token", "x-csrf-token", "x-xsrf-token"}
+REDACTED = "<redacted>"
+_REDACT = {"on": True}
+
+
+def set_redaction(enabled):
+    _REDACT["on"] = bool(enabled)
+
+
+def _redact_headers(headers):
+    out = dict(headers or {})
+    if not _REDACT["on"]:
+        return out
+    for k in list(out):
+        if k.lower() in SENSITIVE_HEADERS:
+            out[k] = REDACTED
+    return out
+
+
 def _curl(req):
     parts = ["curl", "-i", "-X", (req.method or "GET"), shlex.quote(req.url or "")]
-    for k, v in (req.headers or {}).items():
+    for k, v in _redact_headers(req.headers).items():
         if k.lower() == "content-length":
             continue
         parts += ["-H", shlex.quote(f"{k}: {v}")]
@@ -44,29 +67,36 @@ def _curl(req):
     return " ".join(parts)
 
 
-def build_evidence(response, body_cap=4000):
+def _request_dict(req):
+    body = req.body
+    if isinstance(body, bytes):
+        body = body.decode("utf-8", "replace")
+    return {"method": req.method, "url": req.url,
+            "headers": _redact_headers(req.headers), "body": body}
+
+
+def build_evidence(response, body_cap=4000, setup=None):
     """
         Capture the full request, response and a replayable curl for a finding.
+        `setup` is an earlier response whose request must be replayed first
+        (e.g. the submit of a stored XSS before the page that shows it); its
+        curl is chained in front so the replay reproduces the finding.
     """
     try:
         req = response.request
-        body = req.body
-        if isinstance(body, bytes):
-            body = body.decode("utf-8", "replace")
-        return {
-            "request": {
-                "method": req.method,
-                "url": req.url,
-                "headers": dict(req.headers or {}),
-                "body": body,
-            },
+        ev = {
+            "request": _request_dict(req),
             "response": {
                 "status": response.status_code,
-                "headers": dict(response.headers or {}),
+                "headers": _redact_headers(response.headers),
                 "body": (response.text or "")[:body_cap],
             },
             "curl": _curl(req),
         }
+        if setup is not None and getattr(setup, "request", None) is not None:
+            ev["setup_request"] = _request_dict(setup.request)
+            ev["curl"] = _curl(setup.request) + " && " + ev["curl"]
+        return ev
     except Exception:
         return None
 
@@ -149,7 +179,9 @@ def write_reports(folder, target_url, findings, stats=None):
     data = {
         "generated_at": generated,
         "target": target_url,
-        "summary": {"findings": len(findings or []), **counts, "requests": (stats or {}).get("requests")},
+        "summary": {"findings": len(findings or []), **counts, "requests": (stats or {}).get("requests"),
+                    "interrupted": bool((stats or {}).get("interrupted")),
+                    "incomplete": list((stats or {}).get("incomplete") or [])},
         "findings": [
             {**f.to_dict(), "confidence": getattr(f, "confidence", None) or classify_confidence(f)}
             for f in (findings or [])
@@ -165,6 +197,12 @@ def _markdown(target, generated, findings, counts, stats):
     lines = [f"# FuzzBucket report: {target}", "",
              f"Generated {generated}  ",
              f"Confirmed {counts['confirmed']} | Firm {counts['firm']} | Tentative {counts['tentative']}", ""]
+    if (stats or {}).get("interrupted"):
+        lines += ["**Interrupted: partial results only.**", ""]
+    for why in (stats or {}).get("incomplete") or []:
+        lines.append(f"**Scan incomplete:** {why}  ")
+    if (stats or {}).get("incomplete"):
+        lines.append("")
     for conf in ("confirmed", "firm", "tentative"):
         group = [f for f in findings if (getattr(f, "confidence", None) or classify_confidence(f)) == conf]
         if not group:
@@ -198,6 +236,10 @@ def _html_report(target, generated, findings, counts, stats):
              f"<h1>FuzzBucket report</h1><p>Target: <code>{_html.escape(str(target))}</code><br>",
              f"Generated {generated}<br>",
              f"Confirmed {counts['confirmed']} &middot; Firm {counts['firm']} &middot; Tentative {counts['tentative']}</p>"]
+    if (stats or {}).get("interrupted"):
+        parts.append("<p><b>Interrupted: partial results only.</b></p>")
+    for why in (stats or {}).get("incomplete") or []:
+        parts.append(f"<p><b>Scan incomplete:</b> {_html.escape(str(why))}</p>")
     for conf in ("confirmed", "firm", "tentative"):
         group = [f for f in findings if (getattr(f, "confidence", None) or classify_confidence(f)) == conf]
         if not group:

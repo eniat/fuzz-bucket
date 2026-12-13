@@ -1,12 +1,23 @@
 import logging
 
 from uuid import uuid4
+from urllib.parse import quote
 
 from ..runtime.context import AppContext
 from ..core.base_fuzzer import AbstractFuzzer
 from ._inject_common import analyze_injection
+from ..runtime import session_guard
 
 log = logging.getLogger(__name__)
+
+
+def _cookie_variants(value):
+    safe = value.replace(";", ",").replace("\r", "").replace("\n", "")
+    out = [safe]
+    enc = quote(value, safe="")
+    if enc != safe:
+        out.append(enc)
+    return out
 
 
 class HeaderCookieInjectFuzzer(AbstractFuzzer):
@@ -110,18 +121,25 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
                     break
                 value = self.ctx.util.canary(raw, self.token) if kind_name == "xss" else raw
                 for where, name in points():
-                    headers = dict(self.headers)
-                    cookies = dict(self.baseCookies)
                     if where == "header":
-                        headers[name] = value
-                    else:
-                        cookies[name] = value
-                    add(f"{where}:{name}", headers, cookies, kind_name, raw)
+                        headers = dict(self.headers)
+                        headers[name] = value.replace("\r", "").replace("\n", "")
+                        add(f"{where}:{name}", headers, dict(self.baseCookies), kind_name, raw)
+                        continue
+                    # ';' ends a cookie value in every parser, so send a
+                    # cookie-safe form (',' keeps the JS valid) and a
+                    # percent-encoded form (for frameworks that decode cookies)
+                    for variant in _cookie_variants(value):
+                        cookies = dict(self.baseCookies)
+                        cookies[name] = variant
+                        add(f"{where}:{name}", dict(self.headers), cookies, kind_name, raw)
 
         return self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
 
     def sendRequest(self, method, url, **kwargs):
         if self.bailEvent and getattr(self.bailEvent, "is_set", lambda: False)():
+            return None
+        if session_guard.is_dead():
             return None
         try:
             kwargs.setdefault("headers", self.headers)

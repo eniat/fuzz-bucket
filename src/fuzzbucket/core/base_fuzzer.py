@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..core.utility import get_cfg
 from ..runtime.throttle import buildSession
-from ..runtime import session_guard
+from ..runtime import session_guard, runstate
 from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,9 @@ class AbstractFuzzer (ABC):
         # If bail on first then bail
         if self.bailEvent and getattr(self.bailEvent, "is_set", lambda: False)():
             return  None
+        # A lost session stops all further sends
+        if session_guard.is_dead():
+            return None
 
         try:
             # To allow overrides
@@ -91,12 +94,14 @@ class AbstractFuzzer (ABC):
 
         with ThreadPoolExecutor(max_workers= max_workers) as executor:
             futures = {}
+            futures_req = {}
             for method, url, kwargs, meta in requestsList:
                 if self.bailEvent and self.bailEvent.is_set():
                     break
 
-                fut = executor.submit(self.sendRequest, method, url, **(kwargs or {}))
+                fut = executor.submit(self.sendRequest, method, url, **dict(kwargs or {}))
                 futures[fut] = meta
+                futures_req[fut] = (method, url, kwargs)
 
             for fut in as_completed(futures):
                 if self.bailEvent and self.bailEvent.is_set():
@@ -114,11 +119,18 @@ class AbstractFuzzer (ABC):
                 if res is None:
                     continue
 
-                # Detect a dropped authenticated session and re-login (or stop)
-                if session_guard.enabled() and session_guard.looks_logged_out(res):
-                    session_guard.recover(self.session, getattr(self, "ctx", None))
-
                 meta = futures[fut] or {}
+
+                # A dropped authenticated session: never analyse the logged-out
+                # response (it is not the app's answer to the payload). Re-login
+                # and resend the request once; if that fails the run stops.
+                if session_guard.enabled() and session_guard.looks_logged_out(res):
+                    if not session_guard.recover(self.session, getattr(self, "ctx", None)):
+                        break
+                    method, url, kwargs = futures_req[fut]
+                    res = self.sendRequest(method, url, **dict(kwargs or {}))
+                    if res is None or session_guard.looks_logged_out(res):
+                        continue
 
                 # If raw responses required
                 if collectRaw:
@@ -141,8 +153,13 @@ class AbstractFuzzer (ABC):
                         except Exception:
                             log.debug("evidence capture failed", exc_info=True)
                     findings.append(finding)
+                    runstate.add_findings([finding])
                     bail = getattr(finding, "bail", False)
                     if self.bailEvent and bail:
                         self.bailEvent.set()
                         break
+
+            # Do not send what is still queued after a bail or a lost session
+            for pending in futures:
+                pending.cancel()
         return findings

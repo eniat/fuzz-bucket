@@ -15,10 +15,11 @@ class ParamPathFuzzer(AbstractFuzzer):
     """
     name: str = "param"
 
-    def __init__(self, baseUrl, wordlistPath=None, loginUsername=None, loginPassword=None,loginPath=None, session=None, auth=None, bailEvent=None,cfg=None, ctx: AppContext | None = None):
+    def __init__(self, baseUrl, wordlistPath=None, loginUsername=None, loginPassword=None,loginPath=None, session=None, auth=None, bailEvent=None,cfg=None, param=None, ctx: AppContext | None = None):
 
         super().__init__(baseUrl=baseUrl, session=session, wordlistPath=wordlistPath, bailEvent=bailEvent, cfg=cfg)
         self.ctx = ctx
+        self.param = param
         if self.ctx is None:
             raise ValueError("Param Fuzzer requires an AppContext")
 
@@ -104,14 +105,15 @@ class ParamPathFuzzer(AbstractFuzzer):
         # If vulnerability hit add to results
         res = Finding(
             type="param",
-            url=response.url,
+            url=response.url.split("?", 1)[0],
             method="GET",
+            param=self.param,
             payload=payload,
             status_code=response.status_code,
             indicator=indicator
         )
         with self.lock:
-            key = (response.url.split("?", 1)[0], indicator, "param")
+            key = (response.url.split("?", 1)[0], indicator, "param", self.param)
             self.vulnerablePaths[key] = res
         setattr(res, "bail", True)
         return res

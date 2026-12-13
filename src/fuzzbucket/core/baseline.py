@@ -1,6 +1,6 @@
 import logging
 
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 from ..core.utility import get_cfg
 from ..runtime.throttle import netElapsedMs
@@ -30,8 +30,18 @@ def getBaseline(session, baseUrl, headers):
     """
         Help path fuzzing with false positives
     """
-    testPath = cfg["fuzz"]["baseline_404_path"]
-    testUrl = urljoin(baseUrl, testPath)
+    # Probe a missing page next to the URL being fuzzed rather than at the
+    # site root, so the baseline request stays inside --scope.
+    testPath = cfg["fuzz"]["baseline_404_path"].lstrip("/")
+    parsed = urlparse(baseUrl)
+    last = parsed.path.rsplit("/", 1)[-1]
+    if parsed.path.endswith("/"):
+        folder = parsed.path
+    elif "." in last:                       # a file: probe next to it
+        folder = parsed.path.rsplit("/", 1)[0] + "/"
+    else:                                   # a directory-like path: probe inside it
+        folder = (parsed.path or "") + "/"
+    testUrl = urljoin(f"{parsed.scheme}://{parsed.netloc}{folder}", testPath)
 
     try:
         res = session.get(testUrl, headers=headers, timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["baseline_get"])
@@ -45,7 +55,9 @@ def getBaseline(session, baseUrl, headers):
 
 def sqliBaseline( session, headers, endpoint, method, fields, util: "UtilService"):
     """
-        Get baseline to compare if SQLi worked
+        Get baseline to compare if SQLi worked. Uses the same redirect policy
+        and timeout as the fuzz requests it is compared with, so a normal
+        post-redirect-get (302) is not mistaken for a SQLi difference.
     """
     try:
         if method == "POST":
@@ -55,8 +67,8 @@ def sqliBaseline( session, headers, endpoint, method, fields, util: "UtilService
                 endpoint,
                 data=baseData,
                 headers=headers,
-                timeout=cfg["sqli"]["timeout_blind"],
-                allow_redirects=cfg["http"]["redirects"]["baseline_post"]
+                timeout=cfg["http"]["timeout_post_seconds"],
+                allow_redirects=cfg["http"]["redirects"]["fuzz_post"]
             )
 
             baseText, baseStatus = res.text or "", res.status_code
@@ -65,7 +77,7 @@ def sqliBaseline( session, headers, endpoint, method, fields, util: "UtilService
             res = session.get(
                 endpoint,
                 headers=headers,
-                timeout=cfg["sqli"]["timeout_blind"],
+                timeout=cfg["http"]["timeout_get_seconds"],
                 allow_redirects=cfg["http"]["redirects"]["baseline_get"]
             )
 
@@ -78,8 +90,8 @@ def sqliBaseline( session, headers, endpoint, method, fields, util: "UtilService
                 endpoint,
                 params=params,
                 headers=headers,
-                timeout=cfg["sqli"]["timeout_blind"],
-                allow_redirects=cfg["http"]["redirects"]["baseline_get"]
+                timeout=cfg["http"]["timeout_get_seconds"],
+                allow_redirects=cfg["http"]["redirects"]["fuzz_get"]
             )
 
             baseText, baseStatus = res.text or "", res.status_code

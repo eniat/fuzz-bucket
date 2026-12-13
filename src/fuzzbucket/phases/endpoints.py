@@ -1,7 +1,7 @@
 import threading
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, quote
 from pathlib import PurePosixPath
 from uuid import uuid4
 
@@ -9,6 +9,27 @@ from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
 from ..runtime import console
 
 log = logging.getLogger(__name__)
+
+
+def _per_param_urls(fullUrl, params, endpo, util):
+    """
+        One URL per fuzzable param, with FUZZ in that param only and every other
+        param kept at its captured value (or '1'). Honours -p (fuzz_only) and
+        the field skip list, so a param the operator excluded is never touched.
+    """
+    fuzzOnly = endpo.get("fuzz_only")
+    vals = endpo.get("values") or {}
+    if fuzzOnly:
+        targets = [p for p in params if p in fuzzOnly]
+    else:
+        targets = [p for p in params if util.is_fuzzable_field(p)]
+    out = []
+    for target in targets:
+        query = "&".join(
+            f"{quote(str(p), safe='')}=" + ("FUZZ" if p == target else quote(str(vals.get(p, "1")), safe=""))
+            for p in params)
+        out.append((target, f"{fullUrl}?{query}" if "?" not in fullUrl else f"{fullUrl}&{query}"))
+    return out
 
 class EndpointsPhase (FuzzerPhase):
     """
@@ -130,54 +151,54 @@ class EndpointsPhase (FuzzerPhase):
                 interesting = getattr(path_fuzzer, "interesting", None)
                 if interesting: results.extend(interesting)
 
-            if self.run_params and params:
+            perParam = _per_param_urls(fullUrl, params, endpo, ctx.runtime.util) if params else []
 
-                # Param fuzzing
-                fuzzQuery = "&".join([f"{p}=FUZZ" for p in params])
-                fuzzedUrl = f"{fullUrl}?{fuzzQuery}" if "?" not in fullUrl else f"{fullUrl}&{fuzzQuery}"
+            if self.run_params and perParam:
 
-                console.verbose(f"[Thread] Param Fuzzing: {fuzzedUrl}")
-                bail = threading.Event() if args.bail_on_hit else None
+                # Param traversal fuzzing, one param at a time
+                for target, fuzzedUrl in perParam:
+                    console.verbose(f"[Thread] Param Fuzzing: {fuzzedUrl}")
+                    bail = threading.Event() if args.bail_on_hit else None
 
-                param_fuzzer = ctx.runtime.fuzz.create(
-                    "param",
-                    baseUrl=fuzzedUrl,
-                    wordlistPath=self.wordlistPathsParams,
-                    session=sess,
-                    auth=False,
-                    bailEvent=bail,
-                    ctx=ctx.runtime
-                )
+                    param_fuzzer = ctx.runtime.fuzz.create(
+                        "param",
+                        baseUrl=fuzzedUrl,
+                        wordlistPath=self.wordlistPathsParams,
+                        session=sess,
+                        auth=False,
+                        bailEvent=bail,
+                        param=target,
+                        ctx=ctx.runtime
+                    )
 
-                res = param_fuzzer.run()
-                if res:
-                    results.extend(res)
+                    res = param_fuzzer.run()
+                    if res:
+                        results.extend(res)
 
-            if self.run_xss_params and params:
-                runToken = f"XSSCanary-{uuid4().hex[:8]}"
+            if self.run_xss_params and perParam:
 
-                # XSS fuzzing via params
-                fuzzQuery = "&".join([f"{p}=FUZZ" for p in params])
-                fuzzedUrl = f"{fullUrl}?{fuzzQuery}" if "?" not in fullUrl else f"{fullUrl}&{fuzzQuery}"
+                # XSS fuzzing, one param at a time
+                for target, fuzzedUrl in perParam:
+                    runToken = f"XSSCanary-{uuid4().hex[:8]}"
+                    console.verbose(f"[Thread] XSS Param Fuzzing: {fuzzedUrl}")
+                    bail = threading.Event() if args.bail_on_hit else None
 
-                console.verbose(f"[Thread] XSS Param Fuzzing: {fuzzedUrl}")
-                bail = threading.Event() if args.bail_on_hit else None
+                    xss_param_fuzzer = ctx.runtime.fuzz.create(
+                        "xss_param",
+                        baseUrl=fuzzedUrl,
+                        wordlistPath=self.wordlistXss,
+                        session=sess,
+                        auth=False,
+                        token=runToken,
+                        bailEvent=bail,
+                        param=target,
+                        ctx=ctx.runtime
+                    )
 
-                xss_param_fuzzer = ctx.runtime.fuzz.create(
-                    "xss_param",
-                    baseUrl=fuzzedUrl,
-                    wordlistPath=self.wordlistXss,
-                    session=sess,
-                    auth=False,
-                    token=runToken,
-                    bailEvent=bail,
-                    ctx=ctx.runtime
-                )
+                    res = xss_param_fuzzer.run()
 
-                res = xss_param_fuzzer.run()
-
-                if res:
-                    results.extend(res)
+                    if res:
+                        results.extend(res)
 
             if self.run_sqli and params:
 
@@ -195,7 +216,12 @@ class EndpointsPhase (FuzzerPhase):
                     ctx=ctx.runtime
                 )
 
-                res = sqli_param_fuzzer.run({"endpoints": [{"url": fullUrl, "method": "GET", "params": params}]})
+                sqliEp = {"url": fullUrl, "method": "GET", "params": params}
+                if endpo.get("fuzz_only"):
+                    sqliEp["fuzz_only"] = endpo.get("fuzz_only")
+                if endpo.get("values"):
+                    sqliEp["values"] = endpo.get("values")
+                res = sqli_param_fuzzer.run({"endpoints": [sqliEp]})
 
                 if res:
                     results.extend(res)

@@ -25,7 +25,11 @@ _JS_PARAM = re.compile(
     """)
 
 # Endpoints / URLs.
-_HTML_URL = re.compile(r"""(?i)\b(?:href|src|action)\s*=\s*["']([^"'#>\s]+)""")
+# Form actions are left out on purpose: the crawler records forms with their
+# real method and applies the form-field denylist; mining them as GET endpoints
+# would fuzz e.g. a password-change action over GET.
+_HTML_URL = re.compile(r"""(?i)\b(?:href|src)\s*=\s*["']([^"'#>\s]+)""")
+_FORM_ACTION = re.compile(r"""(?i)\baction\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""")
 _JS_URL = re.compile(
     r"""(?x)
     (?: fetch | axios(?:\.\w+)? | \.open ) \s* \( \s* (?:['"][A-Z]+['"]\s*,\s*)? ['"]([^'"]{1,300})['"]
@@ -56,13 +60,18 @@ def _clean_params(names):
     return out
 
 
-def mine_params(*texts):
-    """Candidate parameter names found across the given HTML/JS blobs."""
+def mine_params(*texts, links=True):
+    """
+        Candidate parameter names found across the given HTML/JS blobs.
+        links=False leaves out query keys of URLs in the text (those belong to
+        the linked endpoint, not to the page the link sits on).
+    """
     found = set()
     for text in texts:
         if not text:
             continue
-        found.update(m.group(1) for m in _QUERY_KEY.finditer(text))
+        if links:
+            found.update(m.group(1) for m in _QUERY_KEY.finditer(text))
         found.update(m.group(1) for m in _INPUT_NAME.finditer(text))
         for m in _JS_PARAM.finditer(text):
             found.update(g for g in m.groups() if g)
@@ -79,6 +88,7 @@ def mine_endpoints(*texts, base=None, same_host_only=True):
     for text in texts:
         if not text:
             continue
+        text = _FORM_ACTION.sub("", text)
         raw.update(m.group(1) for m in _HTML_URL.finditer(text))
         for m in _JS_URL.finditer(text):
             raw.update(g for g in m.groups() if g)

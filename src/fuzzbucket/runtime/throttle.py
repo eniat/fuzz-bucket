@@ -86,6 +86,7 @@ class Stats:
         self.retries = 0
         self.throttled = 0
         self.errors = 0
+        self.timeouts = 0
 
     def addRequest(self, n=1):
         with self.lock:
@@ -103,6 +104,10 @@ class Stats:
         with self.lock:
             self.errors += n
 
+    def addTimeout(self, n=1):
+        with self.lock:
+            self.timeouts += n
+
     def snapshot(self):
         with self.lock:
             return {
@@ -110,6 +115,7 @@ class Stats:
                 "retries": self.retries,
                 "throttled": self.throttled,
                 "errors": self.errors,
+                "timeouts": self.timeouts,
             }
 
 
@@ -126,8 +132,10 @@ def _audit_write(method, url, status, ms):
     if fh is None:
         return
     import json as _json
+    now = time.time()
     line = _json.dumps({
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)) + ".%03d" % int((now % 1) * 1000),
+        "t": round(now, 3),
         "method": method,
         "url": url,
         "status": status,
@@ -226,7 +234,7 @@ class ThrottledHTTPAdapter(HTTPAdapter):
             t0 = time.perf_counter()
             try:
                 response = super().send(request, **kwargs)
-            except requests.exceptions.ConnectionError:
+            except requests.exceptions.ConnectionError as e:
                 # Covers connect timeouts too, but not read timeouts
                 if attempt < self.retries:
                     attempt += 1
@@ -234,6 +242,19 @@ class ThrottledHTTPAdapter(HTTPAdapter):
                     time.sleep(self.backoff * (2 ** (attempt - 1)))
                     continue
                 self.stats.addError()
+                kind = "timeout" if isinstance(e, requests.exceptions.ConnectTimeout) else "error"
+                _audit_write(request.method, request.url, kind, (time.perf_counter() - t0) * 1000.0)
+                raise
+            except requests.exceptions.Timeout:
+                # Read timeout: the request was sent, so it is not retried, but
+                # it is counted and audited so a slow target is visible.
+                self.stats.addError()
+                self.stats.addTimeout()
+                _audit_write(request.method, request.url, "timeout", (time.perf_counter() - t0) * 1000.0)
+                raise
+            except requests.exceptions.RequestException:
+                self.stats.addError()
+                _audit_write(request.method, request.url, "error", (time.perf_counter() - t0) * 1000.0)
                 raise
 
             netMs = (time.perf_counter() - t0) * 1000.0
@@ -292,6 +313,7 @@ def configure(cfg, headers=None, cookies=None):
     _CONFIG["backoff"] = max(0.0, float(rate.get("retry_backoff_seconds", 0.3) or 0.3))
     _CONFIG["honor_retry_after"] = bool(rate.get("honor_retry_after", True))
     _CONFIG["headers"] = dict(headers or {})
+    _CONFIG["user_agent"] = ((cfg or {}).get("http", {}) or {}).get("user_agent")
     _CONFIG["cookies"] = dict(cookies or {})
 
     http = (cfg or {}).get("http", {}) or {}
@@ -348,6 +370,11 @@ def buildSession(poolSize=None, block=False):
     if _CONFIG.get("proxies"):
         session.proxies.update(_CONFIG["proxies"])
     session.verify = _CONFIG.get("verify", True)
+
+    # Every request identifies the scanner the same way (active checks, OOB,
+    # the browser proxy...), unless a fuzzer or -H sets its own
+    if _CONFIG.get("user_agent"):
+        session.headers["User-Agent"] = _CONFIG["user_agent"]
 
     # Run wide extra headers/cookies (e.g. auth tokens, WAF bypass values).
     # Fuzzers only set User-Agent/Referer per request, so these survive the merge.

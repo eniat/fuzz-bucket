@@ -76,6 +76,22 @@ def _parse_cookie_header(value):
     return out
 
 
+HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+
+
+def check_method(spec):
+    """
+        Form and query fuzzing can only send GET or POST; any other method is
+        only supported for JSON bodies (sent as-is). Refuse rather than quietly
+        sending a different method than the operator asked for.
+    """
+    method = (spec.method or "GET").upper()
+    if method in ("GET", "POST") or spec.json_body is not None:
+        return
+    raise ValueError(f"method {method} is only supported with a JSON body; "
+                     "form and query targets are fuzzed with GET or POST")
+
+
 def parse_raw_request(text, default_scheme="http"):
     """
         Parse a raw HTTP request (Burp 'Copy to file' / sqlmap -r) into a
@@ -93,14 +109,26 @@ def parse_raw_request(text, default_scheme="http"):
     if len(parts) < 2:
         raise ValueError(f"Malformed request line: {lines[0]!r}")
     method, target = parts[0].upper(), parts[1]
+    if method not in HTTP_METHODS:
+        raise ValueError(f"Unsupported HTTP method {parts[0]!r} on the request line")
 
     # Headers until the first blank line, then the body
     headers = {}
     i = 1
+    last = None
     while i < len(lines) and lines[i].strip():
-        name, sep, val = lines[i].partition(":")
-        if sep:
-            headers[name.strip()] = val.strip()
+        line = lines[i]
+        if line[:1] in (" ", "\t") and last:
+            headers[last] += " " + line.strip()      # folded header continuation
+            i += 1
+            continue
+        name, sep, val = line.partition(":")
+        if not sep or not name.strip() or " " in name.strip():
+            raise ValueError(f"Malformed header on line {i + 1}: {line[:60]!r} "
+                             "(is the blank line between the headers and the body missing, "
+                             "or is the file truncated?)")
+        last = name.strip()
+        headers[last] = val.strip()
         i += 1
     body = "\n".join(lines[i + 1:]).strip() if i < len(lines) else ""
 

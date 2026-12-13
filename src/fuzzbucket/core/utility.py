@@ -73,6 +73,8 @@ def loadWordlist(path):
     except Exception as e:
         # On error raise exception
         raise RuntimeError(f"[-] Failed to load wordlist from {path}: {e}")
+    # Fill the timing placeholder for every check, not only blind SQLi
+    words = [expandTimeToken(w) if "__TIME__" in w else w for w in words]
     return _mutate(words)
 
 def collapseDuplicates (items: list[Finding]) -> list[Finding]:
@@ -147,7 +149,13 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
 
         pageUrl = f"{scheme}://{host}{groupPath}"
 
-        key = (typ, host, groupPath, indicator, param)
+        method = (getattr(item, "method", "GET") or "GET").upper()
+        # One finding per (class, page, method, param): several contexts or
+        # payloads that hit the same param are merged into its indicator
+        # A GET form built from a URL's query and the URL param itself are the
+        # same reflected XSS, so they share a key
+        keyType = "xss_reflected" if (typ in ("xss_param", "xss_form") and method == "GET") else typ
+        key = (keyType, host, groupPath, method, param)
 
         if key not in groups:
             rep = Finding(
@@ -163,12 +171,19 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
                 response_snippet=((getattr(item, "response_snippet", "") or "")[:200])
             )
             from ..core.report import classify_confidence
-            rep.confidence = classify_confidence(rep)
+            rep.confidence = getattr(item, "confidence", None) or classify_confidence(rep)
             rep.evidence = getattr(item, "evidence", None)
             groups[key] = rep
             emitted.append(rep)
 
         rep = groups[key]
+        # Merge indicators and keep the strongest confidence seen
+        if indicator and indicator != "N/A" and indicator not in (rep.indicator or "").split(", "):
+            rep.indicator = indicator if rep.indicator in ("", "N/A", None) else f"{rep.indicator}, {indicator}"
+        _rank = {"confirmed": 3, "firm": 2, "tentative": 1}
+        itemConf = getattr(item, "confidence", None)
+        if itemConf and _rank.get(itemConf, 0) > _rank.get(rep.confidence, 0):
+            rep.confidence = itemConf
         # Keep the first captured evidence for the group
         if getattr(rep, "evidence", None) is None and getattr(item, "evidence", None) is not None:
             rep.evidence = item.evidence
@@ -256,7 +271,9 @@ def sortWordlist(name):
     if candidate.exists():
         return candidate
 
-    raise FileNotFoundError(f"Wordlist '{name}' not found in {WORDLIST_DIR}")
+    bundled = ", ".join(sorted(x.stem for x in WORDLIST_DIR.glob("*.txt")))
+    raise FileNotFoundError(f"Wordlist '{name}' not found: it is not a file and not a bundled "
+                            f"list ({bundled}). Not starting the scan")
 
 def getDirectories(path):
     """
@@ -330,7 +347,27 @@ def expandTimeToken(payload, seconds=BLIND_TIME):
     """
     return (payload or "").replace("__TIME__", str(seconds))
 
+# Tampers that only encode characters: safe to apply to the canary statement
+# without changing what it does once decoded (case/space/comment tampers would
+# break the JavaScript, so they are not applied to it).
+_ENCODING_TAMPERS = ("urlencode", "doubleurlencode", "charencode", "htmlencode", "htmlencodehex")
+
+
 def canary(payload, token):
+    """
+        Append payload with unique token. With --tamper, the appended canary is
+        encoded the same way as the payload so nothing goes out raw.
+    """
+    striped = (payload or "").strip()
+    marked = _canaryCore(payload, token)
+    chain = [t for t in ((get_cfg().get("mutate") or {}).get("tamper") or []) if t in _ENCODING_TAMPERS]
+    if chain and marked.startswith(striped) and len(marked) > len(striped):
+        from ..mutators import apply_chain
+        marked = striped + apply_chain(marked[len(striped):], chain)
+    return marked
+
+
+def _canaryCore(payload, token):
     """
         Append payload with unique token
     """

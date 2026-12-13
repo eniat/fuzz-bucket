@@ -6,18 +6,88 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed
+Engagement-readiness pass: every item from the QA review of 0.2.1 is fixed and
+re-tested against a local lab (127.0.0.1 only).
+
+### Safety
 - Error responses (4xx/5xx) are now analysed. They were dropped before
   analysis, so error-based SQLi answered with HTTP 500 (form, GET, JSON body
   and header injection points) was never reported, and a 401 never reached the
   session-drop check.
 - The static crawler no longer submits POST forms that contain a password
-  field, match the field-name denylist, or are blocked by `--safe`. Previously
-  only the form's URL was checked, so a password-change form was submitted
-  even with `--safe`.
-- The static crawler now applies scope and the denylist to `<img>` and
-  `<script>` URLs before fetching them, so a link such as
-  `<img src="/api/delete?id=7">` is no longer requested.
+  field, match the field-name denylist, or are blocked by `--safe`, and applies
+  scope and the denylist to `<img>`/`<script>` URLs and to the page a form
+  POST lands on.
+- An invalid `--scope`, `--exclude` or `--allow` regex stops the run before any
+  request (exit 2). It used to be dropped, which switched scope off.
+- `--scope` now confines everything: path traversal no longer walks up to the
+  site root, the 404 baseline is probed next to the URL under test, and in
+  targeted mode an out-of-scope or denylisted target gets no request from any
+  check (active checks, OOB, header/cookie and JSON injection included).
+  Scope patterns match `scheme://host/path`, not the query string.
+- The browser (dynamic crawl, DOM XSS) is forced through a local filtering
+  proxy: scope and denylist (blocked requests get a 403 and are audited), the
+  shared rate limit, the audit log and `--proxy` now apply to browser traffic.
+  Chrome also blocks denylisted URL patterns itself, covering HTTPS paths.
+- Selenium no longer phones out during a scan: usage stats are turned off and
+  a `chromedriver` on `PATH` is used directly, so no online version lookup.
+- Scope and the denylist judge the path that will actually be requested
+  (`/about/../../etc/passwd` is `/etc/passwd`), since the HTTP library resolves
+  `..` before sending.
+- `--mine` no longer turns form actions into GET endpoints (it fuzzed a
+  password-change action over GET with its password fields), and endpoints now
+  get the same field-name denylist as forms.
+- Session drops: the logged-out response is never analysed (it was reported as
+  a confirmed SQLi), the request is resent after re-login, each session is
+  re-logged in on its own, a failed re-login (or no authenticated session at
+  all) stops the run with exit 2, and the default login path is used to spot a
+  redirect to login when `-k` is not given.
+
+### Correctness
+- `-p` is honoured by XSS and traversal param fuzzing and by the reactivity
+  and reflection probes (other params keep their captured value), and each
+  param is fuzzed on its own.
+- The rate cap holds at send time: authenticated session pools no longer block
+  waiting for a connection after the limiter gave a slot, which let requests
+  bunch up.
+- No more confirmed SQLi false positives on post-redirect-get forms: baselines
+  use the same redirect policy as the fuzz requests, and submit buttons are
+  never fuzzed.
+- Cookie injection payloads no longer contain `;` (which ended the cookie
+  value); a cookie-safe and a percent-encoded variant are sent.
+- `--mine` attaches mined params only where they were found (the page or the
+  endpoints a script references), capped by `--mine-cap` (default 10). It used
+  to attach 30 params to every endpoint, multiplying traffic about tenfold.
+- `--tamper` now also applies to context-aware payloads, and encoding tampers
+  apply to the XSS canary too, so nothing goes out raw.
+- `__TIME__` in wordlists is filled in for every check, not only blind SQLi.
+- Only GET/POST are accepted for form/query targets (other methods only with a
+  JSON body), instead of silently sending GET.
+
+### Errors and exit codes
+- Exit 2 whenever the scan did not run as asked: no response from the target
+  (refused, DNS failure, timeouts), a bad `-r` file (empty, missing, no blank
+  line before the body, unknown method), a missing wordlist (named in the
+  message), a dead `--proxy` (preflight now aborts), Chrome failing to start, a
+  crashed phase, an out-of-scope target or a lost session. The reason is
+  printed and recorded in the report.
+- Ctrl-C exits 130 and still writes the findings so far, marked as partial.
+- `--timeout` now applies to crawling and baselines too. Read timeouts are
+  counted in the run summary and written to `requests.jsonl`.
+
+### Output
+- Every finding carries its parameter (XSS, stored XSS, DOM XSS, blind SQLi,
+  traversal), and duplicates are merged per class, page, method and parameter.
+- Stored-XSS evidence replays the submit and then the page; blind SQLi
+  findings now carry evidence.
+- `requests.jsonl` has millisecond timestamps and logs failed, timed-out and
+  blocked requests, plus all browser traffic.
+- Reports redact credential headers (`Authorization`, `Cookie`, ...) unless
+  `--no-redact` is given.
+- The default User-Agent is `FuzzBucket/<version> (authorised security
+  testing)` on every request, active checks, OOB and the browser included.
+- Notices at the start when a run will change target state (stored-XSS
+  testing, crawler form submission).
 
 ## [0.2.1] - 2026-12-13
 

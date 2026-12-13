@@ -21,8 +21,6 @@ class DynamicCrawler(BaseCrawler):
 
         # Imported lazily so static-only and non-crawler runs do not need Selenium
         try:
-            from selenium import webdriver
-            from selenium.webdriver.chrome.options import Options
             from selenium.webdriver.common.by import By
             from selenium.webdriver.support import expected_conditions
             from selenium.webdriver.support.ui import WebDriverWait
@@ -33,22 +31,18 @@ class DynamicCrawler(BaseCrawler):
 
         endpointsMap: dict[tuple[str, str], set[str]] = {}
         formsMap: dict[tuple[str, str], set[str]] = {}
+        submitMap: dict[tuple[str, str], set[str]] = {}
 
         # Extract domain from start
         domain = urlparse(startUrl).netloc
 
-        # Sets up selenium webdriver
-        options = Options()
-        if self.headless:
-            options.headless = True
-            options.add_argument("--headless=new")
-        options.add_argument("--window-size=1920,1080")
-
-        # TO silence console
-        options.add_argument("--log-level=3")
-        options.add_experimental_option("excludeSwitches", ["enable-logging"])
-
-        driver = webdriver.Chrome(options=options)
+        # Chrome routed through the filtering proxy (scope, denylist, rate
+        # limit, audit, --proxy); a browser that will not start is reported.
+        from ..runtime.browser import start_browser
+        browser = start_browser(self.ctx, headless=self.headless, purpose="the dynamic crawl")
+        if browser is None:
+            return [], []
+        driver = browser.driver
 
         # Selenium login
         if self.auth and self.loginUsername and self.loginPassword:
@@ -184,6 +178,8 @@ class DynamicCrawler(BaseCrawler):
                             identifier = self.ctx.util.extract_identifier(el)
                             if identifier:
                                 fields.append(identifier)
+                                if tag == "input" and (el.get_attribute("type") or "").lower() in ("submit", "button", "image", "reset"):
+                                    submitMap.setdefault((fpath, method), set()).add(identifier)
 
                     formsMap.setdefault((fpath, method), set()).update(fields)
 
@@ -194,10 +190,7 @@ class DynamicCrawler(BaseCrawler):
 
 
         finally:
-            try:
-                driver.quit()
-            except Exception:
-                log.debug("driver.quit() failed", exc_info=True)
+            browser.close()
 
             # Convert set of tuples
             endpointDicts = [
@@ -205,7 +198,8 @@ class DynamicCrawler(BaseCrawler):
                 for (path, method), params in endpointsMap.items()
             ]
             formsList = [
-                {"url": path, "method": method, "formFields": sorted(list(fields))}
+                {"url": path, "method": method, "formFields": sorted(list(fields)),
+                 "submitFields": sorted(submitMap.get((path, method), set()))}
                 for (path, method), fields in formsMap.items()
             ]
 
