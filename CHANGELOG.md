@@ -6,15 +6,6 @@ use [semantic versioning](https://semver.org/).
 
 ## [0.2.1] - 2026-12-13
 
-### Banner alignment fix
-- The braille logo no longer drifts out of line in terminals whose font has no
-  braille glyphs (Fira Code, the Kali default). Those terminals borrow braille
-  from a wider fallback font and draw each same-colour run as one string, so the
-  extra width piled up and pushed the goblin, laptop, bucket and wordmark out of
-  place. Each art cell now gets its own colour code (the blue channel alternates
-  by one, which is invisible), so every character is drawn on its own column. The
-  logo colours are now the exact artwork green and amber.
-
 ### Crawler-mode active checks and OOB
 - The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) and out-of-band
   detection (`--oob-host`) now run over every in-scope discovered endpoint during
@@ -26,6 +17,14 @@ use [semantic versioning](https://semver.org/).
   XSS as well as query parameters. Each form is probed to see where its value is
   reflected (for stored XSS, after a submit-and-revisit), and break-out payloads
   tailored to that context are tried first.
+
+### Reproducible self-benchmark
+- New `benchmarks/selfbench/`: a bundled deliberately-vulnerable target with a
+  documented ground truth (8 vulns across 6 classes + 4 non-vulnerable traps) and
+  a scoring harness, so anyone can measure the current engine's precision/recall/F1
+  locally and compare against sqlmap, dalfox and ffuf. The recorded run has
+  FuzzBucket confirming all 8 with no false positives; the README benchmark
+  section now leads with these current numbers.
 
 ## [0.2.0] - 2026-12-13
 
