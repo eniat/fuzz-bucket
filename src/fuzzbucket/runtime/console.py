@@ -101,27 +101,36 @@ _RULE = "=" * 52
 _TAGLINE = "AUTOMATED WEB SCANNER / FUZZER"
 
 
+# Exact logo colours (green goblin, amber bucket), matched to the project artwork
+_ART_RGB = {"g": (64, 200, 176), "a": (248, 128, 24)}
+
+
 def _colour_art_line(chars, cmap):
     """
-        Colour an art row by its per-cell colour map ('g' green, 'a' amber),
-        grouping runs so the line stays compact.
+        Colour an art row by its per-cell colour map ('g' green, 'a' amber).
+        Each cell gets its own colour code, alternating the blue channel by one
+        (invisible), so the terminal draws every character on its own column.
+        Without this, terminals that draw a same-colour run as one string drift
+        when braille comes from a wider fallback font (Fira Code has no braille).
     """
+    if not _COLOR:
+        return chars
     out = []
-    i = 0
-    n = len(chars)
-    while i < n:
-        col = cmap[i] if i < len(cmap) else " "
-        j = i
-        while j < n and (cmap[j] if j < len(cmap) else " ") == col:
-            j += 1
-        chunk = chars[i:j]
-        if col == "g":
-            out.append(colorize(chunk, "green", "bold"))
-        elif col == "a":
-            out.append(colorize(chunk, "yellow", "bold"))
-        else:
-            out.append(chunk)
-        i = j
+    coloured = False
+    for i, ch in enumerate(chars):
+        key = cmap[i] if i < len(cmap) else " "
+        rgb = _ART_RGB.get(key)
+        if ch == " " or rgb is None:
+            if coloured:
+                out.append(CODES["reset"])
+                coloured = False
+            out.append(ch)
+            continue
+        r, g, b = rgb
+        out.append(f"\x1b[1;38;2;{r};{g};{b + (i & 1)}m{ch}")
+        coloured = True
+    if coloured:
+        out.append(CODES["reset"])
     return "".join(out)
 
 

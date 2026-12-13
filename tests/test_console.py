@@ -52,6 +52,22 @@ def test_art_banner_has_logo_tagline_and_version():
     _reset()
 
 
+def test_art_cells_each_get_their_own_colour_code():
+    # every braille cell is its own colour run, so the terminal pins it to its column
+    import re
+    console._COLOR = True
+    line = console._colour_art_line("⣿⣿ ⣿", "gg a")
+    codes = re.findall(r"\x1b\[1;38;2;(\d+);(\d+);(\d+)m(.)", line)
+    assert [c[3] for c in codes] == ["⣿", "⣿", "⣿"]
+    assert codes[0][:3] == ("64", "200", "176")
+    assert codes[1][:3] == ("64", "200", "177")          # neighbours never share a code
+    assert codes[2][:2] == ("248", "128")                 # amber cell
+    assert re.sub(r"\x1b\[[0-9;]*m", "", line) == "⣿⣿ ⣿"
+    console._COLOR = False
+    assert console._colour_art_line("⣿⣿", "gg") == "⣿⣿"
+    _reset()
+
+
 def test_progress_disabled_is_silent_noop():
     _reset()
     buf = io.StringIO()
