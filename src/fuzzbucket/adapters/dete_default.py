@@ -1,7 +1,7 @@
 from typing import Optional, Tuple
 from requests import Response
 
-from ..fuzzers.detection import detectXSS ,detectSQLError, detectSQLiBlind, detectSQLiDiff, detectPathTraversal
+from ..fuzzers import detection
 
 from ..core.utility import get_cfg
 from ..runtime.ports import DeteService
@@ -10,14 +10,14 @@ cfg = get_cfg()
 
 class DefaultDete(DeteService):
     """
-        Wrapper for auth functions
+        Detection port adapter: a thin pass-through to fuzzers.detection
     """
 
     def detect_xss(self, body: str, token: str) -> Tuple[bool, Optional[str]]:
-        return detectXSS(body, token)
+        return detection.detect_xss(body, token)
 
     def detect_sql_error(self, body: str) -> Tuple[bool, Optional[str]]:
-        return detectSQLError(body)
+        return detection.detect_sql_error(body)
 
     def detect_sqli_blind(self, base_ms: float, test_ms: float,
                           threshold_ms: Optional[int] = None,
@@ -26,18 +26,17 @@ class DefaultDete(DeteService):
             threshold_ms = cfg["sqli"]["timing_threshold_ms"]
         if factor is None:
             factor = cfg["sqli"]["blind_timing_factor"]
-        return detectSQLiBlind(base_ms, test_ms, threshold_ms, factor)
+        return detection.detect_sqli_blind(base_ms, test_ms, threshold_ms, factor)
 
     def detect_sqli_diff(self, base_html: str, html: str,
                          is_not_sqli_blind: bool = True,
                          true: Optional[str] = None,
                          false: Optional[str] = None,
                          payload: Optional[str] = None) -> bool:
-        return detectSQLiDiff(base_html, html,
-                              isNotSQLIBlind=is_not_sqli_blind,
-                              true=true, false=false, payload=payload)
+        return detection.detect_sqli_diff(base_html, html, is_not_sqli_blind,
+                                          true, false, payload)
 
     def detect_path_traversal(self, response: Response,
                               baseline: Optional[dict] = None,
                               similarity_skip_threshold: Optional[float] = None):
-        return detectPathTraversal(response, baseline, similarity_skip_threshold)
+        return detection.detect_path_traversal(response, baseline, similarity_skip_threshold)

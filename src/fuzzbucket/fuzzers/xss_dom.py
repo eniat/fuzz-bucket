@@ -306,7 +306,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                         if self.bailEvent:
                             try:
                                 self.bailEvent.set()
-                            except:
+                            except Exception:
                                 pass
                     else:
                         find = findings[resultsKey]

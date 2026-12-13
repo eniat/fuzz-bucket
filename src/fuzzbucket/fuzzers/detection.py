@@ -25,7 +25,7 @@ BLIND_FACTOR  = cfg["sqli"]["blind_timing_factor"]
 BOOLEAN_SUCCESS_KEYWORDS = cfg["sqli"]["boolean_success_keywords"]
 BOOLEAN_FAILURE_KEYWORDS = cfg["sqli"]["boolean_failure_keywords"]
 
-def detectXSS(body, token):
+def detect_xss(body, token):
     """
         If token appears then it's worked
     """
@@ -70,7 +70,7 @@ def detectXSS(body, token):
     return False, None
 
 
-def detectSQLError(body):
+def detect_sql_error(body):
     """
         Detects SQL errors which highlights potential vulnerabilities
     """
@@ -83,7 +83,7 @@ def detectSQLError(body):
 
     return False, None
 
-def detectSQLiBlind(baseMs, testMs, thresholdMs= TIMING_THRESHOLD_MS, factor=BLIND_FACTOR):
+def detect_sqli_blind(baseMs, testMs, thresholdMs= TIMING_THRESHOLD_MS, factor=BLIND_FACTOR):
     """
         Detects SQLi blind by checking timing difference
     """
@@ -92,7 +92,7 @@ def detectSQLiBlind(baseMs, testMs, thresholdMs= TIMING_THRESHOLD_MS, factor=BLI
         log.debug("SQLi blind: base=%.1fms test=%.1fms factor=%.2f thr=%dms", baseMs, testMs, factor, thresholdMs)
     return ok
 
-def detectSQLiDiff(baseHtml, html, isNotSQLIBlind=True, true= None, false=None, payload=None):
+def detect_sqli_diff(baseHtml, html, isNotSQLIBlind=True, true= None, false=None, payload=None):
     """
         Detect SQLi content by comparing the basehtml with the html after and assessing differences/
         Detect blind SQLi by checking two word lists
@@ -154,7 +154,7 @@ def detectSQLiDiff(baseHtml, html, isNotSQLIBlind=True, true= None, false=None, 
 
     return False
 
-def detectPathTraversal(response, baseline=None, similarity_skip_threshold=cfg["fuzz"]["similarity_skip_threshold"]):
+def detect_path_traversal(response, baseline=None, similarity_skip_threshold=cfg["fuzz"]["similarity_skip_threshold"]):
     """
         Detect success based on response
     """

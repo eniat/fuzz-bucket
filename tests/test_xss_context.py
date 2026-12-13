@@ -68,9 +68,9 @@ def test_prebuilt_context_payloads_are_url_encoded_tuples():
 
 def test_breakout_payload_is_detected_as_xss():
     # the attribute-breakout payload, reflected verbatim, must trip detect_xss
-    from fuzzbucket.fuzzers.detection import detectXSS
+    from fuzzbucket.fuzzers.detection import detect_xss
     pays = xc.context_payloads({xc.ATTR_DOUBLE}, TOK)
     marked = pays[0][1]
     page = '<input value="%s">' % marked  # reflected, breaking out of the attr
-    ok, _indicator = detectXSS(page, TOK)
+    ok, _indicator = detect_xss(page, TOK)
     assert ok
