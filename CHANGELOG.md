@@ -4,10 +4,10 @@ All notable changes to this project are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/) and the project aims to
 use [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-13
 
-Work towards a general-purpose release for real, authorised targets, landing in
-phases. Will be cut as 0.3.0 when the set is complete.
+A general-purpose release for real, authorised targets: targeting, confirmation,
+mutation, new vulnerability classes, out-of-band detection and discovery.
 
 ### Banner and README
 - The startup banner is now the full FuzzBucket logo rendered in braille (the
@@ -281,9 +281,8 @@ phases. Will be cut as 0.3.0 when the set is complete.
 - Every skipped field or dropped identifier is now logged at debug level, so
   nothing is silently excluded.
 
-## [0.2.0] - 2026-12-10
+### Throttle, resilience and packaging
 
-### Added
 - Shared per-host request throttle applied to every phase (crawl, baseline,
   probe and fuzz) through one `ThrottledHTTPAdapter` mounted on all sessions.
   - `--rate-limit` now paces fuzzing too, not just the crawler.
