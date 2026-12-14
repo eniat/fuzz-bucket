@@ -33,6 +33,33 @@ class AbstractFuzzer (ABC):
         """
         return None
 
+    def reduced_payloads(self, payloads):
+        """
+            A short, cheap probe set for a target the reactivity gate could not
+            confirm: the two error probes, one boolean tautology and one timing
+            payload, drawn from the live wordlist so --swordlist and mutation
+            still apply. The gate is a priority hint, not a filter, so a target
+            that fails it is throttled to this set rather than skipped, and any
+            hit still goes through analyzeResponse / sqli_verify.
+        """
+        picks = []
+        for p in payloads:
+            low = (p or "").lower().strip()
+            if low in ("'", '"') and p not in picks:
+                picks.append(p)
+        for p in payloads:
+            low = (p or "").lower()
+            if ("or 1=1" in low or "or '1'='1" in low) and p not in picks:
+                picks.append(p)
+                break
+        util = getattr(getattr(self, "ctx", None), "util", None)
+        if util is not None:
+            for p in payloads:
+                if util.is_blind_payload(p) and p not in picks:
+                    picks.append(p)
+                    break
+        return picks or list(payloads[:4])
+
 
     @abstractmethod
     def analyzeResponse(self, response, meta):

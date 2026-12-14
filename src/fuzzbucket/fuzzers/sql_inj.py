@@ -88,9 +88,11 @@ class InjSQLFuzzer(AbstractFuzzer):
             if not fuzzTargets:
                 continue
 
-            if not self.ctx.prob.probe_reactivity(self.session, url, method, fields, fuzzTargets, dete=self.ctx.dete,
-                                                  headers=self.headers, values=form.get("values") or {}):
-                continue
+            # Priority hint, not a filter: an unconfirmed target still gets the
+            # short probe set in run() instead of being dropped.
+            verdict = self.ctx.prob.probe_reactivity_verdict(self.session, url, method, fields, fuzzTargets,
+                                                             dete=self.ctx.dete, headers=self.headers,
+                                                             values=form.get("values") or {})
 
             # Get a baseline for later comparisons
             baseText, baseStatus = self.ctx.base.sqli_baseline(self.session, url, method, fields, util=self.ctx.util, headers=self.headers)
@@ -103,8 +105,10 @@ class InjSQLFuzzer(AbstractFuzzer):
                 "base_text": baseText,
                 "base_status": baseStatus,
                 "values": form.get("values") or {},
+                "reactive": bool(verdict.get("reactive")),
             })
-        log.info("[SQLi] prepared %d forms (reactive & fuzzable)", len(self.targets))
+        log.info("[SQLi] prepared %d forms (%d reactive)", len(self.targets),
+                 sum(1 for t in self.targets if t.get("reactive")))
 
 
     def run(self, ctx=None):
@@ -126,12 +130,16 @@ class InjSQLFuzzer(AbstractFuzzer):
             baseText, baseStatus = targ["base_text"], targ["base_status"]
             vals = targ.get("values") or {}
 
+            # Reactive target gets the full list; an unconfirmed one gets the
+            # cheap probe set rather than being skipped outright.
+            payloads = self.payloads if targ.get("reactive", True) else self.reduced_payloads(self.payloads)
+
             batch = []
 
-            planned = len(self.payloads) * len(fuzzTargets)
+            planned = len(payloads) * len(fuzzTargets)
             log.info("[SQLi] planning %d requests for %s %s", planned, method, url)
 
-            for raw in self.payloads:
+            for raw in payloads:
                 # If bail on first then bail
                 if self.bailEvent and self.bailEvent.is_set():
                     break

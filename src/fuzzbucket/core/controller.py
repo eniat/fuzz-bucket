@@ -826,7 +826,11 @@ def _build_phases(args, wlPathsParams, wlXss, wlSqli):
     if getattr(args, "all", False):
         phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=False, run_sqli_b=True, wordlistXss=wlXss, wordlistSqli=wlSqli))
         phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=True, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
-        phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=False, run_sqli=True, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss, wordlistSqli=wlSqli))
+        # Blind SQLi on crawled GET endpoints (targeted mode covers these via a
+        # synthetic form, so only wire it when crawling to avoid double probes).
+        phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=False, run_sqli=True,
+                                     run_sqli_b=getattr(args, "use_crawler", False),
+                                     wordlistPathsParams=wlPathsParams, wordlistXss=wlXss, wordlistSqli=wlSqli))
         phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=True, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
         phases.append(FormsPhase(run_xss_forms=True, run_xss_stored=False, run_sqli=False, run_sqli_b=False, wordlistXss=wlXss, wordlistSqli=wlSqli))
         phases.append(DomXSSPhase())
@@ -835,10 +839,17 @@ def _build_phases(args, wlPathsParams, wlXss, wlSqli):
         phases.append(EndpointsPhase(run_paths=False, run_params=True, run_xss_params=False, wordlistPathsParams=wlPathsParams, wordlistXss=wlXss))
         return phases
 
-    if args.fuzz_paths or args.fuzz_params or args.xss_params or args.fuzz_sqli:
+    # Blind SQLi on GET URL params is only needed when crawling: targeted mode
+    # already builds a synthetic form from the query string, which the Forms
+    # phase fuzzes blind, so wiring it here too would double the (slow) timing
+    # probes. In crawl mode the GET endpoints never reach the blind fuzzer
+    # otherwise, so this is the only path that time-tests them.
+    endpointBlind = args.fuzz_sqli_b and getattr(args, "use_crawler", False)
+
+    if args.fuzz_paths or args.fuzz_params or args.xss_params or args.fuzz_sqli or endpointBlind:
         phases.append(EndpointsPhase(
             run_paths=args.fuzz_paths, run_params=args.fuzz_params, run_xss_params=args.xss_params,
-            run_sqli=args.fuzz_sqli,
+            run_sqli=args.fuzz_sqli, run_sqli_b=endpointBlind,
             wordlistPathsParams=wlPathsParams, wordlistXss=wlXss, wordlistSqli=wlSqli))
 
     if args.xss_forms or args.xss_stored or args.fuzz_sqli or args.fuzz_sqli_b:

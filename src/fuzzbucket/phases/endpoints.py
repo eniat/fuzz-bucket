@@ -37,11 +37,12 @@ class EndpointsPhase (FuzzerPhase):
     """
 
     def __init__(self, run_paths, run_params, run_xss_params, wordlistPathsParams, wordlistXss,
-                 run_sqli=False, wordlistSqli=None):
+                 run_sqli=False, wordlistSqli=None, run_sqli_b=False):
         self.run_paths = run_paths
         self.run_params = run_params
         self.run_xss_params = run_xss_params
         self.run_sqli = run_sqli
+        self.run_sqli_b = run_sqli_b
         self.wordlistPathsParams = wordlistPathsParams
         self.wordlistXss = wordlistXss
         self.wordlistSqli = wordlistSqli
@@ -89,7 +90,7 @@ class EndpointsPhase (FuzzerPhase):
             return []
         if self.run_xss_params and not self.wordlistXss:
             return []
-        if self.run_sqli and not self.wordlistSqli:
+        if (self.run_sqli or self.run_sqli_b) and not self.wordlistSqli:
             ctx.runtime.util.status("[!] SQLi on URL params needs a wordlist (--swordlist). Skipping.")
             return []
 
@@ -222,6 +223,37 @@ class EndpointsPhase (FuzzerPhase):
                 if endpo.get("values"):
                     sqliEp["values"] = endpo.get("values")
                 res = sqli_param_fuzzer.run({"endpoints": [sqliEp]})
+
+                if res:
+                    results.extend(res)
+
+            if self.run_sqli_b and params:
+
+                # Blind SQLi (boolean + timing) on GET query params. A crawled
+                # GET endpoint is otherwise only seen by the error/content
+                # fuzzer; time-based bugs with no content difference (and the
+                # blind fuzzer is ungated, so it never needed the reactivity
+                # gate) are only reached by giving the params form-shaped input,
+                # exactly as targeted mode does.
+                console.verbose(f"[Thread] SQLi Blind Param Fuzzing: {fullUrl}")
+                bail = threading.Event() if args.bail_on_hit else None
+
+                sqli_blind_fuzzer = ctx.runtime.fuzz.create(
+                    "sqli_blind",
+                    baseUrl=fullUrl,
+                    wordlistPath=self.wordlistSqli,
+                    session=sess,
+                    auth=False,
+                    bailEvent=bail,
+                    ctx=ctx.runtime
+                )
+
+                blindForm = {"url": fullUrl, "method": "GET", "formFields": params}
+                if endpo.get("fuzz_only"):
+                    blindForm["fuzz_only"] = endpo.get("fuzz_only")
+                if endpo.get("values"):
+                    blindForm["values"] = endpo.get("values")
+                res = sqli_blind_fuzzer.run({"forms": [blindForm]})
 
                 if res:
                     results.extend(res)

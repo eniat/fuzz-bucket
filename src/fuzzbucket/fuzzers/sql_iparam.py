@@ -94,9 +94,12 @@ class ParamSQLFuzzer(AbstractFuzzer):
             # Get a baseline for later comparisons
             baseText, baseStatus = self.ctx.base.sqli_baseline(self.session, url, method, fields, util=self.ctx.util, headers= self.headers)
 
-            if not self.ctx.prob.probe_reactivity(self.session, url, method, fields, fuzzTargets, dete=self.ctx.dete,
-                                                  headers=self.headers, values=ep.get("values") or {}):
-                continue
+            # The gate is a priority hint, not a filter: a param it cannot
+            # confirm as reactive still gets a short probe set (see run()),
+            # so a wrong "not reactive" verdict can no longer guarantee a miss.
+            verdict = self.ctx.prob.probe_reactivity_verdict(self.session, url, method, fields, fuzzTargets,
+                                                             dete=self.ctx.dete, headers=self.headers,
+                                                             values=ep.get("values") or {})
 
             self.targets.append({
                 "url": url,
@@ -106,6 +109,7 @@ class ParamSQLFuzzer(AbstractFuzzer):
                 "base_text": baseText,
                 "base_status": baseStatus,
                 "values": ep.get("values") or {},
+                "reactive": bool(verdict.get("reactive")),
             })
 
     def run(self, ctx=None):
@@ -126,7 +130,11 @@ class ParamSQLFuzzer(AbstractFuzzer):
             baseText, baseStatus = targ["base_text"], targ["base_status"]
             vals = targ.get("values") or {}
 
-            for raw in self.payloads:
+            # Reactive target gets the full list; an unconfirmed one gets the
+            # cheap probe set rather than being skipped outright.
+            payloads = self.payloads if targ.get("reactive", True) else self.reduced_payloads(self.payloads)
+
+            for raw in payloads:
                 # If bail on first then bail
                 if self.bailEvent and self.bailEvent.is_set():
                     break
