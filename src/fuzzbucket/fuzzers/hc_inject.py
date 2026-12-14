@@ -6,6 +6,7 @@ from urllib.parse import quote
 from ..runtime.context import AppContext
 from ..core.base_fuzzer import AbstractFuzzer
 from ._inject_common import analyze_injection
+from . import sqli_verify
 from ..runtime import session_guard
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,23 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
             method=self.method, token=self.token, tokenB=self.tokenB,
             base_text=self.baseText, base_status=self.baseStatus, base_url=self.baseUrl)
 
+    def _verify_send(self, finding):
+        """send(value) with only this header/cookie replaced. (send, base_status, key)"""
+        where, _, name = (finding.param or "").partition(":")
+        if where not in ("header", "cookie") or not name:
+            return None
+
+        def send(value):
+            if where == "header":
+                headers = dict(self.headers)
+                headers[name] = value
+                return self._send(headers=headers, cookies=dict(self.baseCookies))
+            cookies = dict(self.baseCookies)
+            cookies[name] = value
+            return self._send(cookies=cookies)
+
+        return send, self.baseStatus, (where, name)
+
     def run(self, ctx=None):
         if not (self.injectHeaders or self.injectCookies):
             return []
@@ -134,7 +152,10 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
                         cookies[name] = variant
                         add(f"{where}:{name}", dict(self.headers), cookies, kind_name, raw)
 
-        return self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
+        findings = self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
+        # A bare 5xx or status change is re-tested with a plain control value
+        sqli_verify.verify_pending(findings, self._verify_send)
+        return findings
 
     def sendRequest(self, method, url, **kwargs):
         if self.bailEvent and getattr(self.bailEvent, "is_set", lambda: False)():

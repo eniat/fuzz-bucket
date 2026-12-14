@@ -8,6 +8,7 @@ from ..runtime.context import AppContext
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.targeting import json_path_str, json_set
 from ._inject_common import analyze_injection
+from . import sqli_verify
 
 log = logging.getLogger(__name__)
 
@@ -66,11 +67,33 @@ class JsonInjectFuzzer(AbstractFuzzer):
 
     def analyzeResponse(self, response, meta):
         meta = meta or {}
-        return analyze_injection(
+        f = analyze_injection(
             self.ctx, response,
             kind=meta.get("kind"), param=meta.get("path"), payload=meta.get("payload"),
             method=self.method, token=self.token, tokenB=self.tokenB,
             base_text=self.baseText, base_status=self.baseStatus, base_url=self.baseUrl)
+        if f is not None and sqli_verify.pending(f):
+            setattr(f, "_json_path", meta.get("path_t"))
+        return f
+
+    def _verify_send(self, finding):
+        """send(value) with only this JSON leaf replaced. (send, base_status, key)"""
+        path = getattr(finding, "_json_path", None)
+        if path is None:
+            return None
+
+        def send(value):
+            body = deepcopy(self.template)
+            json_set(body, path, value)
+            try:
+                return self.session.request(self.method, self.baseUrl, json=body, headers=self.headers,
+                                            timeout=self.cfg["http"]["timeout_post_seconds"],
+                                            allow_redirects=self.cfg["http"]["redirects"]["fuzz_post"])
+            except Exception:
+                log.debug("JSON verify request failed for %s", self.baseUrl, exc_info=True)
+                return None
+
+        return send, self.baseStatus, tuple(path)
 
     def run(self, ctx=None):
         if not self.paths or not (self.sqliPayloads or self.xssPayloads):
@@ -96,7 +119,7 @@ class JsonInjectFuzzer(AbstractFuzzer):
                 body = deepcopy(self.template)
                 json_set(body, path, raw)
                 batch.append((self.method, self.baseUrl, {"json": body},
-                              {"kind": "sqli", "path": dotted, "payload": raw}))
+                              {"kind": "sqli", "path": dotted, "path_t": path, "payload": raw}))
 
             for raw in self.xssPayloads:
                 if self.bailEvent and self.bailEvent.is_set():
@@ -107,4 +130,7 @@ class JsonInjectFuzzer(AbstractFuzzer):
                 batch.append((self.method, self.baseUrl, {"json": body},
                               {"kind": "xss", "path": dotted, "payload": raw, "marked": marked}))
 
-        return self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
+        findings = self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
+        # A bare 5xx or status change is re-tested with a plain control value
+        sqli_verify.verify_pending(findings, self._verify_send)
+        return findings

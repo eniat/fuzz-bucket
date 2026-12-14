@@ -44,6 +44,22 @@ re-tested against a local lab (127.0.0.1 only).
   redirect to login when `-k` is not given.
 
 ### Correctness
+- SQLi false positives from ordinary input handling: a 5xx with no SQL error
+  text, or a status change (e.g. 200 -> 302) with no content difference, is no
+  longer reported on its own. The parameter is re-sent a plain, letters-only
+  control value first; if that gets the same reaction (an `int()` crash, a
+  redirect for an invalid id) the finding drops to tentative. If only the SQL
+  payloads trigger it, or a numeric context evaluates `n+1-1` like `n`, it is
+  kept as firm. A status change used to be reported as confirmed. Applies to URL
+  params, forms, JSON leaves, headers and cookies (new `fuzzers/sqli_verify.py`).
+- DOM XSS false positives in crawl mode: every DOM test shared one canary, and
+  `localStorage`/`sessionStorage` outlive a page load, so after one real hit
+  every later page on the same origin read the stored canary and was reported
+  as confirmed `xss_dom` (`dom_storage`), safely escaped pages included. Each
+  test now mints its own canary, and a storage hit only counts when the
+  payload's own key (`x` / `y`) holds exactly that canary. The old page-source
+  guard is gone: Chrome serialises escaped text with its quotes restored, so a
+  safe reflection still matched the event-handler rule.
 - `-p` is honoured by XSS and traversal param fuzzing and by the reactivity
   and reflection probes (other params keep their captured value), and each
   param is fuzzed on its own.

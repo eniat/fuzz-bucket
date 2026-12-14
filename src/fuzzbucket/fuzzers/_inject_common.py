@@ -1,4 +1,5 @@
 from ..core.reporting import Finding
+from . import sqli_verify
 
 
 def analyze_injection(ctx, response, *, kind, param, payload, method, token, tokenB,
@@ -22,14 +23,20 @@ def analyze_injection(ctx, response, *, kind, param, payload, method, token, tok
                         count=1, payload_samples=[payload] if payload is not None else [],
                         response_snippet=body[:200])
             setattr(f, "bail", False)
+            if not isErr:
+                # 5xx with no SQL error text: the fuzzer verifies it after the batch
+                sqli_verify.mark(f, "server_error", statusC)
             return f
-        if base_status and (statusC != base_status
-                            or ctx.dete.detect_sqli_diff(base_text, body, payload=payload)):
+        contentDiff = bool(base_status) and ctx.dete.detect_sqli_diff(base_text, body, payload=payload)
+        if base_status and (statusC != base_status or contentDiff):
             f = Finding(type="sqli_inj", url=pageKey, method=method, param=param,
                         payload=payload, indicator="detected_sql_content", status_code=statusC,
                         count=1, payload_samples=[payload] if payload is not None else [],
                         response_snippet=body[:200])
             setattr(f, "bail", True)
+            if not contentDiff:
+                # status change alone: the fuzzer verifies it after the batch
+                sqli_verify.mark(f, "status_change", statusC)
             return f
         return None
 

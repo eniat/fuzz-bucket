@@ -88,6 +88,29 @@ class _Handler(BaseHTTPRequestHandler):
             # SQLi via a cookie (sid)
             cookie = self.headers.get("Cookie", "")
             return self._send("DB error: " + SQL_ERROR if ("'" in cookie or '"' in cookie) else "<html>ok</html>")
+        if u.path == "/intid":
+            # Benign: int() on the id, a bare 500 on anything non-numeric. Not SQL.
+            try:
+                n = int(unquote_plus(qs.get("id", [""])[0]))
+            except ValueError:
+                return self._send("<html><h1>500 Internal Server Error</h1></html>", 500)
+            return self._send(f"<html>order {n}</html>")
+        if u.path == "/orderid":
+            # Benign: a loose (int) cast (leading digits, else 0); id 0 or any
+            # non-numeric id redirects back to the list. A status change that
+            # is not SQL.
+            m = re.match(r"\d+", unquote_plus(qs.get("id", [""])[0]))
+            n = int(m.group()) if m else 0
+            if n == 0:
+                return self._send("", 302, {"Location": "/orders"})
+            return self._send(f"<html>record {n}</html>")
+        if u.path == "/hidden":
+            # String-context SQLi with errors hidden: an unbalanced quote gives a
+            # bare 500 and no SQL text. Must still be reported (firm).
+            v = unquote_plus(qs.get("name", [""])[0])
+            if v.count("'") % 2:
+                return self._send("<html><h1>500 Internal Server Error</h1></html>", 500)
+            return self._send("<html>no matches</html>")
         if u.path == "/waf":
             # A WAF-style 403 on anything with a quote; must NOT read as SQLi
             idv = unquote_plus(qs.get("id", [""])[0])
@@ -255,6 +278,29 @@ def test_waf_403_is_not_reported_as_sqli(app, tmp_path):
     sqli = [f for f in findings if "sqli" in f["type"]]
     assert not sqli, f"a WAF 403 was misreported as SQLi: {sqli}"
     assert code == 0, "a clean run should exit 0"
+
+
+def _reported_sqli(findings):
+    return [f for f in findings if "sqli" in f["type"] and f.get("confidence") in ("confirmed", "firm")]
+
+
+def test_int_crash_500_is_not_reported_as_sqli(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/intid?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    assert not _reported_sqli(findings), f"an int() crash was reported as SQLi: {findings}"
+    assert code == 0
+
+
+def test_invalid_id_redirect_is_not_reported_as_sqli(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/orderid?id=1", "--checks", "sqli", "--swordlist", "sqli", "--report-all"])
+    assert not _reported_sqli(findings), f"an unrelated 302 was reported as SQLi: {findings}"
+    assert code == 0
+
+
+def test_hidden_error_sqli_still_reported(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/hidden?name=a", "--checks", "sqli", "--swordlist", "sqli"])
+    rep = _reported_sqli(findings)
+    assert rep and any(f.get("param") == "name" for f in rep), f"expected firm SQLi on name, got {findings}"
+    assert code == 1
 
 
 def test_json_body_sqli(app, tmp_path):

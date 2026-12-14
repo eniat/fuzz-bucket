@@ -12,6 +12,24 @@ from ..core.reporting import Finding
 
 log = logging.getLogger(__name__)
 
+# Storage keys the DOM payloads write their canary under (see xss.dom_payloads
+# in defaults.yaml). A dom_storage hit only counts when one of these holds
+# exactly this test's canary: an app that merely saves the raw parameter into
+# storage holds the whole payload string, not the bare token.
+_STORAGE_PROOF_JS = """
+const t = arguments[0];
+const get = (s, k) => { try { return (s.getItem(k) || '').trim().toLowerCase(); } catch (e) { return ''; } };
+let ls = false, ss = false;
+try { ls = get(localStorage, 'x') === t; } catch (e) {}
+try { ss = get(sessionStorage, 'y') === t; } catch (e) {}
+return ls || ss;
+"""
+
+
+def _new_token():
+    return f"XSSCanary-{uuid4().hex[:8]}"
+
+
 class DomXSSFuzzer(AbstractFuzzer):
     """
         Submits payload via query then loads and checks JS for payload
@@ -99,13 +117,19 @@ class DomXSSFuzzer(AbstractFuzzer):
             if not url.startswith("http"):
                 url = f"{origin}{url}"
 
-            # Try all DOM specific payloads
+            # Try all DOM specific payloads. Each test gets its own canary:
+            # localStorage/sessionStorage outlive the page load, so a shared
+            # token stored by one vulnerable page would "confirm" every later
+            # page on the same origin.
             for raw in (self.prePayloads or []):
-                marked = raw.replace("{CANARY}", self.token)
+                tok = _new_token()
+                marked = raw.replace("{CANARY}", tok)
                 parts = [f"{field}={quote(marked, safe='')}" for field in fields]
                 separator = "&" if "?" in url else "?"
-                cand.append((f"{url}{separator}{'&'.join(parts)}", raw, marked, ",".join(fields)))
-                cand.append((f"{url}#{quote(marked, safe='')}", raw, marked, "#fragment"))
+                cand.append((f"{url}{separator}{'&'.join(parts)}", raw, marked, ",".join(fields), tok))
+                tok = _new_token()
+                marked = raw.replace("{CANARY}", tok)
+                cand.append((f"{url}#{quote(marked, safe='')}", raw, marked, "#fragment", tok))
 
         for ep in (endpoints or []):
             # Build URLs from endpoints
@@ -124,16 +148,19 @@ class DomXSSFuzzer(AbstractFuzzer):
             fullUrl = rawUrl if rawUrl.startswith("http") else f"{origin}{rawUrl}"
 
             for raw in (self.prePayloads or []):
-                marked = raw.replace("{CANARY}", self.token)
+                tok = _new_token()
+                marked = raw.replace("{CANARY}", tok)
                 parts = [f"{p}={quote(marked, safe='')}" for p in params]
                 sep = "&" if "?" in fullUrl else "?"
-                cand.append((f"{fullUrl}{sep}{'&'.join(parts)}", raw, marked, ",".join(params)))
-                cand.append((f"{fullUrl}#{quote(marked, safe='')}", raw, marked, "#fragment"))
+                cand.append((f"{fullUrl}{sep}{'&'.join(parts)}", raw, marked, ",".join(params), tok))
+                tok = _new_token()
+                marked = raw.replace("{CANARY}", tok)
+                cand.append((f"{fullUrl}#{quote(marked, safe='')}", raw, marked, "#fragment", tok))
 
         dedup = {}
-        for (u, raw, marked, label) in cand:
+        for (u, raw, marked, label, tok) in cand:
             pageKey = u.split("?", 1)[0].split("#", 1)[0]
-            dedup.setdefault((pageKey, raw), (u, raw, marked, label))
+            dedup.setdefault((pageKey, raw), (u, raw, marked, label, tok))
         self.candidates = list(dedup.values())
 
 
@@ -230,7 +257,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                 except Exception:
                     log.debug("Copying cookies from driver back to session failed during collection", exc_info=True)
 
-            for finUrl, raw, marked, label in candidates:
+            for finUrl, raw, marked, label, tok in candidates:
                 # If bail on first then bail
                 if self.bailEvent and self.bailEvent.is_set():
                     break
@@ -250,8 +277,8 @@ class DomXSSFuzzer(AbstractFuzzer):
                     # time set in config/defaults
                     time.sleep(self.cfg["xss"]["dom_delay_seconds"])
 
-                    # Check for DOM XSS
-                    flag = self.ctx.prob.probe_dom(driver, self.tokenLow)
+                    # Check for DOM XSS, against this test's own canary only
+                    flag = self.ctx.prob.probe_dom(driver, tok.lower())
 
                     # Add specific indicators
                     indicator = None
@@ -262,11 +289,19 @@ class DomXSSFuzzer(AbstractFuzzer):
                     elif flag.get("ls") or flag.get("ss"):
                         indicator = "dom_storage"
 
-                    # To resolve false positives for dom_storage
+                    # dom_storage only counts when our payload's own key holds
+                    # exactly this canary (an app saving the raw parameter to
+                    # storage holds the whole payload, not the bare token). The
+                    # old page_source check could not tell: Chrome serialises
+                    # escaped text with its quotes restored, so a safely
+                    # encoded reflection still looked like an event handler.
                     if indicator == "dom_storage":
-                        src = driver.page_source or ""
-                        ok, _ = self.ctx.dete.detect_xss(src, self.token)
-                        if not ok:
+                        try:
+                            proven = bool(driver.execute_script(_STORAGE_PROOF_JS, tok.lower()))
+                        except Exception:
+                            log.debug("storage proof check failed", exc_info=True)
+                            proven = False
+                        if not proven:
                             indicator = None
 
                     if not indicator:

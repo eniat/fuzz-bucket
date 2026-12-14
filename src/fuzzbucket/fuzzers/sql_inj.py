@@ -5,6 +5,7 @@ from urllib.parse import urlparse, quote
 from ..runtime.context import AppContext
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from . import sqli_verify
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +152,8 @@ class InjSQLFuzzer(AbstractFuzzer):
                         data = self.ctx.util.auto_submits(baseText, data)
                         meta = {
                             "url": url, "method": "POST", "target": target, "payload": raw,
-                            "base_text": baseText, "base_status": baseStatus, "fields": fields,"origin_url": url
+                            "base_text": baseText, "base_status": baseStatus, "fields": fields,"origin_url": url,
+                            "verify": (url, method, tuple(fields), vals, baseText, baseStatus)
                         }
                         batch.append((
                             "POST", url,{"data": data, "headers": self.headers,
@@ -170,7 +172,8 @@ class InjSQLFuzzer(AbstractFuzzer):
 
                         meta = {
                             "url": fullUrl, "method": "GET", "target": target, "payload": raw,
-                            "base_text": baseText, "base_status": baseStatus, "fields": fields,"origin_url": url
+                            "base_text": baseText, "base_status": baseStatus, "fields": fields,"origin_url": url,
+                            "verify": (url, method, tuple(fields), vals, baseText, baseStatus)
                         }
 
                         batch.append((
@@ -180,7 +183,38 @@ class InjSQLFuzzer(AbstractFuzzer):
                         ))
 
             allFindings.extend(self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"]) or [])
+        # A bare 5xx or status change is re-tested with a plain control value
+        # before it is reported (see sqli_verify)
+        sqli_verify.verify_pending(self.vulnerableForms.values(), self._verify_send)
         return allFindings or list(self.vulnerableForms.values())
+
+    def _verify_send(self, finding):
+        """
+            Build send(value) for the finding's field, every other field kept
+            as the fuzz batch sent it. Returns (send, base_status, key).
+        """
+        vctx = getattr(finding, "_verify_ctx", None)
+        if not vctx:
+            return None
+        url, method, fields, vals, baseText, baseStatus = vctx
+        target = finding.param
+
+        def send(value):
+            filled = {f: (value if f == target else vals.get(f, "1")) for f in fields}
+            filled = self.ctx.util.auto_submits(baseText, filled)
+            try:
+                if method == "POST":
+                    return self.session.post(url, data=filled, headers=self.headers,
+                                             timeout=self.cfg["http"]["timeout_post_seconds"],
+                                             allow_redirects=self.cfg["http"]["redirects"]["fuzz_post"])
+                return self.session.get(url, params=filled, headers=self.headers,
+                                        timeout=self.cfg["http"]["timeout_get_seconds"],
+                                        allow_redirects=self.cfg["http"]["redirects"]["fuzz_get"])
+            except Exception:
+                log.debug("SQLi verify request failed for %s", url, exc_info=True)
+                return None
+
+        return send, baseStatus, (url, method, target)
 
 
     def analyzeResponse(self, response, meta):
@@ -237,17 +271,25 @@ class InjSQLFuzzer(AbstractFuzzer):
                     response_snippet=(body or "")[:200]
                 )
                 find = self.vulnerableForms[resultsKey]
+                setattr(find, "_verify_ctx", meta.get("verify"))
+                if not isErr:
+                    # 5xx with no SQL error text: verified in run()
+                    sqli_verify.mark(find, "server_error", statusC)
 
             else:
                 if payload is not None and len(find.payload_samples) < self.MAX_SAMPLES_PER_GROUP and payload not in find.payload_samples:
                     find.payload_samples.append(payload)
                     find.count = (find.count or 0) + 1
+                if isErr and sqli_verify.pending(find):
+                    sqli_verify.clear(find)
+                    find.indicator = indicator
             setattr(find, "bail", False)
             return find
 
         # Check for valid SQLi ran code
         freshTrips = (freshStatus != baseStatus) or self.ctx.dete.detect_sqli_diff(baseText, freshText or "", payload=None)
-        if baseStatus and (statusC != baseStatus or self.ctx.dete.detect_sqli_diff(baseText, body, payload=payload)):
+        contentDiff = bool(baseStatus) and self.ctx.dete.detect_sqli_diff(baseText, body, payload=payload)
+        if baseStatus and (statusC != baseStatus or contentDiff):
             if freshTrips:
                 log.debug("Second baseline matched (%s) false positive", actionUrl)
                 return None
@@ -271,10 +313,17 @@ class InjSQLFuzzer(AbstractFuzzer):
                 )
                 find = self.vulnerableForms[resultsKey]
                 setattr(find, "bail", True)
+                setattr(find, "_verify_ctx", meta.get("verify"))
+                if not contentDiff:
+                    # status change alone: verified in run()
+                    sqli_verify.mark(find, "status_change", statusC)
             else:
                 if payload is not None and len(find.payload_samples) < self.MAX_SAMPLES_PER_GROUP and payload not in find.payload_samples:
                     find.payload_samples.append(payload)
                     find.count = (find.count or 0) + 1
+                if contentDiff and sqli_verify.pending(find):
+                    sqli_verify.clear(find)
+                    setattr(find, "bail", True)
             return find
 
         return None
