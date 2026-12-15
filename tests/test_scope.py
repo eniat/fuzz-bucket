@@ -65,3 +65,45 @@ def test_scope_ignores_the_query_string():
     s = Scope(scope=[r"/about"])
     assert s.allows_url("http://t/about/team")
     assert not s.allows_url("http://t/go?next=/about")
+
+
+# --scope is absolute: --allow re-permits the denylist, not out-of-scope URLs.
+# (Regression: allows_url() used to check --allow before --scope, so an --allow
+# pattern could pull in a URL outside the --scope allowlist.)
+
+def test_allow_cannot_widen_scope():
+    s = Scope(scope=[r"/api/"], allow=[r"/admin/secrets"])
+    # /admin/secrets matches --allow but is outside --scope, so it stays blocked
+    assert not s.allows_url("http://t/admin/secrets")
+    # the --scope allowlist still works as before
+    assert s.allows_url("http://t/api/v1/users")
+
+
+def test_allow_still_repermits_denylist_inside_scope():
+    # --allow does its real job: re-permit a denylisted URL that is in scope
+    s = Scope(scope=[r"/api/"], allow=[r"/api/account/delete"])
+    assert s.allows_url("http://t/api/account/delete")   # denylisted but in scope and allowed
+    assert not s.allows_url("http://t/api/account/reset")  # still denylisted, not allowed
+
+
+def test_allow_cannot_widen_scope_for_forms():
+    s = Scope(scope=[r"/api/"], allow=[r"/admin/"])
+    out_of_scope = {"url": "http://t/admin/panel", "method": "POST", "form_fields": ["q"]}
+    in_scope = {"url": "http://t/api/search", "method": "POST", "form_fields": ["q"]}
+    assert not s.fuzz_allows_form(out_of_scope)   # --allow must not pull it into scope
+    assert s.fuzz_allows_form(in_scope)
+
+
+def test_allow_cannot_widen_scope_for_endpoints():
+    s = Scope(scope=[r"/api/"], allow=[r"/admin/"])
+    assert not s.fuzz_allows_endpoint("http://t/admin/users", ["id"])
+    assert s.fuzz_allows_endpoint("http://t/api/users", ["id"])
+
+
+def test_allow_repermits_denylisted_field_only_inside_scope():
+    # A denylisted field name is re-permitted by --allow, but only in scope
+    s = Scope(scope=[r"/api/"], allow=[r"new_password"])
+    in_scope = {"url": "http://t/api/account", "method": "POST", "form_fields": ["new_password"]}
+    out_of_scope = {"url": "http://t/admin/account", "method": "POST", "form_fields": ["new_password"]}
+    assert s.fuzz_allows_form(in_scope)
+    assert not s.fuzz_allows_form(out_of_scope)

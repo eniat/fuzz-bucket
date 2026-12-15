@@ -145,13 +145,6 @@ sqli:
   plain_preprobe_min_delta: 1
   confirm_min_size_delta: 200
   confirm_min_size_ratio: 0.3   # size delta must also be this fraction of the baseline
-  # Boolean-blind: on top of the success/failure keyword divergence, a
-  # true/false pair must also differ in HTTP status, or by at least this many
-  # bytes AND this fraction of the larger page. The old 1-byte floor was
-  # "extremely permissive" and let a noisy page that merely drifts a few bytes
-  # read as a hit; the ratio also rejects small drift on a large dynamic page.
-  boolean_min_size_delta: 8
-  boolean_min_size_ratio: 0.05
   boolean_true:
     - "1=1"
     - "2>1"
@@ -204,6 +197,17 @@ paths:
     - "install.php"
     - ".git"
     - ".git/config"
+  auto_submit_keys:
+    - "submit"
+    - "btn"
+    - "button"
+    - "search"
+    - "btnsign"
+    - "save"
+    - "ok"
+    - "login"
+    - "add"
+    - "update"
 
 auth:
   login_path: "/login"

@@ -96,12 +96,17 @@ class Scope:
     def allows_url(self, url):
         """
             Whether this URL may be touched at all (crawl or fuzz).
+
+            --scope is an absolute allowlist and is checked first: a URL outside
+            it is never touched. --allow only re-permits what the denylist
+            (built-in or --exclude) would otherwise block; it cannot widen
+            --scope. So the order is scope, then allow, then the denylists.
         """
         url = canonical(url or "")
-        if self._allowed_override(url):
-            return True
         if self.scope and not any(r.search(_strip_query(url)) for r in self.scope):
             return False
+        if self._allowed_override(url):
+            return True
         if self.default_exclude is not None and self.default_exclude.search(url):
             return False
         if any(r.search(url) for r in self.exclude):
@@ -139,10 +144,12 @@ class Scope:
         url = form.get("url", "") or ""
         fields_text = " ".join(form.get("form_fields", []) or [])
 
-        if self._allowed_override(url) or self._allowed_override(fields_text):
-            return True
+        # Scope (via the URL gate) first, so --allow cannot re-permit a form
+        # whose URL is out of --scope. --allow still re-permits the denylist.
         if not self.allows_url(url):
             return False
+        if self._allowed_override(url) or self._allowed_override(fields_text):
+            return True
         # Denylist also applies to the field names (catches new_password etc.)
         if self.default_exclude is not None and self.default_exclude.search(fields_text):
             return False

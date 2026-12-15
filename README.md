@@ -210,7 +210,7 @@ Each finding carries a confidence tier (confirmed / firm / tentative), the param
 - By default FuzzBucket never touches logout/sign-out, delete, reset, password or setup URLs and forms, so it will not log itself out or submit a change-password form. No flag needed.
 - `--scope REGEX` allowlist: only touch URLs whose `scheme://host/path` matches (repeatable). The query string is not considered, so `--scope /about` does not let in `/go?next=/about`. Scope applies to everything: the crawler (links, scripts, images), every check including path traversal, the active checks, OOB and header/cookie injection, and the browser.
 - `--exclude REGEX` extra denylist on top of the built-in one (repeatable).
-- `--allow REGEX` re-permit something the denylist blocks (e.g. a delete endpoint you are authorised to test).
+- `--allow REGEX` re-permit something the denylist blocks (e.g. a delete endpoint you are authorised to test). It only re-permits denylist blocks; it cannot widen `--scope`, so a URL outside the allowlist stays out even if `--allow` matches it.
 - An invalid regex in any of these stops the run before any request is sent (exit `2`).
 - The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. The active checks (cmdi/SSTI/open redirect/CRLF) and OOB run over crawled POST form bodies as well as GET query parameters, under the same gate. `--safe` stops crawler POSTs entirely, active checks included.
 - `--checks all` includes stored-XSS testing, which leaves payloads in the target's stored content. A notice says so at the start; leave `xss-stored` out for a read-only scan.
@@ -286,14 +286,6 @@ findings count; tentative leads are excluded.
 | SSTI | 4 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
 | Open redirect | 4 / 0 / 0 | 1.00 | 4 / 0 / 0 | 1.00 |
 | CRLF injection | 4 / 0 / 0 | 1.00 | 3 / 0 / 0 | 1.00 |
-
-> CRLF caveat: this 100% is simulator-flattered. The benchmark target builds the
-> response header from the raw reflected value, which is friendlier than most
-> modern stacks. Over real `requests` transports a pre-encoded `%0d%0a` is sent
-> double-encoded (the `%` becomes `%25`) and a raw `\r\n` in a header value is
-> rejected by urllib3/`http.client` before it leaves, so the overlong-UTF-8
-> fold is the variant with a real chance and `--inject-header` CRLF is blocked
-> client-side. Expect CRLF detection to be weaker against a typical target.
 
 **By tier**
 

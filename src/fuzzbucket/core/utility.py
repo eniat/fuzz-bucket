@@ -7,7 +7,6 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
 
 import yaml
-from bs4 import BeautifulSoup
 
 from ..core.reporting import Finding
 
@@ -45,13 +44,6 @@ def reset_cfg():
     _LIVE_CFG.clear()
     _LIVE_CFG.update(copy.deepcopy(_load_defaults()))
     return _LIVE_CFG
-
-
-# Module-level handle to the live config. It is the one persistent dict that
-# get_cfg() hands out and reset_cfg() refills in place, so dict lookups through
-# it stay live across runs. (Only value-binding snapshots like `X = cfg[...]`
-# froze the defaults; those have been changed to read through get_cfg().)
-cfg = get_cfg()
 
 
 def is_fuzzable_field(field):
@@ -275,46 +267,21 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
 
 def auto_submits(html, params):
     """
-        Some targets only act on a request when the form's submit control is
-        present (its name=value), so add that control to the parameters. The
-        control is read from the parsed form rather than guessed from page
-        text: only a real submit <input>/<button> that carries a name is added,
-        and the caller's dict is never mutated (a copy is returned).
+        If there is a button summits it with the name as the field
     """
-    out = dict(params)
+    cfg = get_cfg()
+    auto_submit_keys = cfg["paths"]["auto_submit_keys"]
+
     if not html:
-        return out
+        return params
 
-    try:
-        soup = BeautifulSoup(html, "html.parser")
-    except Exception:
-        log.debug("auto_submits could not parse form HTML", exc_info=True)
-        return out
-
-    for form in soup.find_all("form"):
-        # An <input type=submit|image name=...>, else a submitting <button>.
-        control = form.find("input", attrs={"type": re.compile(r"^(submit|image)$", re.I),
-                                             "name": True})
-        if control is None:
-            for button in form.find_all("button"):
-                btype = (button.get("type") or "submit").lower()
-                if btype == "submit" and (button.get("name") or "").strip():
-                    control = button
-                    break
-        if control is None:
+    low_html = html.lower()
+    for key in auto_submit_keys:
+        if not key:
             continue
-
-        name = (control.get("name") or "").strip()
-        # Do not overwrite a value the caller already set for this field.
-        if not name or name in out:
-            continue
-
-        value = control.get("value")
-        if value is None:
-            value = control.get_text(strip=True) if control.name == "button" else name
-        out[name] = value
-
-    return out
+        if key in low_html:
+            params[key.capitalize()] = key.capitalize()
+    return params
 
 WORDLIST_DIR = Path(__file__).resolve().parent.parent / "resources" / "wordlists"
 
@@ -375,40 +342,37 @@ def get_parents(path):
             out.append(n)
     return out
 
-def is_blind_payload(payload):
+cfg = get_cfg()
+BLIND_MARKERS = cfg["sqli"]["blind_markers"]
+BLIND_TIME = cfg["sqli"]["blind_time"]
+BOOLEAN_TRUE  = cfg["sqli"]["boolean_true"]
+BOOLEAN_FALSE = cfg["sqli"]["boolean_false"]
+BOOLEAN_WRAPPERS = cfg["sqli"]["boolean_wrappers"]
+
+def is_blind_payload (payload):
     """
         Checks if payload is a blind payload
     """
     low = (payload or "").lower()
-    # Read live: these keys are not CLI-overridable today, but reading them at
-    # call time means an override would apply instead of using an import-time
-    # snapshot of the defaults.
-    markers = get_cfg()["sqli"]["blind_markers"]
-    return any(mark in low for mark in markers)
+    return any(mark in low for mark in BLIND_MARKERS)
 
 def build_boolean_payloads():
     """
         Builds boolean true/false payload pairs for blind sqli boolean tests
     """
-    cfg = get_cfg()
-    wrappers = cfg["sqli"]["boolean_wrappers"]
-    trues = cfg["sqli"]["boolean_true"]
-    falses = cfg["sqli"]["boolean_false"]
     payload_pairs = []
-    for wrap in wrappers:
-        for true, false in zip(trues, falses, strict=False):
+    for wrap in BOOLEAN_WRAPPERS:
+        for true, false in zip(BOOLEAN_TRUE, BOOLEAN_FALSE, strict=False):
             payload_pairs.append((
                 wrap.format(cond=true),
                 wrap.format(cond=false)
             ))
     return payload_pairs
 
-def expand_time_token(payload, seconds=None):
+def expand_time_token(payload, seconds=BLIND_TIME):
     """
         Replaces __TIME__ in payload strings with the configured number of seconds
     """
-    if seconds is None:
-        seconds = get_cfg()["sqli"]["blind_time"]
     return (payload or "").replace("__TIME__", str(seconds))
 
 # Tampers that only encode characters: safe to apply to the canary statement

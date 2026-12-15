@@ -3,6 +3,7 @@ from typing import Any
 
 from ..core.reporting import Finding
 from ..core.utility import (
+    BLIND_TIME,
     auto_submits,
     build_boolean_payloads,
     canary,
@@ -52,7 +53,8 @@ class DefaultUtil(UtilService):
     def build_boolean_payloads(self) -> list[tuple[str, str]]:
         return build_boolean_payloads()
     def expand_time_token(self, payload: str | None, seconds: float | int | None = None) -> str:
-        # seconds=None lets utility resolve the live configured value at call time.
+        if seconds is None:
+            seconds = BLIND_TIME
         return expand_time_token(payload, seconds=seconds)
 
     def canary(self, payload: str | None, token: str) -> str:

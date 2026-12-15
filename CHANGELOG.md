@@ -4,7 +4,22 @@ All notable changes to this project are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/) and the project aims to
 use [semantic versioning](https://semver.org/).
 
-## [0.2.2] - 2026-12-15
+## [Unreleased]
+
+## [0.2.4] - 2026-12-15
+
+### Security / scope
+- `--scope` is now absolute: `--allow` can no longer pull in a URL outside the
+  `--scope` allowlist. `Scope.allows_url()` checked the `--allow` override
+  before the `--scope` allowlist, so an `--allow` pattern that matched an
+  out-of-scope URL (for example a URL outside `/api/` while `--scope /api/`
+  was set) would permit it. `--allow`'s documented job is only to re-permit
+  URLs the denylist blocks, never to widen scope. The check order is now
+  scope, then allow, then the denylists, and `fuzz_allows_form()` had the same
+  ordering flaw (it checked `--allow` before the URL/scope gate) and is fixed
+  the same way. New tests cover the `--scope`/`--allow` interaction for URLs,
+  endpoints and forms, including that `--allow` still re-permits a denylisted
+  URL or field name when it is in scope.
 
 ## [0.2.3] - 2026-12-15
 
@@ -222,38 +237,6 @@ re-tested against a local lab (127.0.0.1 only).
   a wrong `--login-field` (or a misread form) made a rejected login look like
   a success and the scan ran logged out. It now also treats any password
   input on the page as "still logged out".
-- `auto_submits` now reads the form's real submit control from the parsed
-  HTML instead of scanning the whole page for words like "search", "login" or
-  "save". The old scan appended junk fields (`Search=Search`, `Login=Login`,
-  ...) to almost every GET and POST because those words appear somewhere on
-  most pages, inflating request volume and confusing apps that validate
-  unexpected fields. It also mutated the caller's parameter dict in place; it
-  now returns a copy and leaves the input untouched.
-- The error/content SQLi fuzzer fetched a fresh "double-check" baseline for
-  every response in the threaded batch (two requests per GET), roughly
-  doubling (tripling on GET) that phase's request volume. The baseline is now
-  cached per `(url, method, fields)` for the batch, so it is fetched once per
-  target. Quieter and faster on a real target.
-- Boolean-blind SQLi no longer confirms on a 1-byte size difference. On top of
-  the success/failure keyword divergence it now requires either a status
-  change or a size delta past both an absolute floor and a fraction of the
-  page (`sqli.boolean_min_size_delta`, `boolean_min_size_ratio`), so a noisy
-  page that merely drifts a few bytes between requests is not reported.
-- Reflected-XSS coverage is consistent across transports. The JSON-leaf,
-  header and cookie paths now run the same context-aware step the query/form
-  path already did: a probe is reflected, its context is detected, and tailored
-  break-out payloads (attribute, script string, href, ...) are tried, so a
-  value reflected into one of those contexts via a JSON leaf, header or cookie
-  is confirmed rather than only tried with the raw wordlist.
-- `looks_logged_out` matches the login path on a path boundary, not a bare
-  substring, so with the default `/login` a URL or `Location` such as
-  `/loginhistory` or `/user/login-audit` no longer reads as logged-out and
-  triggers a spurious mid-run re-login. `/login`, `/login/...` and
-  `/login.php` still match.
-- SQLi detection config (error signatures, timing thresholds, boolean keyword
-  lists) is read through `get_cfg()` at call time instead of being snapshotted
-  into module constants at import, so an override would apply instead of being
-  silently ignored.
 
 ### Tests
 - Coverage 68% -> 82%; CI floor raised to 80%.

@@ -7,7 +7,6 @@ from ..runtime import session_guard
 from ..runtime.context import AppContext
 from . import sqli_verify
 from ._inject_common import analyze_injection
-from .xss_context import context_payloads_via_probe
 
 log = logging.getLogger(__name__)
 
@@ -133,48 +132,24 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
             for c in self.inject_cookies:
                 yield ("cookie", c)
 
-        def add_point(where, name, value, kind_name, label):
-            if where == "header":
-                headers = dict(self.headers)
-                headers[name] = value.replace("\r", "").replace("\n", "")
-                add(f"{where}:{name}", headers, dict(self.base_cookies), kind_name, label)
-                return
-            # ';' ends a cookie value in every parser, so send a cookie-safe
-            # form (',' keeps the JS valid) and a percent-encoded form (for
-            # frameworks that decode cookies).
-            for variant in _cookie_variants(value):
-                cookies = dict(self.base_cookies)
-                cookies[name] = variant
-                add(f"{where}:{name}", dict(self.headers), cookies, kind_name, label)
-
         for kind_name, payloads in (("sqli", self.sqli_payloads), ("xss", self.xss_payloads)):
             for raw in payloads:
                 if self.bail_event and self.bail_event.is_set():
                     break
                 value = self.ctx.util.canary(raw, self.token) if kind_name == "xss" else raw
                 for where, name in points():
-                    add_point(where, name, value, kind_name, raw)
-
-        # Context-aware XSS: probe each point once and add break-out payloads
-        # tailored to where the value is reflected (attribute, script string,
-        # ...), the same step the query/form path already does. Without this,
-        # a header/cookie value reflected into those contexts is only tried
-        # with the raw wordlist and can be missed.
-        if self.xss_payloads:
-            for where, name in points():
-                def _send_probe(value, _w=where, _n=name):
-                    if _w == "header":
+                    if where == "header":
                         headers = dict(self.headers)
-                        headers[_n] = value.replace("\r", "").replace("\n", "")
-                        return self._send(headers=headers, cookies=dict(self.base_cookies))
-                    cookies = dict(self.base_cookies)
-                    cookies[_n] = value
-                    return self._send(cookies=cookies)
-
-                for marked in context_payloads_via_probe(_send_probe, self.token):
-                    if self.bail_event and self.bail_event.is_set():
-                        break
-                    add_point(where, name, marked, "xss", marked)
+                        headers[name] = value.replace("\r", "").replace("\n", "")
+                        add(f"{where}:{name}", headers, dict(self.base_cookies), kind_name, raw)
+                        continue
+                    # ';' ends a cookie value in every parser, so send a
+                    # cookie-safe form (',' keeps the JS valid) and a
+                    # percent-encoded form (for frameworks that decode cookies)
+                    for variant in _cookie_variants(value):
+                        cookies = dict(self.base_cookies)
+                        cookies[name] = variant
+                        add(f"{where}:{name}", dict(self.headers), cookies, kind_name, raw)
 
         findings = self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
         # A bare 5xx or status change is re-tested with a plain control value

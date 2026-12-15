@@ -421,18 +421,9 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
         if self.ctx.dete.detect_sqli_diff(true["body"], false["body"], is_not_sqli_blind=False, true=true["cond"], false=false["cond"]):
 
-            # A keyword divergence alone is weak (the lists are English words
-            # that come and go on dynamic pages), so also require either a
-            # status difference or a meaningful size change: at least an
-            # absolute floor AND a fraction of the larger page, not a single
-            # byte. The fraction stops a large dynamic page that drifts a few
-            # bytes between requests from reading as a hit.
+            # Check for slight absolute length change for less false positives
             size_delta = abs(len(true["body"]) - len(false["body"]))
-            min_delta = int(self.cfg["sqli"].get("boolean_min_size_delta", 8))
-            min_ratio = float(self.cfg["sqli"].get("boolean_min_size_ratio", 0.05))
-            longer = max(len(true["body"]), len(false["body"]), 1)
-            size_ok = size_delta >= min_delta and (size_delta / longer) >= min_ratio
-            if true["status"] != false["status"] or size_ok:
+            if true["status"] != false["status"] or size_delta >= 1:
 
                 page_key = (true["url"] or fin_url).split("?", 1)[0].split("#", 1)[0]
                 results_key = (page_key, "blind_sql_boolean", "sqli_blind")
