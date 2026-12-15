@@ -13,7 +13,7 @@ import json
 import threading
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote_plus
+from urllib.parse import urlparse, parse_qs, unquote_plus, unquote
 
 import pytest
 
@@ -35,6 +35,7 @@ HOME = (
     "<a href='/search?q=test'>search</a>"
     "<a href='/item?id=1'>item</a>"
     "<a href='/download?file=readme.txt'>dl</a>"
+    "<a href='/files/readme.txt'>files</a>"
     "<a href='/app'>app</a>"
     "<a href='/ping?host=127.0.0.1'>ping</a>"
     "<a href='/logout'>logout</a>"
@@ -78,6 +79,13 @@ class _Handler(BaseHTTPRequestHandler):
         if u.path == "/download":
             f = unquote_plus(qs.get("file", [""])[0])
             if "passwd" in f or "../" in f or "..\\" in f or "win.ini" in f or "boot.ini" in f:
+                return self._send(PASSWD)
+            return self._send("<html><body>readme contents</body></html>")
+        if u.path.startswith("/files/"):
+            # Path-segment traversal: the file sits in the last path segment, not
+            # a query param. An encoded ../ that resolves to passwd leaks it.
+            seg = unquote(u.path[len("/files/"):])
+            if "etc/passwd" in seg.replace("\\", "/") or "passwd" in seg:
                 return self._send(PASSWD)
             return self._send("<html><body>readme contents</body></html>")
         if u.path == "/hdr":
@@ -197,6 +205,21 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(f"DB error: {SQL_ERROR}")
             return self._send('{"ok": true}')
 
+        if u.path == "/api/render":
+            # A JSON API with SSTI on the "tpl" leaf: a Jinja-style engine that
+            # evaluates {{a*b}}. Confirms the active checks reach JSON leaves.
+            import json as _json
+            try:
+                data = _json.loads(body)
+            except Exception:
+                data = {}
+            tpl = str(data.get("tpl", ""))
+            m = re.search(r"(Fz[0-9a-f]+)\{\{(\d+)\*(\d+)\}\}(Fz[0-9a-f]+)", tpl)
+            if m:
+                out = "%s%d%s" % (m.group(1), int(m.group(2)) * int(m.group(3)), m.group(4))
+                return self._send("<html>Hello " + out + "</html>")
+            return self._send("<html>Hello " + tpl + "</html>")
+
         fields = {k: v[0] for k, v in parse_qs(body).items()}
         if u.path == "/account/change-password":
             STATE.pwchange_hits += 1
@@ -271,6 +294,16 @@ def test_targeted_path_traversal(app, tmp_path):
     findings, code = _run(tmp_path, [f"{app}/download?file=readme.txt", "--checks", "traversal-params", "--pwordlist", "lfi"])
     trav = [f for f in findings if f["type"] in ("param", "path")]
     assert trav, f"expected a traversal finding, got {findings}"
+
+
+def test_path_segment_traversal_via_crawl(app, tmp_path):
+    # The file sits in the last path segment (/files/readme.txt), so the payload
+    # must replace that segment, and its ../etc/passwd target must not be blocked
+    # by the generic "passwd" denylist.
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--checks", "traversal",
+                                     "--pwordlist", "lfi", "--report-all"])
+    seg = [f for f in findings if f["type"] == "path" and "/files/" in f.get("url", "")]
+    assert seg, f"expected a path-segment traversal finding, got {findings}"
 
 
 def test_waf_403_is_not_reported_as_sqli(app, tmp_path):
@@ -354,6 +387,17 @@ def test_active_ssti(app, tmp_path):
     assert ssti, f"expected an SSTI finding, got {findings}"
     assert ssti[0].get("param") == "name"
     assert "Jinja" in (ssti[0].get("indicator") or "")
+
+
+def test_active_ssti_in_json_leaf(app, tmp_path):
+    # The active checks must reach JSON body leaves, not just query/form fields.
+    findings, code = _run(tmp_path, [f"{app}/api/render", "-X", "POST",
+                                     "--data", '{"tpl": "hi", "lang": "en"}',
+                                     "--checks", "ssti"])
+    ssti = [f for f in findings if f["type"] == "ssti"]
+    assert ssti, f"expected an SSTI finding on the JSON leaf, got {findings}"
+    assert ssti[0].get("param") == "tpl"
+    assert ssti[0].get("confidence") == "confirmed"
 
 
 def test_active_open_redirect(app, tmp_path):

@@ -169,7 +169,15 @@ def detect_path_traversal(response, baseline=None, similarity_skip_threshold=cfg
     # baseline page (e.g. a site that always shows a stack trace or PHP source),
     # so only payload-induced indicators count.
     for indicator in indicators:
-        if re.search(rf'\b{re.escape(indicator)}\b', content):
+        # A plain \b...\b fails for indicators that start/end with a non-word
+        # character ("[extensions]", "[boot loader]"): there is no word boundary
+        # between a newline and "[", so win.ini / boot.ini markers never matched.
+        # Only require an alphanumeric boundary on an edge that is itself
+        # alphanumeric (so "bin:x" still isn't matched inside "robin:xi").
+        ind = indicator.lower()
+        left = r"(?<![0-9A-Za-z])" if ind[:1].isalnum() else ""
+        right = r"(?![0-9A-Za-z])" if ind[-1:].isalnum() else ""
+        if re.search(left + re.escape(ind) + right, content):
             if baselineLow and indicator.lower() in baselineLow:
                 log.debug("Path traversal indicator %s ignored (present in baseline)", indicator)
                 continue

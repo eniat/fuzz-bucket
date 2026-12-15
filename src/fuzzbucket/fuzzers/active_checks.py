@@ -259,6 +259,11 @@ def detect_crlf(point, rng=None):
         # Unicode-encoded CR/LF that some stacks fold back to real CR/LF.
         "%%E5%%98%%8A%%E5%%98%%8D%s: %s" % (hdr, token),
         "x%%0d%%0a%s:%s" % (hdr, token),
+        # Raw characters: when the point sends through a query/JSON value the
+        # transport percent-encodes these for us, so a pre-encoded %0d%0a would
+        # arrive double-encoded and never decode. The real U+560A/U+560D pair is
+        # the well-known overlong-UTF-8 trick for stacks that fold it to CR/LF.
+        "嘊嘍%s: %s" % (hdr, token),
     ]
     for inj in injections:
         resp = point.send(inj, allow_redirects=False)

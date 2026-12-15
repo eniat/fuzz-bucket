@@ -1,0 +1,297 @@
+{
+  "tiers": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "classes": [
+    "cmdi",
+    "crlf",
+    "redirect",
+    "sqli",
+    "ssti",
+    "traversal",
+    "xss"
+  ],
+  "truths": 50,
+  "traps": 16,
+  "tools": {
+    "fuzzbucket": {
+      "by_class": {
+        "cmdi": {
+          "tp": 5,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.83,
+          "f1": 0.91
+        },
+        "crlf": {
+          "tp": 3,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "redirect": {
+          "tp": 4,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "sqli": {
+          "tp": 10,
+          "fp": 1,
+          "fn": 1,
+          "precision": 0.91,
+          "recall": 0.91,
+          "f1": 0.91
+        },
+        "ssti": {
+          "tp": 6,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "traversal": {
+          "tp": 7,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.88,
+          "recall": 1.0,
+          "f1": 0.93
+        },
+        "xss": {
+          "tp": 12,
+          "fp": 3,
+          "fn": 1,
+          "precision": 0.8,
+          "recall": 0.92,
+          "f1": 0.86
+        }
+      },
+      "by_tier": {
+        "1": {
+          "tp": 6,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "2": {
+          "tp": 10,
+          "fp": 3,
+          "fn": 0,
+          "precision": 0.77,
+          "recall": 1.0,
+          "f1": 0.87
+        },
+        "3": {
+          "tp": 14,
+          "fp": 2,
+          "fn": 2,
+          "precision": 0.88,
+          "recall": 0.88,
+          "f1": 0.88
+        },
+        "4": {
+          "tp": 17,
+          "fp": 0,
+          "fn": 1,
+          "precision": 1.0,
+          "recall": 0.94,
+          "f1": 0.97
+        }
+      },
+      "overall": {
+        "tp": 47,
+        "fp": 5,
+        "fn": 3,
+        "precision": 0.9,
+        "recall": 0.94,
+        "f1": 0.92
+      },
+      "reported": [
+        "1 /t1/fetch traversal",
+        "1 /t1/greet xss",
+        "1 /t1/lookup sqli",
+        "1 /t1/out redirect",
+        "1 /t1/run cmdi",
+        "1 /t1/tmpl ssti",
+        "2 /t2/account sqli",
+        "2 /t2/banner traversal",
+        "2 /t2/bio xss",
+        "2 /t2/doc traversal",
+        "2 /t2/lang crlf",
+        "2 /t2/link redirect",
+        "2 /t2/link xss",
+        "2 /t2/mirror xss",
+        "2 /t2/notes xss",
+        "2 /t2/orders sqli",
+        "2 /t2/preview ssti",
+        "2 /t2/resolve cmdi",
+        "2 /t2/snippet xss",
+        "3 /t3/calc ssti",
+        "3 /t3/delay sqli",
+        "3 /t3/exec cmdi",
+        "3 /t3/file traversal",
+        "3 /t3/find sqli",
+        "3 /t3/hdr crlf",
+        "3 /t3/jump redirect",
+        "3 /t3/msg xss",
+        "3 /t3/noise sqli",
+        "3 /t3/rank sqli",
+        "3 /t3/read traversal",
+        "3 /t3/shell cmdi",
+        "3 /t3/shell xss",
+        "3 /t3/tplview ssti",
+        "3 /t3/wall xss",
+        "3 /t3/winfile traversal",
+        "4 /t4/agent xss",
+        "4 /t4/api/bulk sqli",
+        "4 /t4/api/echo xss",
+        "4 /t4/api/ping cmdi",
+        "4 /t4/api/render ssti",
+        "4 /t4/api/search sqli",
+        "4 /t4/api/tpl2 ssti",
+        "4 /t4/assets traversal",
+        "4 /t4/comment xss",
+        "4 /t4/crlf crlf",
+        "4 /t4/dashboard xss",
+        "4 /t4/files2 traversal",
+        "4 /t4/go redirect",
+        "4 /t4/prefs xss",
+        "4 /t4/session sqli",
+        "4 /t4/track sqli",
+        "4 /t4/view xss"
+      ]
+    },
+    "sqlmap": {
+      "sqli": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 6,
+        "precision": 1.0,
+        "recall": 0.45,
+        "f1": 0.62
+      },
+      "reported": [
+        "1 /t1/lookup sqli",
+        "2 /t2/account sqli",
+        "2 /t2/orders sqli",
+        "3 /t3/delay sqli",
+        "3 /t3/find sqli"
+      ]
+    },
+    "dalfox": {
+      "xss": {
+        "tp": 6,
+        "fp": 0,
+        "fn": 7,
+        "precision": 1.0,
+        "recall": 0.46,
+        "f1": 0.63
+      },
+      "reported": [
+        "1 /t1/greet xss",
+        "2 /t2/bio xss",
+        "2 /t2/snippet xss",
+        "3 /t3/msg xss",
+        "3 /t3/reflect xss",
+        "4 /t4/view xss"
+      ]
+    },
+    "ffuf": {
+      "traversal": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 3,
+        "precision": 1.0,
+        "recall": 0.57,
+        "f1": 0.73
+      },
+      "reported": [
+        "1 /t1/fetch traversal",
+        "2 /t2/doc traversal",
+        "3 /t3/file traversal",
+        "3 /t3/read traversal"
+      ]
+    }
+  },
+  "seconds": {
+    "fuzzbucket": 1630,
+    "sqlmap": 2765,
+    "dalfox": 65,
+    "ffuf": 1
+  },
+  "seconds_note": "wall clock per stage; sqlmap is summed per URL (run 2 URLs at a time)",
+  "head_to_head": {
+    "sqlmap": {
+      "class": "sqli",
+      "endpoints": 20,
+      "sqlmap": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.71,
+        "f1": 0.83
+      },
+      "fuzzbucket": {
+        "tp": 6,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.86,
+        "recall": 0.86,
+        "f1": 0.86
+      }
+    },
+    "dalfox": {
+      "class": "xss",
+      "endpoints": 19,
+      "dalfox": {
+        "tp": 6,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "fuzzbucket": {
+        "tp": 5,
+        "fp": 1,
+        "fn": 1,
+        "precision": 0.83,
+        "recall": 0.83,
+        "f1": 0.83
+      }
+    },
+    "ffuf": {
+      "class": "traversal",
+      "endpoints": 5,
+      "ffuf": {
+        "tp": 4,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.8,
+        "f1": 0.89
+      },
+      "fuzzbucket": {
+        "tp": 5,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    }
+  }
+}

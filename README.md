@@ -232,36 +232,119 @@ Runtime defaults live in [`src/fuzzbucket/config/defaults.yaml`](src/fuzzbucket/
 
 ## Benchmarks
 
-### Current engine (reproducible self-benchmark)
+### Current engine (graded benchmarks)
 
-A benchmark of the current engine against a bundled, deliberately-vulnerable
-target with a documented ground truth: 8 vulnerabilities across 6 classes, plus
-4 non-vulnerable **trap** parameters (safe encoded reflection, a parameterised
-query, a fixed-file download, a WAF 403) that a tool must not flag. Everything is
-local and reproducible, so you get numbers for the code in front of you; see
-[`benchmarks/selfbench/`](benchmarks/selfbench/) to re-run it. In this run
-FuzzBucket confirmed every vulnerability with no false positives:
+Two bundled, deliberately-vulnerable targets with a documented answer key,
+each at four escalating difficulty tiers, run entirely on 127.0.0.1 (see
+[`benchmarks/`](benchmarks/) to re-run them):
 
-| Class | TP | FP | FN | Precision | Recall | F1 |
+- **Tier 1** a plain lab: 200 responses, raw reflection.
+- **Tier 2** behaves like a real app: 5xx DB errors, a per-request nonce, latency jitter.
+- **Tier 3** filters or encodes input (WAF-style strip and transform).
+- **Tier 4** moves the bug off the query string: JSON leaves, form bodies,
+  headers, cookies, path segments, auth-gated and `--mine`-only parameters,
+  double-encoded values.
+
+[Set 1](benchmarks/gradedbench/) repeats the same bug classes per tier (52
+vulnerabilities, 28 traps). [Set 2](benchmarks/gradedbench2/) is shaped
+differently on purpose, with new SQL query positions, SSTI engines,
+reflection contexts, traversal styles and transports, and is weighted toward
+tiers 3 and 4 (50 vulnerabilities, 16 traps). A trap is a parameter that
+looks interesting but is not vulnerable (a benign 500, a WAF 403, an encoded
+reflection, a page that always contains `root:x:0:0`). Only confirmed and firm
+findings count; tentative leads are excluded.
+
+**Overall**
+
+| Set | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|
-| XSS | 2 | 0 | 0 | 1.00 | 1.00 | 1.00 |
-| SQLi | 2 | 0 | 0 | 1.00 | 1.00 | 1.00 |
-| Path traversal | 1 | 0 | 0 | 1.00 | 1.00 | 1.00 |
-| Command injection | 1 | 0 | 0 | 1.00 | 1.00 | 1.00 |
-| SSTI | 1 | 0 | 0 | 1.00 | 1.00 | 1.00 |
-| Open redirect | 1 | 0 | 0 | 1.00 | 1.00 | 1.00 |
-| **Overall** | **8** | **0** | **0** | **1.00** | **1.00** | **1.00** |
+| Set 1 | 51 | 0 | 1 | 1.00 | 0.98 | 0.99 |
+| Set 2 | 47 | 5 | 3 | 0.90 | 0.94 | 0.92 |
 
-Run against the same target, the specialist baselines match FuzzBucket on the
-class they cover: **sqlmap** 2/2 on SQLi, **dalfox** 2/2 on XSS, **ffuf** 1/1 on
-traversal. This is not a claim to beat them, it is an honest check that the
-current engine confirms real bugs, keeps its hands off the traps, and covers
-more classes out of a single run than any one specialist tool. The classes with
-no CLI baseline here (command injection, SSTI, open redirect) are FuzzBucket-only.
+**By class**
 
-> A controlled target is a floor, not a ceiling: perfect scores here mean the
-> confirmation logic works and does not false-positive on the traps, not that
-> real-world recall is 100%. The honest caveat below still applies.
+| Class | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |
+|---|---|---|---|---|
+| SQLi | 9 / 0 / 0 | 1.00 | 10 / 1 / 1 | 0.91 |
+| XSS | 21 / 0 / 1 | 0.98 | 12 / 3 / 1 | 0.86 |
+| Path traversal | 5 / 0 / 0 | 1.00 | 7 / 1 / 0 | 0.93 |
+| Command injection | 4 / 0 / 0 | 1.00 | 5 / 0 / 1 | 0.91 |
+| SSTI | 4 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
+| Open redirect | 4 / 0 / 0 | 1.00 | 4 / 0 / 0 | 1.00 |
+| CRLF injection | 4 / 0 / 0 | 1.00 | 3 / 0 / 0 | 1.00 |
+
+**By tier**
+
+| Tier | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |
+|---|---|---|---|---|
+| 1 | 12 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
+| 2 | 12 / 0 / 0 | 1.00 | 10 / 3 / 0 | 0.87 |
+| 3 | 12 / 0 / 0 | 1.00 | 14 / 2 / 2 | 0.88 |
+| 4 | 15 / 0 / 1 | 0.97 | 17 / 0 / 1 | 0.97 |
+
+Where it still tails off:
+
+- **`--mine`-only parameters** are the one miss in each set (XSS in set 1,
+  command injection in set 2): the parameter is referenced only in a tier-4
+  `app.js`, so it is found by mining but the class is not confirmed on it in
+  the same crawl.
+- **Set 2 tier 3** keeps two misses: a reflected XSS that strips the double
+  quote (no break-out from the attribute, so FuzzBucket does not confirm it;
+  dalfox reports it on the raw reflection), and a double-URL-encoded SQLi that
+  needs a single-encode to survive the WAF-then-decode (the engine does not
+  yet escalate encodings on its own).
+- **False positives** (set 2 only, all five pre-existing precision stressors):
+  a JS-string-escaped reflection and two unencoded reflections reported as XSS
+  (`/t2/link` and `/t3/shell` are open-redirect and command-injection
+  endpoints that also reflect their input raw, so these are likely real XSS the
+  answer key does not list), a page that always contains `root:x:0:0` read as
+  traversal, and a page whose content changes every request read as SQLi.
+
+**Against the specialist tools**
+
+sqlmap (`--level 3 --risk 2`), dalfox and ffuf (with the bundled `lfi.txt`
+and a `root:x:0:0` match) were run on the same targets and scored on their
+own class. The harness only points them at query-string endpoints, so the
+first table counts every JSON, form, header, cookie, path-segment, stored and
+mined vulnerability as a baseline miss:
+
+| Tool | Class | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |
+|---|---|---|---|---|---|
+| sqlmap | SQLi | 8 / 0 / 1 | 0.94 | 5 / 0 / 6 | 0.62 |
+| FuzzBucket | SQLi | 9 / 0 / 0 | 1.00 | 10 / 1 / 1 | 0.91 |
+| dalfox | XSS | 17 / 0 / 5 | 0.87 | 6 / 0 / 7 | 0.63 |
+| FuzzBucket | XSS | 21 / 0 / 1 | 0.98 | 12 / 3 / 1 | 0.86 |
+| ffuf | Traversal | 4 / 0 / 1 | 0.89 | 4 / 0 / 3 | 0.73 |
+| FuzzBucket | Traversal | 5 / 0 / 0 | 1.00 | 7 / 1 / 0 | 0.93 |
+
+Scored only on the endpoints each baseline was actually given, which is the
+fairer comparison:
+
+| Tool | Class | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |
+|---|---|---|---|---|---|
+| sqlmap | SQLi | 8 / 0 / 0 | 1.00 | 5 / 0 / 2 | 0.83 |
+| FuzzBucket | SQLi | 8 / 0 / 0 | 1.00 | 6 / 1 / 1 | 0.86 |
+| dalfox | XSS | 17 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
+| FuzzBucket | XSS | 17 / 0 / 0 | 1.00 | 5 / 1 / 1 | 0.83 |
+| ffuf | Traversal | 4 / 0 / 0 | 1.00 | 4 / 0 / 1 | 0.89 |
+| FuzzBucket | Traversal | 4 / 0 / 0 | 1.00 | 5 / 0 / 0 | 1.00 |
+
+On like-for-like endpoints the tools are close: dalfox is cleaner on XSS in
+set 2 (it caught the filtered reflector FuzzBucket skips and did not flag the
+escaped JS-string trap), sqlmap edges FuzzBucket on one set-2 SQLi endpoint
+while FuzzBucket also flags a noisy-content trap there, and FuzzBucket now
+matches or leads on traversal. FuzzBucket's lead in the first table is from
+covering transports and classes the baselines were not pointed at, not from
+beating them at their own class. Two caveats on the baselines: sqlmap hit the
+180-second cap on every trap and on two true endpoints, so a trap it never
+finished is scored as not-reported rather than cleared; and in set 2 ffuf is
+only pointed at true endpoints, so its zero false positives there are untested
+(its `root:x:0:0` match would trip the `/t2/banner` trap).
+
+> Both targets are controlled and documented, so these numbers show where the
+> confirmation logic holds and where it tails off, not real-world recall.
+> Neither set is a pure holdout: issues found on set 2 fed the current SQLi and
+> coverage fixes. Raw results are in each set's `results/` folder.
 
 ### Historical comparison (v0.1, DVWA and bWAPP)
 

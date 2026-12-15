@@ -95,31 +95,54 @@ class TraversalPathFuzzer(AbstractFuzzer):
         parsed = urlparse(self.baseUrl)
         base = f"{parsed.scheme}://{parsed.netloc}"
 
+        # Where to graft the payload. Appending to the whole path finds a
+        # "/download/" directory sink; but a traversal parameter usually sits in
+        # the *last* segment (/files/report.pdf), so also fuzz with that final
+        # filename segment replaced. Without this, …/files/report.pdf keeps
+        # report.pdf in the path and an encoded ../ climb lands one level too
+        # deep and misses.
+        bases = [path if path.endswith("/") else path + "/"]
+        segs = [s for s in path.split("/") if s]
+        if segs and "." in segs[-1]:
+            dirPath = "/" + "/".join(segs[:-1])
+            dirPath = dirPath if dirPath.endswith("/") else dirPath + "/"
+            if dirPath not in bases:
+                bases.append(dirPath)
+
+        # Scope/denylist gate the DIRECTORY being fuzzed, not each payload URL.
+        # A traversal payload legitimately contains ../ and targets like
+        # etc/passwd; judging the payload URL made canonicalisation collapse it
+        # to /etc/passwd and the generic "passwd" denylist drop every real
+        # payload, so nothing was ever sent. --scope, --exclude and "don't walk
+        # to the site root when scoped to a sub-path" still apply, via the
+        # directory: run() is called per parent, so an out-of-scope parent is
+        # skipped here.
+        sc = getattr(self.ctx, "scope", None)
+        if sc is not None:
+            bases = [b for b in bases if sc.allows_url(f"{base}{b}")]
+            if not bases:
+                return []
+
         batch = []
 
         for payload in self.payloads:
             # If bail on first then bail
             if self.bailEvent and self.bailEvent.is_set():
                 break
-            # Check for /
-            basePath = path if path.endswith('/') else path + '/'
-            fullPath = basePath + payload
+            # Append to the directory and, for a file-like tail, in its place too
+            for basePath in bases:
+                fullPath = basePath + payload
 
-            normalizedPayloadPath = PurePosixPath(fullPath).as_posix().rstrip("/") or "/"
+                normalizedPayloadPath = PurePosixPath(fullPath).as_posix().rstrip("/") or "/"
 
-            with self.lock:
-                if normalizedPayloadPath in self.visitedPaths:
-                    continue
-                self.visitedPaths.add(normalizedPayloadPath)
+                with self.lock:
+                    if normalizedPayloadPath in self.visitedPaths:
+                        continue
+                    self.visitedPaths.add(normalizedPayloadPath)
 
-            targetUrl = f"{base}/{fullPath.lstrip('/')}"
-            # Never step outside --scope / the denylist, e.g. walking up to the
-            # site root when only a sub-path is in scope
-            sc = getattr(self.ctx, "scope", None)
-            if sc is not None and not sc.allows_url(targetUrl):
-                continue
-            meta = {"payload": payload, "depth": currDepth, "kind": "path"}
-            batch.append(("GET", targetUrl, {"headers": self.headers}, meta))
+                targetUrl = f"{base}/{fullPath.lstrip('/')}"
+                meta = {"payload": payload, "depth": currDepth, "kind": "path"}
+                batch.append(("GET", targetUrl, {"headers": self.headers}, meta))
 
         # Execute via base helper
         findings = self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])

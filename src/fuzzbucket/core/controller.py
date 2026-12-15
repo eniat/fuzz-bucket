@@ -536,14 +536,24 @@ def _targeted_injection_points(appCtx, spec, onlyParams):
     """
     from ..fuzzers.active_checks import InjectionPoint
     from ..runtime import throttle
+    from copy import deepcopy
+    from .targeting import json_leaf_paths, json_path_str, json_set
 
     cfg = appCtx.cfg
     only = set(onlyParams or [])
-    queryFields = [f for f in spec.query_values.keys() if not only or f in only]
+    # A JSON body's injection points are its scalar leaves (user.name,
+    # items.0.q), not form fields; a query/form request uses its query and
+    # body fields. -p narrows either by name.
+    jsonLeaves = []
+    queryFields = []
     bodyFields = []
-    if spec.json_body is None:
+    if spec.json_body is not None:
+        jsonLeaves = [p for p in json_leaf_paths(spec.json_body)
+                      if not only or json_path_str(p) in only]
+    else:
+        queryFields = [f for f in spec.query_values.keys() if not only or f in only]
         bodyFields = [f for f in spec.body_values.keys() if not only or f in only]
-    if not queryFields and not bodyFields:
+    if not (jsonLeaves or queryFields or bodyFields):
         return [], None
 
     session = throttle.buildSession()
@@ -576,8 +586,27 @@ def _targeted_injection_points(appCtx, spec, onlyParams):
                 return None
         return send
 
-    points = [InjectionPoint(send=make_send(f, True), param=f, method=method, url=spec.url)
-              for f in queryFields]
+    def make_json_send(path):
+        # Send the whole JSON body with just this leaf replaced.
+        def send(value, allow_redirects=True):
+            body = deepcopy(spec.json_body)
+            json_set(body, path, value)
+            try:
+                return session.request(
+                    method, sendUrl, json=body,
+                    cookies=dict(spec.cookies) or None,
+                    timeout=cfg["http"]["timeout_post_seconds"],
+                    allow_redirects=allow_redirects)
+            except Exception:
+                log.debug("targeted json send failed for %s", sendUrl, exc_info=True)
+                return None
+        return send
+
+    points = [InjectionPoint(send=make_json_send(p), param=json_path_str(p),
+                             method=method, url=spec.url)
+              for p in jsonLeaves]
+    points += [InjectionPoint(send=make_send(f, True), param=f, method=method, url=spec.url)
+               for f in queryFields]
     points += [InjectionPoint(send=make_send(f, False), param=f, method=method, url=spec.url)
                for f in bodyFields]
     return points, session

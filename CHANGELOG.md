@@ -105,6 +105,44 @@ re-tested against a local lab (127.0.0.1 only).
 - Notices at the start when a run will change target state (stored-XSS
   testing, crawler form submission).
 
+### Detection and coverage
+- The active checks (command injection, SSTI, open redirect, CRLF) and
+  out-of-band detection now run on JSON request-body leaves, not only query
+  and form fields. A single injection-point builder feeds all of them, so a
+  JSON API endpoint gets the same coverage as a query endpoint.
+- Path-segment traversal: the path fuzzer now also grafts the payload in
+  place of the final filename segment (`/files/report.pdf` ->
+  `/files/<payload>`), where a traversal parameter usually sits, not only by
+  appending to the whole path.
+- Path traversal is no longer blocked by its own payloads: scope and the
+  denylist now gate the directory being fuzzed, judged once, instead of each
+  payload URL. Before, a `/etc/passwd` payload was dropped because the default
+  denylist matches `passwd` and `..` canonicalises the URL out of the start
+  path, so nothing was sent. An explicit `--scope`/`--exclude` still confines
+  which endpoints are probed.
+- Path-traversal detection recognises Windows `win.ini`/`boot.ini` reads: the
+  indicator match no longer uses a `\b...\b` boundary that could never match a
+  bracketed marker like `[extensions]`, and `[fonts]`, `[mci extensions]` and
+  the win.ini header line were added as indicators.
+- CRLF detection adds a raw `U+560A`/`U+560D` (overlong-UTF-8 fold) injection.
+  The pre-percent-encoded payloads were being percent-encoded again when sent
+  as a query/JSON value, so they arrived double-encoded and never decoded.
+
+### Benchmarks
+- Replaced the flat `benchmarks/selfbench/` (8 vulnerabilities, 4 traps) with
+  two graded benchmarks, `benchmarks/gradedbench/` (52 vulnerabilities, 28
+  traps) and `benchmarks/gradedbench2/` (50 vulnerabilities, 16 traps), each
+  across four difficulty tiers: plain lab, real-app responses, filtered input,
+  and alternative transports (JSON, form body, headers, cookies, path
+  segments, auth-gated, `--mine`-only, double-encoded).
+- Recorded runs of the current engine with sqlmap, dalfox and ffuf baselines
+  on both sets: FuzzBucket F1 0.99 on set 1 and 0.92 on set 2. The README
+  Benchmarks section reports both sets by class and by tier, the baseline
+  comparison as scored and on like-for-like endpoints, and where detection
+  still tails off.
+- Fixed the baseline rows in the scorers' `results.md` (Tool and Class were
+  merged into one cell).
+
 ## [0.2.1] - 2026-12-13
 
 ### Crawler-mode active checks and OOB

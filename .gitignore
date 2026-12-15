@@ -16,6 +16,9 @@ outputs/
 results/
 *.json
 *.out
+# ...but keep the recorded graded benchmark results
+!benchmarks/gradedbench*/results/
+!benchmarks/gradedbench*/results/*.json
 
 # Downloaded third-party/local wordlists: ignore user-dropped lists but keep
 # the small starter lists that ship with FuzzBucket.

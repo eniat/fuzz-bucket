@@ -52,3 +52,28 @@ def test_traversal_indicator_present_in_baseline_is_ignored():
     resp = _Resp("Fatal error with a stack trace here")
     kind, _ = detection.detect_path_traversal(resp, baseline)
     assert kind != "vulnerable"
+
+
+def test_traversal_win_ini_content_is_vulnerable():
+    # A win.ini read must be recognised: its markers start with "[" or ";", which
+    # a \b...\b word-boundary regex could never match against a newline.
+    baseline = {"content": "<html>not found</html>", "status_code": 404}
+    resp = _Resp("; for 16-bit app support\r\n[extensions]\r\nmp3=mplayer.exe")
+    kind, ind = detection.detect_path_traversal(resp, baseline)
+    assert kind == "vulnerable"
+    assert ind in ("[extensions]", "; for 16-bit app support")
+
+
+def test_traversal_boot_ini_bracket_marker_is_vulnerable():
+    baseline = {"content": "<html>ok</html>", "status_code": 200}
+    resp = _Resp("[boot loader]\r\ntimeout=30\r\ndefault=multi(0)disk(0)rdisk(0)")
+    kind, ind = detection.detect_path_traversal(resp, baseline)
+    assert kind == "vulnerable"
+
+
+def test_traversal_word_indicator_not_matched_mid_token():
+    # "bin:x" must still not fire inside an unrelated word like "robin:xi"
+    baseline = {"content": "<html>ok</html>", "status_code": 200}
+    resp = _Resp("a robin:xi perched here")
+    kind, _ = detection.detect_path_traversal(resp, baseline)
+    assert kind != "vulnerable"

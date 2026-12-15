@@ -187,6 +187,24 @@ def test_crlf_no_split_not_flagged():
     assert ac.detect_crlf(point_from(handler)) is None
 
 
+def test_crlf_unicode_fold_variant_confirmed():
+    # A stack that strips raw CR/LF but folds U+560A/U+560D back to CR/LF must
+    # still be caught: the detector needs the raw-unicode injection, because a
+    # pre-%-encoded payload would arrive double-encoded through a query value.
+    def handler(value, allow_redirects=True):
+        if "\r" in value or "\n" in value:      # raw CR/LF is stripped by this stack
+            return FakeResp(headers={"Content-Type": "text/html"})
+        decoded = value.replace("嘊", "\r").replace("嘍", "\n")
+        headers = {}
+        for line in decoded.split("\n"):
+            if ":" in line and line.strip().lower().startswith("x-fuzzbucket-crlf"):
+                k, _, v = line.partition(":")
+                headers[k.strip()] = v.strip()
+        return FakeResp(headers=headers)
+    f = ac.detect_crlf(point_from(handler))
+    assert f is not None and f.type == "crlf" and f.confidence == "confirmed"
+
+
 # --- registry / run_point ---------------------------------------------------
 
 def test_run_point_runs_only_selected():
