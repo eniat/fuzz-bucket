@@ -8,6 +8,13 @@ use [semantic versioning](https://semver.org/).
 
 ## [0.2.4] - 2026-12-15
 
+### CI
+- The lint job now checks that `src/fuzzbucket/__init__.py` has a
+  `__version__` line before anything else. It is the single version source the
+  dynamic build reads, so a blank or missing file used to fail the build with
+  an opaque setuptools traceback; now it fails fast with a plain message, on
+  every push (not just on a tag).
+
 ### Security / scope
 - `--scope` is now absolute: `--allow` can no longer pull in a URL outside the
   `--scope` allowlist. `Scope.allows_url()` checked the `--allow` override

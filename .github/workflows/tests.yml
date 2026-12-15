@@ -10,6 +10,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Version source is present
+        # The version is read from src/fuzzbucket/__init__.py by the dynamic
+        # build (one source). A blank or missing file otherwise fails the
+        # build with a cryptic setuptools trace; fail here with a clear reason.
+        run: |
+          python -c 'import re,pathlib,sys; t=pathlib.Path("src/fuzzbucket/__init__.py").read_text(); m=re.search(r"^__version__ = \"\d+\.\d+\.\d+\"", t, re.M); sys.exit(0 if m else "src/fuzzbucket/__init__.py has no __version__ line (the single version source is blank or missing)")'
       - name: Install ruff
         run: pip install "ruff==0.16.9"
       - name: Lint
