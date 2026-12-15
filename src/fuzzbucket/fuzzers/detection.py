@@ -15,14 +15,10 @@ JS_LINECOM   = re.compile(r"//[^\n\r]*")
 JS_BLOCKCOM  = re.compile(r"/\*.*?\*/", re.S)
 SCRIPT_BLOCK = re.compile(r"<script[^>]*>(.*?)</script>", re.I | re.S)
 
-# To detect SQL errors
-SQL = cfg["sqli"]["error_signatures"]
-
-# SQL Blind Detection
-TIMING_THRESHOLD_MS = cfg["sqli"]["timing_threshold_ms"]
-BLIND_FACTOR  = cfg["sqli"]["blind_timing_factor"]
-BOOLEAN_SUCCESS_KEYWORDS = cfg["sqli"]["boolean_success_keywords"]
-BOOLEAN_FAILURE_KEYWORDS = cfg["sqli"]["boolean_failure_keywords"]
+# SQLi detection config (error signatures, timing thresholds, boolean keyword
+# lists) is read through get_cfg() at call time rather than snapshotted here at
+# import. These keys are not CLI-overridable today, so a snapshot works, but
+# the moment one became overridable the override would silently not apply.
 
 def detect_xss(body, token):
     """
@@ -75,17 +71,21 @@ def detect_sql_error(body):
     """
     lower = (body or "").lower()
 
-    for err in SQL:
+    for err in get_cfg()["sqli"]["error_signatures"]:
         if err in lower:
             log.debug("SQL error signature matched: %s", err)
             return True, err
 
     return False, None
 
-def detect_sqli_blind(base_ms, test_ms, threshold_ms= TIMING_THRESHOLD_MS, factor=BLIND_FACTOR):
+def detect_sqli_blind(base_ms, test_ms, threshold_ms=None, factor=None):
     """
         Detects SQLi blind by checking timing difference
     """
+    if threshold_ms is None:
+        threshold_ms = get_cfg()["sqli"]["timing_threshold_ms"]
+    if factor is None:
+        factor = get_cfg()["sqli"]["blind_timing_factor"]
     ok = (test_ms >= base_ms * factor) and ((test_ms - base_ms) >= threshold_ms)
     if ok:
         log.debug("SQLi blind: base=%.1fms test=%.1fms factor=%.2f thr=%dms", base_ms, test_ms, factor, threshold_ms)
@@ -106,10 +106,12 @@ def detect_sqli_diff(base_html, html, is_not_sqli_blind=True, true= None, false=
         if (false and false.lower() in h) or (false and false.lower() in b):
             return False
 
-        has_succ_b = any(s in b for s in BOOLEAN_SUCCESS_KEYWORDS)
-        has_fail_b = any(f in b for f in BOOLEAN_FAILURE_KEYWORDS)
-        has_succ_h = any(s in h for s in BOOLEAN_SUCCESS_KEYWORDS)
-        has_fail_h = any(f in h for f in BOOLEAN_FAILURE_KEYWORDS)
+        success_keywords = cfg["sqli"]["boolean_success_keywords"]
+        failure_keywords = cfg["sqli"]["boolean_failure_keywords"]
+        has_succ_b = any(s in b for s in success_keywords)
+        has_fail_b = any(f in b for f in failure_keywords)
+        has_succ_h = any(s in h for s in success_keywords)
+        has_fail_h = any(f in h for f in failure_keywords)
 
         # True page shows success whilst other shows fail or opposite
         if (has_succ_b and has_fail_h) or (has_fail_b and has_succ_h):

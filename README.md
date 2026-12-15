@@ -287,6 +287,14 @@ findings count; tentative leads are excluded.
 | Open redirect | 4 / 0 / 0 | 1.00 | 4 / 0 / 0 | 1.00 |
 | CRLF injection | 4 / 0 / 0 | 1.00 | 3 / 0 / 0 | 1.00 |
 
+> CRLF caveat: this 100% is simulator-flattered. The benchmark target builds the
+> response header from the raw reflected value, which is friendlier than most
+> modern stacks. Over real `requests` transports a pre-encoded `%0d%0a` is sent
+> double-encoded (the `%` becomes `%25`) and a raw `\r\n` in a header value is
+> rejected by urllib3/`http.client` before it leaves, so the overlong-UTF-8
+> fold is the variant with a real chance and `--inject-header` CRLF is blocked
+> client-side. Expect CRLF detection to be weaker against a typical target.
+
 **By tier**
 
 | Tier | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |

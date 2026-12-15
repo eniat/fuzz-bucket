@@ -216,6 +216,19 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send(f"DB error: {SQL_ERROR}")
             return self._send('{"ok": true}')
 
+        if u.path == "/api/profile":
+            # Reflects the "nick" JSON leaf into a double-quoted HTML
+            # attribute. Confirming a reflected XSS here needs a break-out of
+            # the attribute, so it exercises the context-aware payloads now
+            # built for the JSON transport.
+            import json as _json
+            try:
+                data = _json.loads(body)
+            except Exception:
+                data = {}
+            nick = str(data.get("nick", ""))
+            return self._send(f'<html><body><input name="nick" value="{nick}"></body></html>')
+
         if u.path == "/api/render":
             # A JSON API with SSTI on the "tpl" leaf: a Jinja-style engine that
             # evaluates {{a*b}}. Confirms the active checks reach JSON leaves.
@@ -354,6 +367,14 @@ def test_json_body_sqli(app, tmp_path):
     assert sqli, f"expected SQLi in the JSON body, got {findings}"
     # attributed to the JSON leaf
     assert any(f.get("param") == "user" for f in sqli), f"expected param=user, got {sqli}"
+
+
+def test_json_leaf_xss_reflected_into_attribute(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/api/profile", "--data", '{"nick": "bob"}',
+                                     "--checks", "xss", "--xwordlist", "xss", "--report-all"])
+    xss = [f for f in findings if f["type"] == "xss_param"]
+    assert xss, f"expected reflected XSS in the JSON leaf, got {findings}"
+    assert any(f.get("param") == "nick" for f in xss), xss
 
 
 def test_header_injection(app, tmp_path):

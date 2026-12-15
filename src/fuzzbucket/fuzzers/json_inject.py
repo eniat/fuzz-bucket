@@ -7,6 +7,7 @@ from ..core.targeting import json_path_str, json_set
 from ..runtime.context import AppContext
 from . import sqli_verify
 from ._inject_common import analyze_injection
+from .xss_context import context_payloads_via_probe
 
 log = logging.getLogger(__name__)
 
@@ -114,6 +115,29 @@ class JsonInjectFuzzer(AbstractFuzzer):
                 json_set(body, path, raw)
                 batch.append((self.method, self.base_url, {"json": body},
                               {"kind": "sqli", "path": dotted, "path_t": path, "payload": raw}))
+
+            if self.xss_payloads:
+                # Context-aware: probe this leaf once, prepend break-out
+                # payloads tailored to where the value is reflected.
+                def _send_probe(value, _p=path):
+                    probe_body = deepcopy(self.template)
+                    json_set(probe_body, _p, value)
+                    try:
+                        return self.session.request(
+                            self.method, self.base_url, json=probe_body, headers=self.headers,
+                            timeout=self.cfg["http"]["timeout_post_seconds"],
+                            allow_redirects=self.cfg["http"]["redirects"]["fuzz_post"])
+                    except Exception:
+                        log.debug("JSON XSS probe failed", exc_info=True)
+                        return None
+
+                for marked in context_payloads_via_probe(_send_probe, self.token):
+                    if self.bail_event and self.bail_event.is_set():
+                        break
+                    body = deepcopy(self.template)
+                    json_set(body, path, marked)
+                    batch.append((self.method, self.base_url, {"json": body},
+                                  {"kind": "xss", "path": dotted, "payload": marked, "marked": marked}))
 
             for raw in self.xss_payloads:
                 if self.bail_event and self.bail_event.is_set():

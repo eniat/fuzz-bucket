@@ -28,3 +28,4 @@ src/fuzzbucket/resources/wordlists/*
 !src/fuzzbucket/resources/wordlists/sqli.txt
 !src/fuzzbucket/resources/wordlists/xss.txt
 !src/fuzzbucket/resources/wordlists/lfi.txt
+.coverage

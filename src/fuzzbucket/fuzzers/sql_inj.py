@@ -1,4 +1,5 @@
 import logging
+import threading
 from urllib.parse import quote, urlparse
 
 from ..core.base_fuzzer import AbstractFuzzer
@@ -31,6 +32,14 @@ class InjSQLFuzzer(AbstractFuzzer):
 
         self.targets = []
         self.vulnerable_forms = {}
+
+        # The "second baseline" double-check in analyze_response is identical
+        # for every response of a given (url, method, fields), so fetch it once
+        # per target per batch instead of once per response. On GET that
+        # baseline is two requests, so re-fetching it per response roughly
+        # tripled this phase's request volume.
+        self._fresh_baselines = {}
+        self._fresh_lock = threading.Lock()
 
 
     def prepare(self, ctx):
@@ -106,6 +115,10 @@ class InjSQLFuzzer(AbstractFuzzer):
             Build batch and execute via run_batch
         """
         self.prepare(ctx)
+
+        # Per-batch cache: do not carry a double-check baseline across runs.
+        with self._fresh_lock:
+            self._fresh_baselines.clear()
 
         all_findings = []
         seen = set()
@@ -215,6 +228,24 @@ class InjSQLFuzzer(AbstractFuzzer):
         return send, base_status, (url, method, target)
 
 
+    def _fresh_baseline(self, action_url, method, fields):
+        """
+            The "second baseline" used to reject false positives. Cached per
+            (url, method, fields) so a batch of N payloads over M fields fetches
+            it once per target, not once per response.
+        """
+        key = (action_url, method, tuple(sorted(fields)))
+        with self._fresh_lock:
+            cached = self._fresh_baselines.get(key)
+        if cached is not None:
+            return cached
+
+        result = self.ctx.base.sqli_baseline(self.session, action_url, method, list(fields),
+                                             util=self.ctx.util, headers=self.headers)
+        with self._fresh_lock:
+            # setdefault: if another thread fetched it first, reuse that one.
+            return self._fresh_baselines.setdefault(key, result)
+
     def analyze_response(self, response, meta):
         """
             analyze the response for successful SQL injection or SQL errors
@@ -232,8 +263,9 @@ class InjSQLFuzzer(AbstractFuzzer):
         fields = meta.get("fields") or []
         action_url = meta.get("origin_url") or fin_url.split("?", 1)[0]
 
-        # Fresh baseline to double check
-        fresh_text, fresh_status = self.ctx.base.sqli_baseline(self.session, action_url, method, fields, util=self.ctx.util, headers=self.headers)
+        # Fresh baseline to double check, cached per (url, method, fields) for
+        # the batch so it is fetched once rather than once per response.
+        fresh_text, fresh_status = self._fresh_baseline(action_url, method, fields)
 
         # Check for SQL Error
         is_err, indicator = self.ctx.dete.detect_sql_error(body)
