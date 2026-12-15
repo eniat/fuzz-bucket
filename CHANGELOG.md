@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format loosely
 follows [Keep a Changelog](https://keepachangelog.com/) and the project aims to
 use [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.2] - 2026-12-15
 
 Engagement-readiness pass: every item from the QA review of 0.2.1 is fixed and
 re-tested against a local lab (127.0.0.1 only).
