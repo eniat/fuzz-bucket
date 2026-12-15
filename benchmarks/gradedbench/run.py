@@ -87,10 +87,10 @@ def _collect(findings):
 
 
 def _run_one(argv):
-    from fuzzbucket.core.cli import buildParser
     from fuzzbucket.core import controller
+    from fuzzbucket.core.cli import build_parser
     with tempfile.TemporaryDirectory() as out:
-        args = buildParser().parse_args(argv + ["--out", out])
+        args = build_parser().parse_args(argv + ["--out", out])
         try:
             controller.run(args)
         except SystemExit:
@@ -221,7 +221,6 @@ def score(reported, tiers=None, classes=None):
         a trap, or the wrong class on a true endpoint, is a false positive.
     """
     truth = _truth_pairs(tiers, classes)
-    truth_paths = _true_paths(tiers)
     rep = {(t, p, c) for (t, p, c) in reported
            if (not tiers or t in tiers) and (not classes or c in classes)}
     tp = len(truth & rep)

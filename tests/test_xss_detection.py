@@ -1,8 +1,8 @@
 """
     Tests for reflected-XSS detection and canary payload construction.
 """
-from fuzzbucket.fuzzers import detection
 from fuzzbucket.core import utility
+from fuzzbucket.fuzzers import detection
 
 TOKEN = "xq7z9"
 

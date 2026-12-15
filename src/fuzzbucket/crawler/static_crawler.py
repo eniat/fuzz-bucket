@@ -1,12 +1,12 @@
-import requests
-import time
 import logging
+import time
+from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
 
+import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin, urlparse, parse_qs, urldefrag
 
-from ..core.utility import get_cfg
 from ..core.base_crawler import BaseCrawler
+from ..core.utility import get_cfg
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -14,42 +14,42 @@ log = logging.getLogger(__name__)
 class StaticCrawler(BaseCrawler):
     name = "static"
 
-    def run(self, startUrl, ctx= None):
+    def run(self, start_url, ctx= None):
         """
             Static crawl fetches pages with requests and parses HTML with BeautifulSoup
-            return endpointDicts, staticForms
+            return endpoint_dicts, staticForms
         """
 
-        endpointsMap: dict[tuple[str, str], set[str]] = {}
-        formsMap: dict[tuple[str, str], set[str]] = {}
-        submitMap: dict[tuple[str, str], set[str]] = {}
+        endpoints_map: dict[tuple[str, str], set[str]] = {}
+        forms_map: dict[tuple[str, str], set[str]] = {}
+        submit_map: dict[tuple[str, str], set[str]] = {}
 
         # Extract domain from start
-        domain = urlparse(startUrl).netloc
+        domain = urlparse(start_url).netloc
 
-        if self.auth and self.loginUsername and self.loginPassword:
+        if self.auth and self.login_username and self.login_password:
             ok = self.ctx.auth.http_login(
                 self.session,
-                startUrl,
-                self.loginUsername,
-                self.loginPassword,
-                self.loginPath
+                start_url,
+                self.login_username,
+                self.login_password,
+                self.login_path
             )
             if not ok:
                 self.ctx.util.status("[!] HTTP login failed")
                 log.warning("HTTP login failed")
 
-        queue = [startUrl]
-        visited = {startUrl}
-        reloginTried = set()
-        pagesCrawled = 0
+        queue = [start_url]
+        visited = {start_url}
+        relogin_tried = set()
+        pages_crawled = 0
 
         while queue:
-            currentUrl = queue.pop(0)
-            if self.maxPages and pagesCrawled >= self.maxPages:
+            current_url = queue.pop(0)
+            if self.max_pages and pages_crawled >= self.max_pages:
                 break
             try:
-                response = self.session.get(currentUrl,timeout=cfg["http"]["crawl_get"])
+                response = self.session.get(current_url,timeout=cfg["http"]["crawl_get"])
             except requests.RequestException:
                 # On error requesting notify
                 log.debug("Request failed during crawl", exc_info=True)
@@ -60,30 +60,30 @@ class StaticCrawler(BaseCrawler):
 
             # Resolve links and form actions against the FINAL url after any
             # redirect, so a form is not mis-recorded under the requested path.
-            currentUrl = response.url or currentUrl
+            current_url = response.url or current_url
 
             # If the session looks logged out (bounced to a password form),
             # re-login once and refetch. Belt-and-braces with logout avoidance.
-            if (self.auth and self.loginUsername and self.loginPassword
-                    and currentUrl not in reloginTried and currentUrl != startUrl):
+            if (self.auth and self.login_username and self.login_password
+                    and current_url not in relogin_tried and current_url != start_url):
                 low = (response.text or "").lower()
                 if 'type="password"' in low or "type='password'" in low:
-                    reloginTried.add(currentUrl)
-                    if self.ctx.auth.http_login(self.session, startUrl, self.loginUsername,
-                                                self.loginPassword, self.loginPath):
+                    relogin_tried.add(current_url)
+                    if self.ctx.auth.http_login(self.session, start_url, self.login_username,
+                                                self.login_password, self.login_path):
                         self.ctx.util.status("[*] Session looked logged out, re-logged in")
                         try:
-                            response = self.session.get(currentUrl, timeout=cfg["http"]["crawl_get"])
-                            currentUrl = response.url or currentUrl
+                            response = self.session.get(current_url, timeout=cfg["http"]["crawl_get"])
+                            current_url = response.url or current_url
                         except requests.RequestException:
                             log.debug("Refetch after re-login failed", exc_info=True)
 
-            if self.rateLimit:
-                time.sleep(self.rateLimit)
+            if self.rate_limit:
+                time.sleep(self.rate_limit)
 
             # Only parse HTML
-            contentType = response.headers.get("Content-Type", "")
-            if "text/html" not in contentType:
+            content_type = response.headers.get("Content-Type", "")
+            if "text/html" not in content_type:
                 continue
 
             soup = BeautifulSoup(response.text, "html.parser")
@@ -98,32 +98,32 @@ class StaticCrawler(BaseCrawler):
                         frag = href[1:]
                         if frag.startswith('/'):
                             # Split fragment into path and query string
-                            fragPath, _, fragQuery = frag.partition('?')
-                            params = list(parse_qs(fragQuery).keys()) if fragQuery else []
-                            routePath = "/#" + fragPath.lstrip('/')
-                            endpointsMap.setdefault((routePath, "GET"), set()).update(params)
+                            frag_path, _, frag_query = frag.partition('?')
+                            params = list(parse_qs(frag_query).keys()) if frag_query else []
+                            route_path = "/#" + frag_path.lstrip('/')
+                            endpoints_map.setdefault((route_path, "GET"), set()).update(params)
                     continue
 
                 # Convert URL to absolute
-                absUrl = urljoin(currentUrl, href)
+                abs_url = urljoin(current_url, href)
 
                 # Make sure link is within the base domain and hasn't been visited
-                absUrlC = urldefrag(absUrl)[0]
-                if urlparse(absUrlC).netloc == domain and absUrlC not in visited and self.inScope(absUrlC):
-                    visited.add(absUrlC)
-                    queue.append(absUrlC)
+                abs_url_c = urldefrag(abs_url)[0]
+                if urlparse(abs_url_c).netloc == domain and abs_url_c not in visited and self.in_scope(abs_url_c):
+                    visited.add(abs_url_c)
+                    queue.append(abs_url_c)
 
                 # Record endpoint and any query parameters. Links to other hosts
                 # are not endpoints of this target, so their paths are never
                 # fuzzed here.
-                parsed = urlparse(absUrl)
+                parsed = urlparse(abs_url)
                 if parsed.netloc != domain:
                     continue
                 params = list(parse_qs(parsed.query).keys()) if parsed.query else []
-                endpointPath = parsed.path or "/"
+                endpoint_path = parsed.path or "/"
                 if parsed.fragment:
-                    endpointPath += "#" + parsed.fragment
-                endpointsMap.setdefault((endpointPath, "GET"), set()).update(params)
+                    endpoint_path += "#" + parsed.fragment
+                endpoints_map.setdefault((endpoint_path, "GET"), set()).update(params)
 
             # Find other resources like img with src attributes
             for tag in soup.find_all(['script', 'img'], src=True):
@@ -132,19 +132,19 @@ class StaticCrawler(BaseCrawler):
                 if src.startswith('javascript:') or src.startswith('data:'):
                     continue
 
-                absSrc = urljoin(currentUrl, src)
-                absSrc = urldefrag(absSrc)[0]
+                abs_src = urljoin(current_url, src)
+                abs_src = urldefrag(abs_src)[0]
 
-                if urlparse(absSrc).netloc != domain:
+                if urlparse(abs_src).netloc != domain:
                     continue
-                if absSrc not in visited and self.inScope(absSrc):
-                    visited.add(absSrc)
-                    queue.append(absSrc)
+                if abs_src not in visited and self.in_scope(abs_src):
+                    visited.add(abs_src)
+                    queue.append(abs_src)
 
-                parsedSrc = urlparse(absSrc)
-                params = list(parse_qs(parsedSrc.query).keys()) if parsedSrc.query else []
-                endpointPath = parsedSrc.path or "/"
-                endpointsMap.setdefault((endpointPath, "GET"), set()).update(params)
+                parsed_src = urlparse(abs_src)
+                params = list(parse_qs(parsed_src.query).keys()) if parsed_src.query else []
+                endpoint_path = parsed_src.path or "/"
+                endpoints_map.setdefault((endpoint_path, "GET"), set()).update(params)
 
             #Look for  forms and parse
             for form in soup.find_all('form'):
@@ -153,20 +153,20 @@ class StaticCrawler(BaseCrawler):
 
                 # Determine abs url
                 if action and not action.startswith('javascript:'):
-                    actionUrl = urljoin(currentUrl, action)
+                    action_url = urljoin(current_url, action)
                 else:
-                    actionUrl = currentUrl
+                    action_url = current_url
 
-                actionUrl = urldefrag(actionUrl)[0]
-                parsedAction = urlparse(actionUrl)
+                action_url = urldefrag(action_url)[0]
+                parsed_action = urlparse(action_url)
 
                 # Only forms on the same domain
-                if parsedAction.netloc and parsedAction.netloc != domain:
+                if parsed_action.netloc and parsed_action.netloc != domain:
                     continue
 
-                formPath = f"{parsedAction.scheme}://{parsedAction.netloc}{parsedAction.path or '/'}"
-                if parsedAction.fragment:
-                    formPath += "#" + parsedAction.fragment
+                form_path = f"{parsed_action.scheme}://{parsed_action.netloc}{parsed_action.path or '/'}"
+                if parsed_action.fragment:
+                    form_path += "#" + parsed_action.fragment
 
                 # Get clean identifiers
                 fields = []
@@ -176,9 +176,9 @@ class StaticCrawler(BaseCrawler):
                         fields.append(identifier)
 
                 # Get all input fields
-                formsMap.setdefault((formPath, method), set()).update(fields)
+                forms_map.setdefault((form_path, method), set()).update(fields)
                 # Buttons are not inputs worth injecting into
-                submitMap.setdefault((formPath, method), set()).update(
+                submit_map.setdefault((form_path, method), set()).update(
                     (b.get("name") or "").strip() for b in form.find_all(["input", "button"])
                     if (b.get("type") or ("submit" if b.name == "button" else "")).lower()
                     in ("submit", "button", "image", "reset") and (b.get("name") or "").strip())
@@ -186,11 +186,11 @@ class StaticCrawler(BaseCrawler):
                 # Check for links hidden behind forms
                 try:
                     sc = getattr(self.ctx, "scope", None)
-                    hasPassword = form.find("input", attrs={"type": lambda t: (t or "").lower() == "password"}) is not None
-                    formAllowed = sc.fuzz_allows_form({"url": actionUrl, "method": method, "formFields": fields}) if sc is not None else True
-                    if method == "POST" and formAllowed and not hasPassword:
+                    has_password = form.find("input", attrs={"type": lambda t: (t or "").lower() == "password"}) is not None
+                    form_allowed = sc.fuzz_allows_form({"url": action_url, "method": method, "form_fields": fields}) if sc is not None else True
+                    if method == "POST" and form_allowed and not has_password:
                         # Builds a base payload from inputs and text areas
-                        dataBase = {}
+                        data_base = {}
                         for inp in form.find_all("input"):
                             name = (inp.get("name") or "").strip()
 
@@ -203,69 +203,69 @@ class StaticCrawler(BaseCrawler):
                             # Only include "checkbox", "radio" if they are checked
                             if typ in ("checkbox", "radio"):
                                 if inp.has_attr("checked"):
-                                    dataBase[name] = value
+                                    data_base[name] = value
 
                             else:
-                                dataBase.setdefault(name, value)
+                                data_base.setdefault(name, value)
 
                         # Capture the text
-                        for textArea in form.find_all("textarea"):
-                            name = (textArea.get("name") or "").strip()
+                        for text_area in form.find_all("textarea"):
+                            name = (text_area.get("name") or "").strip()
                             if name:
-                                dataBase.setdefault(name, textArea.text or "")
+                                data_base.setdefault(name, text_area.text or "")
 
                         # Identify submits for first submit
-                        submitButtons = [((button.get("name") or "").strip(), (button.get("value") or button.text or "Submit").strip())
+                        submit_buttons = [((button.get("name") or "").strip(), (button.get("value") or button.text or "Submit").strip())
                             for button in form.find_all(["input", "button"])
                             if (button.get("type") or "").lower() in ("submit", "image", "button", "") and (button.get("name") or "").strip() ]
 
                         # Collect select values up to option capacity
-                        optionCap = int(cfg["crawler"]["option_capacity"])
+                        option_cap = int(cfg["crawler"]["option_capacity"])
 
                         selects = {(select.get("name") or "").strip():
                             [(option.get("value") or option.text or "").strip() for option in select.find_all("option")if (option.get("value") or option.text or "").strip()]
-                            [:optionCap]
+                            [:option_cap]
                             for select in form.find_all("select") if (select.get("name") or "").strip()}
 
                         # Build candidate payloads
-                        candidatePayloads = [dict(dataBase)]
+                        candidate_payloads = [dict(data_base)]
 
-                        for selectName, values in selects.items():
+                        for select_name, values in selects.items():
                             for val in values:
-                                payload = dict(dataBase)
-                                payload[selectName] = val
-                                candidatePayloads.append(payload)
+                                payload = dict(data_base)
+                                payload[select_name] = val
+                                candidate_payloads.append(payload)
 
                         # send payload once record then send new form
-                        for payload in candidatePayloads:
-                            if submitButtons:
-                                sbn, sbv = submitButtons[0]
+                        for payload in candidate_payloads:
+                            if submit_buttons:
+                                sbn, sbv = submit_buttons[0]
                                 payload.setdefault(sbn, sbv)
 
                             try:
-                                res = self.session.post(actionUrl, data=payload, allow_redirects=True, timeout=cfg["http"]["crawl_post"])
+                                res = self.session.post(action_url, data=payload, allow_redirects=True, timeout=cfg["http"]["crawl_post"])
 
                             except Exception:
-                                log.debug("Submitting form via POST failed: %s", actionUrl, exc_info=True)
+                                log.debug("Submitting form via POST failed: %s", action_url, exc_info=True)
                                 continue
 
                             # If not 200 OK then continue
                             if res.status_code != 200:
                                 continue
 
-                            if self.rateLimit:
-                                time.sleep(self.rateLimit)
+                            if self.rate_limit:
+                                time.sleep(self.rate_limit)
 
                             payload = urlparse(res.url or "")
 
                             # If not linked outside domain record and not visited record and queue
-                            if payload.netloc == domain and self.inScope(res.url or ""):
+                            if payload.netloc == domain and self.in_scope(res.url or ""):
                                 if res.url and res.url not in visited:
                                     visited.add(res.url)
                                     queue.append(res.url)
 
-                                    endpointPath = (payload.path or "/") + (f"#{payload.fragment}" if payload.fragment else "")
-                                    endpointsMap.setdefault((endpointPath, "GET"), set()).update(parse_qs(payload.query).keys())
+                                    endpoint_path = (payload.path or "/") + (f"#{payload.fragment}" if payload.fragment else "")
+                                    endpoints_map.setdefault((endpoint_path, "GET"), set()).update(parse_qs(payload.query).keys())
 
                             # Parse forms in response
                             psoup = BeautifulSoup(res.text or "", "html.parser")
@@ -280,9 +280,9 @@ class StaticCrawler(BaseCrawler):
                                 if parse2.netloc and parse2.netloc != domain:
                                     continue
 
-                                formPath2 = f"{parse2.scheme}://{parse2.netloc}{parse2.path or '/'}"
+                                form_path2 = f"{parse2.scheme}://{parse2.netloc}{parse2.path or '/'}"
                                 if parse2.fragment:
-                                    formPath2 += "#" + parse2.fragment
+                                    form_path2 += "#" + parse2.fragment
 
                                 # Collect new forms inputs and record
                                 fields2 = []
@@ -290,24 +290,24 @@ class StaticCrawler(BaseCrawler):
                                     name2 = (input2.get("name") or input2.get("id") or input2.get("placeholder") or "").strip()
                                     if name2:
                                         fields2.append(name2)
-                                formsMap.setdefault((formPath2, method2), set()).update(fields2)
+                                forms_map.setdefault((form_path2, method2), set()).update(fields2)
 
                 except Exception:
-                    log.debug("Static crawl parsing failed on %s", currentUrl, exc_info=True)
+                    log.debug("Static crawl parsing failed on %s", current_url, exc_info=True)
                     pass
 
-            pagesCrawled += 1
+            pages_crawled += 1
 
         # Convert set of tuples
-        endpointDicts = [
+        endpoint_dicts = [
             {"url": path, "method": method, "params": sorted(list(params))}
-            for (path, method), params in endpointsMap.items()
+            for (path, method), params in endpoints_map.items()
         ]
 
-        formsList = [
-            {"url": path, "method": method, "formFields": sorted(list(fields)),
-             "submitFields": sorted(submitMap.get((path, method), set()))}
-            for (path, method), fields in formsMap.items()
+        forms_list = [
+            {"url": path, "method": method, "form_fields": sorted(list(fields)),
+             "submit_fields": sorted(submit_map.get((path, method), set()))}
+            for (path, method), fields in forms_map.items()
         ]
 
-        return endpointDicts, formsList
+        return endpoint_dicts, forms_list

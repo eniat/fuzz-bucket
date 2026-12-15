@@ -1,9 +1,8 @@
+import logging
 import select
 import socket
-import logging
 import threading
 import time
-
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -78,7 +77,7 @@ class BrowserProxy:
     def _session(self):
         s = getattr(self._local, "session", None)
         if s is None:
-            s = throttle.buildSession(poolSize=4)
+            s = throttle.build_session(pool_size=4)
             self._local.session = s
         return s
 

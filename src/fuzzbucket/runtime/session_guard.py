@@ -1,6 +1,6 @@
-import time
 import logging
 import threading
+import time
 
 log = logging.getLogger(__name__)
 
@@ -30,17 +30,17 @@ def configure(args):
         Arm the guard from the run's auth settings. No-op unless --auth.
     """
     enabled = bool(getattr(args, "auth", False) and getattr(args, "username", None))
-    loginPath = getattr(args, "login_path", None)
-    if not loginPath:
+    login_path = getattr(args, "login_path", None)
+    if not login_path:
         # Same default the HTTP login uses, so a redirect to it is recognised
         try:
             from ..core.utility import get_cfg
-            loginPath = get_cfg()["auth"]["login_path"]
+            login_path = get_cfg()["auth"]["login_path"]
         except Exception:
-            loginPath = "/login"
+            login_path = "/login"
     _STATE.update({
         "enabled": enabled,
-        "login_path": loginPath,
+        "login_path": login_path,
         "start_url": getattr(args, "start_url", None),
         "username": getattr(args, "username", None),
         "password": getattr(args, "password", None),
@@ -64,6 +64,22 @@ def relogin_count():
     return _STATE["relogins"]
 
 
+def _is_login_location(target, login_path):
+    """
+        Does `target` (a URL or Location header, possibly relative) point at
+        the login path? Compares on the URL path with a boundary, not a bare
+        substring, so /login matches /login, /login.php and /login/next but
+        not /loginhistory or /user/login-audit.
+    """
+    if not login_path:
+        return False
+    from urllib.parse import urlparse
+    path = urlparse(target).path or target
+    path = "/" + path.strip("/")
+    lp = "/" + login_path.strip("/")
+    return path == lp or path.startswith(lp + "/") or path.startswith(lp + ".")
+
+
 def looks_logged_out(response):
     """
         Heuristics for a logged-out response: 401, a redirect to the login
@@ -76,19 +92,19 @@ def looks_logged_out(response):
         if status == 401:
             return True
 
-        loginPath = (_STATE.get("login_path") or "").strip("/")
-        if loginPath.startswith(("http://", "https://")):
+        login_path = (_STATE.get("login_path") or "").strip("/")
+        if login_path.startswith(("http://", "https://")):
             from urllib.parse import urlparse
-            loginPath = urlparse(loginPath).path.strip("/")
+            login_path = urlparse(login_path).path.strip("/")
         loc = response.headers.get("Location", "") or ""
-        if 300 <= status < 400 and loginPath and loginPath in loc:
+        if 300 <= status < 400 and _is_login_location(loc, login_path):
             return True
 
         # A password field reappearing where we expected authed content
-        if loginPath:
+        if login_path:
             url = getattr(response, "url", "") or ""
             body = (response.text or "").lower()
-            if loginPath in url and ('type="password"' in body or "type='password'" in body):
+            if _is_login_location(url, login_path) and ('type="password"' in body or "type='password'" in body):
                 return True
     except Exception:
         return False

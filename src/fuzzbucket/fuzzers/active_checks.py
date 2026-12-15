@@ -12,15 +12,15 @@
 import logging
 import random
 import re
-
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from ..core.reporting import Finding
 from ..core import confirm
-from ..runtime.throttle import netElapsedMs
+from ..core.reporting import Finding
+from ..runtime.throttle import net_elapsed_ms
 
 log = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ def _finding(ftype, point, payload, indicator, resp, confidence, extra=None):
     if extra:
         ev = {**(ev or {}), **extra}
     f.evidence = ev
-    setattr(f, "bail", True)
+    f.bail = True
     return f
 
 
@@ -124,7 +124,7 @@ def detect_cmdi_time(point, delay_s=5, rng=None):
     base = point.send("1")
     if base is None:
         return None
-    base_ms = netElapsedMs(base)
+    base_ms = net_elapsed_ms(base)
 
     seps = ("; sleep %d", "| sleep %d", "&& sleep %d", "$(sleep %d)", "`sleep %d`")
     for tmpl in seps:
@@ -132,7 +132,7 @@ def detect_cmdi_time(point, delay_s=5, rng=None):
         r1 = point.send(p1)
         if r1 is None:
             continue
-        d1 = netElapsedMs(r1)
+        d1 = net_elapsed_ms(r1)
         # Only pay for the 2x probe if the first one looks delayed.
         if d1 - base_ms < 0.6 * delay_s * 1000.0:
             continue
@@ -140,7 +140,7 @@ def detect_cmdi_time(point, delay_s=5, rng=None):
         r2 = point.send(p2)
         if r2 is None:
             continue
-        d2 = netElapsedMs(r2)
+        d2 = net_elapsed_ms(r2)
         if confirm.time_scales_linearly(base_ms, d1, delay_s, d2, delay_s * 2):
             return _finding("cmdi_time", point, p2, "command_timing_scaled", r2,
                             "confirmed",

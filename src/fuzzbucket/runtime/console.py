@@ -1,6 +1,6 @@
 import os
-import sys
 import shutil
+import sys
 import threading
 
 # Visual layer: colour, an ASCII banner and a thread safe live progress bar.
@@ -27,7 +27,7 @@ CODES = {
 }
 
 
-def _autoColor(stream):
+def _auto_color(stream):
     # Respect the NO_COLOR convention and only colour a real terminal
     if os.environ.get("NO_COLOR") is not None:
         return False
@@ -43,7 +43,7 @@ def configure(color=None, progress=None, banner=True, verbose=False, stream=None
     stream = stream or sys.stdout
     isatty = bool(getattr(stream, "isatty", lambda: False)())
 
-    _COLOR = _autoColor(stream) if color is None else bool(color)
+    _COLOR = _auto_color(stream) if color is None else bool(color)
     _PROGRESS = isatty if progress is None else bool(progress)
     _BANNER = bool(banner) and isatty
     _VERBOSE = bool(verbose)
@@ -61,7 +61,7 @@ def verbose(text):
         emit(text)
 
 
-def colorEnabled():
+def color_enabled():
     return _COLOR
 
 
@@ -91,7 +91,7 @@ TYPE_STYLES = {
 }
 
 
-def styleType(typ):
+def style_type(typ):
     return TYPE_STYLES.get((typ or "").lower(), ("yellow",))
 
 
@@ -143,7 +143,7 @@ def _art_banner(version):
 
     width = art.BANNER_WIDTH
     out = ["\n"]
-    for line, cmap in zip(art.BANNER, art.BANNER_COLOURS):
+    for line, cmap in zip(art.BANNER, art.BANNER_COLOURS, strict=True):
         out.append(_colour_art_line(line, cmap))
 
     tag = " " + " ".join(_TAGLINE) + " "
@@ -156,7 +156,7 @@ def _art_banner(version):
     return "\n".join(out) + "\n"
 
 
-def banner(version="", tagline=None):
+def banner(version=""):
     """
         Return the FuzzBucket banner (coloured if enabled, empty if suppressed).
         Shows the full braille logo on wide terminals (94+ columns), a compact
@@ -178,7 +178,7 @@ def banner(version="", tagline=None):
     return f"\n{rule}\n{name}\n{sub}\n{rule}\n"
 
 
-def printBanner(version="", stream=None):
+def print_banner(version="", stream=None):
     text = banner(version)
     if text:
         (stream or sys.stdout).write(text + "\n")
@@ -219,7 +219,7 @@ class Progress:
         self._render()
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *_exc_info):
         global _ACTIVE
         self.close()
         if _ACTIVE is self:
@@ -231,7 +231,7 @@ class Progress:
             self.done += n
             self._render()
 
-    def setLabel(self, label):
+    def set_label(self, label):
         with self.lock:
             self.label = label
             self._render()

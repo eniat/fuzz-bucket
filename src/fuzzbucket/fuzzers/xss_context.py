@@ -156,3 +156,26 @@ def prebuilt_context_payloads(html, marker, token):
     """
     contexts = detect_contexts(html, marker)
     return [(label, marked, quote(marked, safe="")) for label, marked in context_payloads(contexts, token)]
+
+
+def context_payloads_via_probe(send, token, probe=None):
+    """
+        Send a harmless probe through `send(value) -> response`, find where it
+        is reflected, and return the context-tailored break-out payloads as
+        marked strings (the detection token already embedded in an executable
+        position). Empty if the probe is not reflected or the request fails.
+
+        This gives the JSON-leaf / header / cookie transports the same
+        context-aware payloads the query/form path already builds, so a value
+        reflected into a quoted attribute or a script string is broken out of
+        (and made detectable) rather than only tried with the raw wordlist.
+    """
+    probe = probe or ("xssprobe-%s" % token)
+    try:
+        resp = send(probe)
+    except Exception:
+        return []
+    body = getattr(resp, "text", "") if resp is not None else ""
+    if not body:
+        return []
+    return [marked for _label, marked, _enc in prebuilt_context_payloads(body, probe, token)]

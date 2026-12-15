@@ -1,6 +1,6 @@
+import logging
 import os
 import shutil
-import logging
 
 from . import runstate
 from .browser_proxy import BrowserProxy

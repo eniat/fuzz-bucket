@@ -38,10 +38,10 @@ Extras, when you need them:
 
 ```bash
 pipx install "git+https://github.com/eniat/fuzz-bucket#egg=fuzz-bucket[browser]"   # DOM XSS + dynamic crawler (Selenium + Chrome)
-pip install ".[dev]"                                                               # test suite (pytest), from a clone
+pip install ".[dev]"                                                               # pytest, coverage and ruff, from a clone
 ```
 
-- Python 3.10 or later.
+- Python 3.10 or later. CI runs the suite on 3.10, 3.11, 3.12 and 3.13.
 - DOM XSS and the dynamic crawler need Google Chrome, a ChromeDriver that matches its version, and the `browser` extra. Put the matching `chromedriver` on your `PATH`: FuzzBucket then uses it directly and Selenium makes no online lookups (its usage stats are always turned off). If Chrome cannot start, the tool says why and the run exits `2` instead of skipping the check silently.
 
 ## Quick start
@@ -97,7 +97,7 @@ Exit codes, for CI:
 | `redirect` | Open redirect, confirmed by an off-site `Location` (or a meta/JS redirect) |
 | `crlf` | CRLF / response header injection, confirmed by a reflected marker header |
 
-The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) run in targeted mode on the query and body parameters, and during a crawl (`--use-crawler`) over every in-scope discovered endpoint.
+The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) run in targeted mode on the query and body parameters, and during a crawl (`--use-crawler`) over every in-scope discovered endpoint's query parameters and every in-scope POST form's body fields.
 
 ## How to aim it
 
@@ -128,6 +128,18 @@ fuzzbucket https://target.tld/api --inject-header X-Api-Version --inject-cookie 
 Every captured parameter keeps its real value and only the injection point is swapped, so a request that needs a valid id, token or session field still works. `-p` chooses what to fuzz without dropping the rest.
 
 > To match sqlmap, `-r` is `--request` and `-p` is `--param`.
+
+**From an OpenAPI / Swagger spec.** No HTML links to an API, so a crawler cannot find it. `--openapi` reads a spec (OpenAPI 3 or Swagger 2, JSON or YAML, a file or a URL) and fuzzes every operation: query, header, cookie and path parameters, plus a JSON body built from the schema. Path parameters such as the `{id}` in `/users/{id}` become injection points too.
+
+```bash
+fuzzbucket --openapi https://api.target.tld/openapi.json --checks sqli,xss,cmdi,ssti
+```
+
+Path values, header/cookie values and request bodies are filled from the spec's examples, defaults, enums and declared types, so each request is well-formed enough to reach the code behind it. Use `--base-url` if the spec has no server block. Only **GET and HEAD** are imported by default; add the rest explicitly when you are authorised to send them, since APIs have destructive operations:
+
+```bash
+fuzzbucket --openapi spec.yaml --base-url https://api.target.tld --openapi-methods GET,POST,PUT --checks sqli
+```
 
 ## Payload mutation (filter / WAF evasion)
 
@@ -187,6 +199,7 @@ fuzzbucket "https://target.tld/ping?host=127.0.0.1" --oob-host xyz.oast.pro --oo
 By default the console shows a findings table (confirmed and firm; tentative leads go in the report, or add `--report-all`). `--out DIR` writes a timestamped per-target folder:
 
 - `findings.json` — every finding with confidence and evidence
+- `findings.sarif` — SARIF 2.1.0, so results load into GitHub code scanning, DefectDojo, the VS Code SARIF viewer and other tools. One rule per finding type (with its CWE), and confidence maps to severity: confirmed = error, firm = warning, tentative = note. A web scanner has no source line, so each result's location is the URL that was tested.
 - `report.md` / `report.html` — readable reports, HTML coloured
 - `requests.jsonl`: an audit log of every request sent, browser traffic included, with millisecond timestamps. Failed requests are logged as `error` or `timeout`, and requests the scope or denylist refused as `blocked`.
 
@@ -199,7 +212,7 @@ Each finding carries a confidence tier (confirmed / firm / tentative), the param
 - `--exclude REGEX` extra denylist on top of the built-in one (repeatable).
 - `--allow REGEX` re-permit something the denylist blocks (e.g. a delete endpoint you are authorised to test).
 - An invalid regex in any of these stops the run before any request is sent (exit `2`).
-- The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. `--safe` stops crawler POSTs entirely.
+- The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. The active checks (cmdi/SSTI/open redirect/CRLF) and OOB run over crawled POST form bodies as well as GET query parameters, under the same gate. `--safe` stops crawler POSTs entirely, active checks included.
 - `--checks all` includes stored-XSS testing, which leaves payloads in the target's stored content. A notice says so at the start; leave `xss-stored` out for a read-only scan.
 - The browser (dynamic crawl, DOM XSS) is forced through a local filtering proxy, so its traffic gets the same scope, denylist, rate limit, audit log and `--proxy` as the rest of the tool.
 - On an authenticated run it detects a dropped session (a 401, a login redirect, or the login form reappearing). It never analyses the logged-out response, re-logs in and resends the request, or stops loudly with exit `2` if it cannot log back in.
@@ -213,6 +226,7 @@ Run `fuzzbucket --help` for the full list. Most-used flags:
 
 - Discovery: `--use-crawler`, `--mine` (param/endpoint mining + DOM-XSS leads), `--mine-cap N` (mined params per endpoint, default 10), `-m/--crawler-mode {static,dynamic,both}`, `-n/--max-pages N`, `--no-headless`
 - Targeting: `-r/--request FILE`, `--data "a=b&c=d"` or `'{"k":"v"}'`, `-X/--method`, `-p/--param NAME`, `--inject-header NAME`, `--inject-cookie NAME`, `--ssl`
+- API import: `--openapi SPEC` (file or URL), `--base-url URL`, `--openapi-methods GET,HEAD,...` (default `GET,HEAD`)
 - Checks: `--checks LIST` (see the table above)
 - Mutation: `--tamper LIST`, `--mutate`, `--mutate-cap N`, `--list-tampers`
 - Wordlists (optional; default to the bundled starter lists): `-w/--wordlist`, `--pwordlist` (traversal, default `lfi`), `--xwordlist` (XSS, default `xss`), `--swordlist` (SQLi, default `sqli`)
@@ -228,7 +242,7 @@ Extra wordlists dropped into `src/fuzzbucket/resources/wordlists/` can be used b
 
 ## Configuration
 
-Runtime defaults live in [`src/fuzzbucket/config/defaults.yaml`](src/fuzzbucket/config/defaults.yaml) and cover HTTP timeouts and redirect policy, concurrency pools, the per-host rate limiter, crawler limits, the XSS match regexes, SQLi timing thresholds, and the active-check timing. CLI flags override the relevant keys per run, so for most work you never edit the file. Network jitter can nudge timing-based SQLi; the code already uses medians and confirmation probes to keep that in check.
+Runtime defaults live in [`src/fuzzbucket/config/defaults.yaml`](src/fuzzbucket/config/defaults.yaml) and cover HTTP timeouts and redirect policy, concurrency pools, the per-host rate limiter, crawler limits, the XSS match regexes, SQLi timing thresholds, and the active-check timing. CLI flags override the relevant keys per run, so for most work you never edit the file. The config is reset to these defaults at the start of every run, so a second run in the same process (a harness, a test, an embedding) never inherits the previous run's flags. Run one scan per process at a time: concurrent scans in one process would share run state. Network jitter can nudge timing-based SQLi; the code already uses medians and confirmation probes to keep that in check.
 
 ## Benchmarks
 
@@ -272,6 +286,14 @@ findings count; tentative leads are excluded.
 | SSTI | 4 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
 | Open redirect | 4 / 0 / 0 | 1.00 | 4 / 0 / 0 | 1.00 |
 | CRLF injection | 4 / 0 / 0 | 1.00 | 3 / 0 / 0 | 1.00 |
+
+> CRLF caveat: this 100% is simulator-flattered. The benchmark target builds the
+> response header from the raw reflected value, which is friendlier than most
+> modern stacks. Over real `requests` transports a pre-encoded `%0d%0a` is sent
+> double-encoded (the `%` becomes `%25`) and a raw `\r\n` in a header value is
+> rejected by urllib3/`http.client` before it leaves, so the overlong-UTF-8
+> fold is the variant with a real chance and `--inject-header` CRLF is blocked
+> client-side. Expect CRLF detection to be weaker against a typical target.
 
 **By tier**
 

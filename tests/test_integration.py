@@ -7,18 +7,16 @@
     Everything is local (stdlib http.server) and uses the shipped starter
     wordlists, so this runs in CI with no network and no browser.
 """
-import os
-import re
 import json
+import re
 import threading
-import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote_plus, unquote
+from urllib.parse import parse_qs, unquote, unquote_plus, urlparse
 
 import pytest
 
-from fuzzbucket.core.cli import buildParser
 from fuzzbucket.core import controller
+from fuzzbucket.core.cli import build_parser
 
 
 class _State:
@@ -44,6 +42,8 @@ HOME = (
     "<input type='submit' name='save'></form>"
     "<form method='get' action='/comment'>"
     "<input name='c'><input type='submit' name='go'></form>"
+    "<form method='post' action='/feedback'>"
+    "<input name='message'><input type='submit' name='send'></form>"
     "</body></html>"
 )
 
@@ -193,6 +193,17 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", 0) or 0)
         body = self.rfile.read(length).decode("utf-8", "replace") if length else ""
 
+        if u.path == "/feedback":
+            # SSTI on a POST form body field, so crawler-mode active checks must
+            # reach form bodies (not just GET query params) to confirm it.
+            fields = {k: v[0] for k, v in parse_qs(body).items()}
+            msg = fields.get("message", "")
+            m = re.search(r"(Fz[0-9a-f]+)\{\{(\d+)\*(\d+)\}\}(Fz[0-9a-f]+)", msg)
+            if m:
+                out = "%s%d%s" % (m.group(1), int(m.group(2)) * int(m.group(3)), m.group(4))
+                return self._send("<html>Thanks: " + out + "</html>")
+            return self._send("<html>Thanks: " + msg + "</html>")
+
         if u.path == "/api/login":
             # A JSON API: SQLi on the "user" field (quote -> SQL error)
             import json as _json
@@ -204,6 +215,19 @@ class _Handler(BaseHTTPRequestHandler):
             if "'" in user or '"' in user:
                 return self._send(f"DB error: {SQL_ERROR}")
             return self._send('{"ok": true}')
+
+        if u.path == "/api/profile":
+            # Reflects the "nick" JSON leaf into a double-quoted HTML
+            # attribute. Confirming a reflected XSS here needs a break-out of
+            # the attribute, so it exercises the context-aware payloads now
+            # built for the JSON transport.
+            import json as _json
+            try:
+                data = _json.loads(body)
+            except Exception:
+                data = {}
+            nick = str(data.get("nick", ""))
+            return self._send(f'<html><body><input name="nick" value="{nick}"></body></html>')
 
         if u.path == "/api/render":
             # A JSON API with SSTI on the "tpl" leaf: a Jinja-style engine that
@@ -252,7 +276,7 @@ def _run(tmp_path, argv):
     """
     outdir = tmp_path / "out"
     argv = list(argv) + ["--out", str(outdir), "--no-banner", "--no-progress", "--no-color", "--max-rps", "0"]
-    args = buildParser().parse_args(argv)
+    args = build_parser().parse_args(argv)
     code = controller.run(args)
     folders = sorted(outdir.glob("*")) if outdir.exists() else []
     if not folders:
@@ -343,6 +367,14 @@ def test_json_body_sqli(app, tmp_path):
     assert sqli, f"expected SQLi in the JSON body, got {findings}"
     # attributed to the JSON leaf
     assert any(f.get("param") == "user" for f in sqli), f"expected param=user, got {sqli}"
+
+
+def test_json_leaf_xss_reflected_into_attribute(app, tmp_path):
+    findings, code = _run(tmp_path, [f"{app}/api/profile", "--data", '{"nick": "bob"}',
+                                     "--checks", "xss", "--xwordlist", "xss", "--report-all"])
+    xss = [f for f in findings if f["type"] == "xss_param"]
+    assert xss, f"expected reflected XSS in the JSON leaf, got {findings}"
+    assert any(f.get("param") == "nick" for f in xss), xss
 
 
 def test_header_injection(app, tmp_path):
@@ -488,6 +520,23 @@ def test_crawler_mode_active_checks(app, tmp_path):
     cmdi = [f for f in findings if f["type"] == "cmdi"]
     assert cmdi, f"expected cmdi via crawl, got {findings}"
     assert any(f.get("param") == "host" for f in cmdi)
+
+
+def test_crawler_mode_active_checks_reach_post_form_bodies(app, tmp_path):
+    # /feedback is a POST form found by crawling; its SSTI only confirms if the
+    # active checks fuzz the form body field, not just GET query params.
+    findings, code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                     "--checks", "ssti"])
+    ssti = [f for f in findings if f["type"] == "ssti"]
+    assert ssti, f"expected ssti on a crawled POST form, got {findings}"
+    assert any(f.get("param") == "message" and f.get("method") == "POST" for f in ssti)
+
+
+def test_safe_crawl_skips_active_checks_on_post_forms(app, tmp_path):
+    # --safe means crawler POST forms are never submitted, active checks included
+    findings, _code = _run(tmp_path, [app, "--use-crawler", "--crawler-mode", "static",
+                                      "--checks", "ssti", "--safe"])
+    assert not [f for f in findings if f.get("param") == "message"], findings
 
 
 def test_crawler_mode_oob(app, tmp_path):

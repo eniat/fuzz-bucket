@@ -5,10 +5,10 @@
     reactive from an error probe or a stable content diff, must not be fooled by
     a dynamic page, and must never gate on timing.
 """
-from urllib.parse import urlparse, parse_qs, unquote_plus
+from urllib.parse import parse_qs, unquote_plus, urlparse
 
-from fuzzbucket.core import probes
 from fuzzbucket.adapters.dete_default import DefaultDete
+from fuzzbucket.core import probes
 
 DETE = DefaultDete()
 HEADERS = {"User-Agent": "test"}
@@ -120,18 +120,18 @@ def test_reduced_payload_set_is_small_and_representative():
     # The priority-not-filter fallback: a param the gate could not confirm gets
     # the two error probes, one tautology and one timing payload, drawn from the
     # live wordlist.
-    from fuzzbucket.core.base_fuzzer import AbstractFuzzer
     from fuzzbucket.adapters.util_default import DefaultUtil
+    from fuzzbucket.core.base_fuzzer import AbstractFuzzer
     from fuzzbucket.core.utility import get_cfg
 
     class _F(AbstractFuzzer):
-        def analyzeResponse(self, response, meta):
+        def analyze_response(self, response, meta):
             return None
 
     class _Ctx:
         util = DefaultUtil()
 
-    f = _F(baseUrl="http://t/", cfg=get_cfg())
+    f = _F(base_url="http://t/", cfg=get_cfg())
     f.ctx = _Ctx()
 
     wl = ["'", '"', "' OR '1'='1", "' OR 1=1-- ", "' UNION SELECT NULL-- ",

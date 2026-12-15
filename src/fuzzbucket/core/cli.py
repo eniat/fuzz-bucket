@@ -1,7 +1,7 @@
 import argparse
 
-from ..core.controller import run
 from .. import __version__
+from ..core.controller import run
 
 CHECKS_HELP = ("Comma-separated checks to run: sqli, sqli-blind, xss, xss-stored, "
                "xss-dom, traversal, traversal-params, cmdi, ssti, redirect, crlf, "
@@ -23,7 +23,7 @@ class _BannerParser(argparse.ArgumentParser):
         return (art + "\n" if art else "") + super().format_help()
 
 
-def buildParser():
+def build_parser():
 
     parser = _BannerParser(prog="fuzzbucket",
                            description="FuzzBucket - web vulnerability fuzzer (crawl, target, confirm)")
@@ -42,6 +42,11 @@ def buildParser():
     parser.add_argument("--ssl", action="store_true", help="Use https for a raw request file without an absolute URL")
     parser.add_argument("--inject-header", action="append", default=None, metavar="NAME", help="Also fuzz this request header as an injection point. Repeatable")
     parser.add_argument("--inject-cookie", action="append", default=None, metavar="NAME", help="Also fuzz this cookie as an injection point. Repeatable")
+
+    # API import
+    parser.add_argument("--openapi", type=str, default=None, metavar="SPEC", help="Import an OpenAPI 3 / Swagger 2 spec (file or URL) and fuzz every operation; use --base-url if the spec has no server")
+    parser.add_argument("--base-url", type=str, default=None, metavar="URL", help="Base URL for --openapi operations (overrides the spec's server)")
+    parser.add_argument("--openapi-methods", type=str, default="GET,HEAD", metavar="LIST", help="HTTP methods to import from --openapi (default GET,HEAD; add POST,PUT,PATCH,DELETE to test state-changing operations)")
 
     # Crawling
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")
@@ -103,7 +108,7 @@ def buildParser():
     parser.add_argument("-R", "--report-all", action="store_true", default=False, help="Also show tentative findings in the console")
     parser.add_argument("-B", "--bail-on-hit", action="store_true", help="Stop a thread on its first confirmed hit")
     parser.add_argument("--no-redact", action="store_true", help="Keep Authorization/Cookie and similar credential headers in report files (redacted by default)")
-    parser.add_argument("--out", type=str, default=None, metavar="DIR", help="Write a timestamped per-target report folder (JSON, Markdown, HTML, log, request audit) under DIR")
+    parser.add_argument("--out", type=str, default=None, metavar="DIR", help="Write a timestamped per-target report folder (JSON, SARIF, Markdown, HTML, log, request audit) under DIR")
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose: show per-thread progress and the full crawl dump")
     parser.add_argument("--no-color", action="store_true", help="Disable coloured output")
     parser.add_argument("--no-progress", action="store_true", help="Disable the live progress bar")
@@ -128,13 +133,13 @@ def _print_tampers():
 
 
 def main():
-    parser = buildParser()
+    parser = build_parser()
     args = parser.parse_args()
     if getattr(args, "list_tampers", False):
         _print_tampers()
         raise SystemExit(0)
-    if not args.start_url and not args.request:
-        parser.error("a target URL is required (or use -r/--request with a request file)")
+    if not args.start_url and not args.request and not args.openapi:
+        parser.error("a target URL is required (or use -r/--request with a request file, or --openapi with a spec)")
     raise SystemExit(run(args))
 
 

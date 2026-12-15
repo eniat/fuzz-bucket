@@ -6,14 +6,11 @@
 """
 import re
 from types import SimpleNamespace
-from urllib.parse import urlparse, parse_qs, unquote
-
-import pytest
+from urllib.parse import parse_qs, unquote, urlparse
 
 from fuzzbucket.core import probes
 from fuzzbucket.fuzzers import detection
-from fuzzbucket.fuzzers import xss_dom
-from fuzzbucket.fuzzers.xss_dom import DomXSSFuzzer, _STORAGE_PROOF_JS
+from fuzzbucket.fuzzers.xss_dom import _STORAGE_PROOF_JS, DomXSSFuzzer
 
 
 class _FakeDriver:
@@ -48,7 +45,7 @@ class _FakeDriver:
         t = (args[0] if args else "").lower()
         if script == _STORAGE_PROOF_JS:
             return (self.local.get("x", "").lower() == t) or (self.session.get("y", "").lower() == t)
-        if "x-canary" in script:                # probes.probeDom
+        if "x-canary" in script:                # probes.probe_dom
             ls = " ".join(self.local.values()).lower()
             ss = " ".join(self.session.values()).lower()
             return {"gflag": t in self.flag.lower(), "ls": t in ls, "ss": t in ss, "el": False}
@@ -62,12 +59,12 @@ def _run(monkeypatch, paths, driver):
     browser = SimpleNamespace(driver=driver, close=lambda: None)
     monkeypatch.setattr("fuzzbucket.runtime.browser.start_browser", lambda *a, **k: browser)
     ctx = SimpleNamespace(
-        prob=SimpleNamespace(probe_dom=probes.probeDom),
+        prob=SimpleNamespace(probe_dom=probes.probe_dom),
         dete=SimpleNamespace(detect_xss=detection.detect_xss),
         util=SimpleNamespace(status=lambda *a, **k: None),
         auth=None,
     )
-    fz = DomXSSFuzzer(baseUrl="http://bench.local/", ctx=ctx)
+    fz = DomXSSFuzzer(base_url="http://bench.local/", ctx=ctx)
     eps = [{"url": "http://bench.local" + p, "params": ["q"]} for p in paths]
     return fz.run({"endpoints": eps, "forms": []})
 
@@ -80,7 +77,7 @@ def test_storage_canary_does_not_leak_to_later_pages(monkeypatch):
 
 
 def test_each_test_gets_its_own_canary(monkeypatch):
-    fz = DomXSSFuzzer(baseUrl="http://bench.local/", ctx=SimpleNamespace())
+    fz = DomXSSFuzzer(base_url="http://bench.local/", ctx=SimpleNamespace())
     fz.prepare({"endpoints": [{"url": "/a", "params": ["q"]}, {"url": "/b", "params": ["q"]}]})
     toks = [c[4] for c in fz.candidates]
     assert len(toks) == len(set(toks))

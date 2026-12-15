@@ -20,7 +20,7 @@ def _finding(**overrides):
 
 def test_collapse_merges_findings_on_same_page():
     findings = [_finding(payload="p1"), _finding(payload="p2")]
-    collapsed = utility.collapseDuplicates(findings)
+    collapsed = utility.collapse_duplicates(findings)
     assert len(collapsed) == 1
     assert collapsed[0].count == 2
 
@@ -30,12 +30,12 @@ def test_collapse_keeps_distinct_findings_separate():
         _finding(type="xss", indicator="reflected"),
         _finding(type="sqli", indicator="error-based"),
     ]
-    collapsed = utility.collapseDuplicates(findings)
+    collapsed = utility.collapse_duplicates(findings)
     assert len(collapsed) == 2
 
 
 def test_collapse_handles_empty_input():
-    assert utility.collapseDuplicates([]) == []
+    assert utility.collapse_duplicates([]) == []
 
 
 def test_finding_to_dict_truncates_snippet():

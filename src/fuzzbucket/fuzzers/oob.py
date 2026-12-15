@@ -15,8 +15,6 @@
 """
 
 import logging
-import re
-
 from uuid import uuid4
 
 from ..core.reporting import Finding
@@ -96,7 +94,7 @@ def _seen(poll_result, token):
     return token in str(poll_result or "")
 
 
-def run_oob(points, host, client=None, classes=None, path_label="oob"):
+def run_oob(points, host, client=None, classes=None):
     """
         Fire OOB payloads at every injection point, record token->point, then
         ask the client which tokens were seen.
@@ -144,7 +142,7 @@ def run_oob(points, host, client=None, classes=None, path_label="oob"):
             )
             f.evidence = {"oob_host": host, "fqdn": rec["fqdn"], "token": token,
                           "class": rec["class"]}
-            setattr(f, "bail", True)
+            f.bail = True
             findings.append(f)
 
     return findings, correlation

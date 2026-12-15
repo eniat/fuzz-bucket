@@ -4,9 +4,8 @@
 import pytest
 
 from fuzzbucket import mutators
-from fuzzbucket.mutators import tampers
 from fuzzbucket.core import utility
-
+from fuzzbucket.mutators import tampers
 
 # --- individual transforms -------------------------------------------------
 
@@ -122,7 +121,7 @@ def test_mutate_wordlist_dedupes_across_seeds():
     assert out == ["A"]
 
 
-# --- wiring through loadWordlist ------------------------------------------
+# --- wiring through load_wordlist ------------------------------------------
 
 @pytest.fixture
 def _clear_mutate():
@@ -138,9 +137,9 @@ def _clear_mutate():
 
 def test_loadwordlist_applies_mutation(_clear_mutate):
     _clear_mutate["mutate"] = {"tamper": ["space2plus"], "expand": False, "cap": 5000}
-    assert utility.loadWordlist(["a b", "c d"]) == ["a+b", "c+d"]
+    assert utility.load_wordlist(["a b", "c d"]) == ["a+b", "c+d"]
 
 
 def test_loadwordlist_noop_when_unconfigured(_clear_mutate):
     # fixture already cleared the mutate block
-    assert utility.loadWordlist(["a b"]) == ["a b"]
+    assert utility.load_wordlist(["a b"]) == ["a b"]

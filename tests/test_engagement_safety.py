@@ -7,14 +7,14 @@
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
 
-from fuzzbucket.core.cli import buildParser
 from fuzzbucket.core import controller, report
 from fuzzbucket.core.base_fuzzer import AbstractFuzzer
+from fuzzbucket.core.cli import build_parser
 from fuzzbucket.core.reporting import Finding
 from fuzzbucket.runtime import session_guard
 
@@ -81,7 +81,7 @@ def _run(tmp_path, argv):
     argv = list(argv) + ["--out", str(outdir), "--no-banner", "--no-progress", "--no-color", "--max-rps", "0"]
     with LOCK:
         LOG.clear()
-    code = controller.run(buildParser().parse_args(argv))
+    code = controller.run(build_parser().parse_args(argv))
     folders = sorted(outdir.glob("*")) if outdir.exists() else []
     data = json.loads((folders[-1] / "findings.json").read_text()) if folders and (folders[-1] / "findings.json").exists() else {}
     with LOCK:
@@ -159,7 +159,7 @@ class _Fuzzer(AbstractFuzzer):
     """Minimal fuzzer that answers from a scripted list of responses."""
 
     def __init__(self, responses):
-        super().__init__(baseUrl="http://127.0.0.1/", session=requests.Session())
+        super().__init__(base_url="http://127.0.0.1/", session=requests.Session())
         self.responses = list(responses)
         self.seen = []
 
@@ -169,10 +169,10 @@ class _Fuzzer(AbstractFuzzer):
     def run(self, ctx=None):
         return []
 
-    def sendRequest(self, method, url, **kwargs):
+    def send_request(self, method, url, **kwargs):
         return self.responses.pop(0) if self.responses else None
 
-    def analyzeResponse(self, response, meta):
+    def analyze_response(self, response, meta):
         self.seen.append(response.status_code)
         return None
 
@@ -189,7 +189,7 @@ def _resp(code, location=None):
 
 def test_runbatch_analyses_error_responses():
     f = _Fuzzer([_resp(500), _resp(404)])
-    f.runBatch([("GET", "http://127.0.0.1/x", {}, {}), ("GET", "http://127.0.0.1/y", {}, {})], concurrency=1)
+    f.run_batch([("GET", "http://127.0.0.1/x", {}, {}), ("GET", "http://127.0.0.1/y", {}, {})], concurrency=1)
     assert sorted(f.seen) == [404, 500]
 
 
@@ -200,7 +200,7 @@ def test_logged_out_response_is_never_analysed(monkeypatch):
     monkeypatch.setattr(session_guard, "recover", lambda session, ctx: False)
     try:
         f = _Fuzzer([_resp(302, "/login")])
-        f.runBatch([("GET", "http://127.0.0.1/x", {}, {})], concurrency=1)
+        f.run_batch([("GET", "http://127.0.0.1/x", {}, {})], concurrency=1)
         assert f.seen == [], "a logged-out redirect was analysed as the app's answer"
     finally:
         class Off:
@@ -209,11 +209,11 @@ def test_logged_out_response_is_never_analysed(monkeypatch):
 
 
 def test_collapse_merges_contexts_and_keeps_confidence():
-    from fuzzbucket.core.utility import collapseDuplicates
+    from fuzzbucket.core.utility import collapse_duplicates
     a = Finding(type="xss_param", url="http://t/s", method="GET", param="q", indicator="attr_ctx")
     b = Finding(type="xss_param", url="http://t/s", method="GET", param="q", indicator="script_ctx")
     c = Finding(type="open_redirect", url="http://t/go", method="GET", param="next", indicator="meta", confidence="firm")
-    out = collapseDuplicates([a, b, c])
+    out = collapse_duplicates([a, b, c])
     assert len(out) == 2
     xss = [f for f in out if f.type == "xss_param"][0]
     assert "attr_ctx" in xss.indicator and "script_ctx" in xss.indicator

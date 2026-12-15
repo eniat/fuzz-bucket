@@ -1,24 +1,60 @@
+import copy
 import logging
-import re
-import yaml
 import posixpath
-
+import re
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlparse, unquote
+from urllib.parse import unquote, urlparse
+
+import yaml
+from bs4 import BeautifulSoup
 
 from ..core.reporting import Finding
 
 log = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
-
-def get_cfg():
+def _load_defaults():
+    """
+        Parse defaults.yaml once. Never handed out: callers get a copy.
+    """
     here = Path(__file__).resolve().parent.parent / "config" / "defaults.yaml"
-    with open(here, "r", encoding="utf-8") as f:
+    with open(here, encoding="utf-8") as f:
         return yaml.safe_load(f)
 
-def isFuzzableField(field):
+
+_LIVE_CFG = {}
+
+
+def get_cfg():
+    """
+        The live config for the current run. One dict object for the life of
+        the process, so modules that bind it at import time keep seeing it.
+    """
+    if not _LIVE_CFG:
+        _LIVE_CFG.update(copy.deepcopy(_load_defaults()))
+    return _LIVE_CFG
+
+
+def reset_cfg():
+    """
+        Put the live config back to a fresh copy of the defaults, in place.
+        run() calls this first so CLI overrides never carry over to the next
+        run in the same process.
+    """
+    _LIVE_CFG.clear()
+    _LIVE_CFG.update(copy.deepcopy(_load_defaults()))
+    return _LIVE_CFG
+
+
+# Module-level handle to the live config. It is the one persistent dict that
+# get_cfg() hands out and reset_cfg() refills in place, so dict lookups through
+# it stay live across runs. (Only value-binding snapshots like `X = cfg[...]`
+# froze the defaults; those have been changed to read through get_cfg().)
+cfg = get_cfg()
+
+
+def is_fuzzable_field(field):
     """
         Check if form field is fuzzable
     """
@@ -45,7 +81,7 @@ def isFuzzableField(field):
 def _mutate(words):
     """
         Apply the configured payload mutation (--mutate / --tamper) to a loaded
-        wordlist. No-op unless applyOverrides put a 'mutate' block on the cfg.
+        wordlist. No-op unless apply_overrides put a 'mutate' block on the cfg.
     """
     mut = get_cfg().get("mutate")
     if not mut:
@@ -58,7 +94,7 @@ def _mutate(words):
     return mutate_wordlist(words, tamper=tamper, expand=expand,
                            cap=mut.get("cap"))
 
-def loadWordlist(path):
+def load_wordlist(path):
     """
         Load payload from wordlist
     """
@@ -67,17 +103,17 @@ def loadWordlist(path):
         return _mutate(path)
 
     try:
-        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+        with open(path, encoding='utf-8', errors='ignore') as f:
             # Strips the lines
             words = [line.strip() for line in f if line.strip()]
     except Exception as e:
         # On error raise exception
-        raise RuntimeError(f"[-] Failed to load wordlist from {path}: {e}")
+        raise RuntimeError(f"[-] Failed to load wordlist from {path}: {e}") from e
     # Fill the timing placeholder for every check, not only blind SQLi
-    words = [expandTimeToken(w) if "__TIME__" in w else w for w in words]
+    words = [expand_time_token(w) if "__TIME__" in w else w for w in words]
     return _mutate(words)
 
-def collapseDuplicates (items: list[Finding]) -> list[Finding]:
+def collapse_duplicates (items: list[Finding]) -> list[Finding]:
     """
         Collapses duplicates that go into the same normalised path
     """
@@ -87,16 +123,16 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
     cfg = get_cfg()
 
     # List of vuln files
-    SENSITIVE_FILES = cfg["paths"]["sensitive_files"]
-    FILE_EXTENSIONS = tuple(cfg["paths"]["file_extensions"] or ())
-    XSS_MAX_SAMPLES = cfg["xss"]["max_samples_per_group"]
-    PATH_MAX_SAMPLES = cfg["path_traversal"]["max_samples_per_group"]
-    SQLI_MAX_SAMPLES =cfg["sqli"]["max_samples_per_group"]
+    sensitive_files = cfg["paths"]["sensitive_files"]
+    file_extensions = tuple(cfg["paths"]["file_extensions"] or ())
+    xss_max_samples = cfg["xss"]["max_samples_per_group"]
+    path_max_samples = cfg["path_traversal"]["max_samples_per_group"]
+    sqli_max_samples =cfg["sqli"]["max_samples_per_group"]
 
     for item in (items or []):
-        rawUrl = (getattr(item, "url", "") or "").strip()
+        raw_url = (getattr(item, "url", "") or "").strip()
 
-        if not rawUrl:
+        if not raw_url:
             continue
 
         typ = (getattr(item, "type", "") or "").lower()
@@ -105,7 +141,7 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
 
         try:
             # Consistent normalization
-            parsed = urlparse(rawUrl)
+            parsed = urlparse(raw_url)
             scheme = (parsed.scheme or "").lower()
             host = (parsed.netloc or "").lower()
             path = unquote(parsed.path or "/")
@@ -118,49 +154,49 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
                 path = path.rstrip("/")
         except Exception:
 
-            scheme, host, path = "", "", (rawUrl or "/")
+            scheme, host, path = "", "", (raw_url or "/")
 
         # Work out a group path
         try:
-            baseC = (path.rsplit("/", 1)[-1] if path else "").lower()
-            queryL = (parsed.query or "").lower()
+            base_c = (path.rsplit("/", 1)[-1] if path else "").lower()
+            query_l = (parsed.query or "").lower()
 
-            files = (baseC.endswith(FILE_EXTENSIONS) or baseC in SENSITIVE_FILES)
+            files = (base_c.endswith(file_extensions) or base_c in sensitive_files)
             query = None
 
-            if not files and queryL:
-                for name in SENSITIVE_FILES:
-                    if name in queryL:
+            if not files and query_l:
+                for name in sensitive_files:
+                    if name in query_l:
                         query = name
                         break
 
             # As more variants for path/param due to payload similarity tighter group
             if ("path" in typ) or ("param" in typ):
                 if files:
-                    groupPath = "/" + baseC
+                    group_path = "/" + base_c
                 elif query:
-                    groupPath = "/" + query
+                    group_path = "/" + query
                 else:
-                    groupPath = path
+                    group_path = path
             else:
-                groupPath = path
+                group_path = path
         except Exception:
-            groupPath = path
+            group_path = path
 
-        pageUrl = f"{scheme}://{host}{groupPath}"
+        page_url = f"{scheme}://{host}{group_path}"
 
         method = (getattr(item, "method", "GET") or "GET").upper()
         # One finding per (class, page, method, param): several contexts or
         # payloads that hit the same param are merged into its indicator
         # A GET form built from a URL's query and the URL param itself are the
         # same reflected XSS, so they share a key
-        keyType = "xss_reflected" if (typ in ("xss_param", "xss_form") and method == "GET") else typ
-        key = (keyType, host, groupPath, method, param)
+        key_type = "xss_reflected" if (typ in ("xss_param", "xss_form") and method == "GET") else typ
+        key = (key_type, host, group_path, method, param)
 
         if key not in groups:
             rep = Finding(
                 type=typ or "unknown",
-                url=pageUrl,
+                url=page_url,
                 method=(getattr(item, "method", "GET") or "GET"),
                 param=param,
                 payload=getattr(item, "payload", None),
@@ -181,9 +217,9 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
         if indicator and indicator != "N/A" and indicator not in (rep.indicator or "").split(", "):
             rep.indicator = indicator if rep.indicator in ("", "N/A", None) else f"{rep.indicator}, {indicator}"
         _rank = {"confirmed": 3, "firm": 2, "tentative": 1}
-        itemConf = getattr(item, "confidence", None)
-        if itemConf and _rank.get(itemConf, 0) > _rank.get(rep.confidence, 0):
-            rep.confidence = itemConf
+        item_conf = getattr(item, "confidence", None)
+        if item_conf and _rank.get(item_conf, 0) > _rank.get(rep.confidence, 0):
+            rep.confidence = item_conf
         # Keep the first captured evidence for the group
         if getattr(rep, "evidence", None) is None and getattr(item, "evidence", None) is not None:
             rep.evidence = item.evidence
@@ -206,11 +242,11 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
         # Assign sample caps
         try:
             if typ.startswith("xss"):
-                cap = XSS_MAX_SAMPLES
+                cap = xss_max_samples
             elif "sqli" in typ:
-                cap = SQLI_MAX_SAMPLES
+                cap = sqli_max_samples
             elif ("path" in typ) or ("param" in typ):
-                cap = PATH_MAX_SAMPLES
+                cap = path_max_samples
             else:
                 cap = 3
         except Exception:
@@ -237,27 +273,52 @@ def collapseDuplicates (items: list[Finding]) -> list[Finding]:
                 rep.indicator = ind
     return emitted
 
-def autoSubmits(html, params):
+def auto_submits(html, params):
     """
-        If there is a button summits it with the name as the field
+        Some targets only act on a request when the form's submit control is
+        present (its name=value), so add that control to the parameters. The
+        control is read from the parsed form rather than guessed from page
+        text: only a real submit <input>/<button> that carries a name is added,
+        and the caller's dict is never mutated (a copy is returned).
     """
-    cfg = get_cfg()
-    AUTO_SUBMIT_KEYS = cfg["paths"]["auto_submit_keys"]
-
+    out = dict(params)
     if not html:
-        return params
+        return out
 
-    lowHtml = html.lower()
-    for key in AUTO_SUBMIT_KEYS:
-        if not key:
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+    except Exception:
+        log.debug("auto_submits could not parse form HTML", exc_info=True)
+        return out
+
+    for form in soup.find_all("form"):
+        # An <input type=submit|image name=...>, else a submitting <button>.
+        control = form.find("input", attrs={"type": re.compile(r"^(submit|image)$", re.I),
+                                             "name": True})
+        if control is None:
+            for button in form.find_all("button"):
+                btype = (button.get("type") or "submit").lower()
+                if btype == "submit" and (button.get("name") or "").strip():
+                    control = button
+                    break
+        if control is None:
             continue
-        if key in lowHtml:
-            params[key.capitalize()] = key.capitalize()
-    return params
+
+        name = (control.get("name") or "").strip()
+        # Do not overwrite a value the caller already set for this field.
+        if not name or name in out:
+            continue
+
+        value = control.get("value")
+        if value is None:
+            value = control.get_text(strip=True) if control.name == "button" else name
+        out[name] = value
+
+    return out
 
 WORDLIST_DIR = Path(__file__).resolve().parent.parent / "resources" / "wordlists"
 
-def sortWordlist(name):
+def sort_wordlist(name):
     """
         Allows wordlist to be passed by name as well as full file location
     """
@@ -275,7 +336,7 @@ def sortWordlist(name):
     raise FileNotFoundError(f"Wordlist '{name}' not found: it is not a file and not a bundled "
                             f"list ({bundled}). Not starting the scan")
 
-def getDirectories(path):
+def get_directories(path):
     """
         Helper for stripping filenames and only leaving directories
     """
@@ -288,10 +349,10 @@ def getDirectories(path):
     if segments and any(segments[-1].lower().endswith(ext) for ext in exts):
         segments = segments[:-1]
 
-    baseDir = "/" + "/".join(segments) if segments else "/"
-    return str(PurePosixPath(baseDir))
+    base_dir = "/" + "/".join(segments) if segments else "/"
+    return str(PurePosixPath(base_dir))
 
-def getParents(path):
+def get_parents(path):
     """
         Gets the parents of the given URL
     """
@@ -314,37 +375,40 @@ def getParents(path):
             out.append(n)
     return out
 
-cfg = get_cfg()
-BLIND_MARKERS = cfg["sqli"]["blind_markers"]
-BLIND_TIME = cfg["sqli"]["blind_time"]
-BOOLEAN_TRUE  = cfg["sqli"]["boolean_true"]
-BOOLEAN_FALSE = cfg["sqli"]["boolean_false"]
-BOOLEAN_WRAPPERS = cfg["sqli"]["boolean_wrappers"]
-
-def isBlindPayload (payload):
+def is_blind_payload(payload):
     """
         Checks if payload is a blind payload
     """
     low = (payload or "").lower()
-    return any(mark in low for mark in BLIND_MARKERS)
+    # Read live: these keys are not CLI-overridable today, but reading them at
+    # call time means an override would apply instead of using an import-time
+    # snapshot of the defaults.
+    markers = get_cfg()["sqli"]["blind_markers"]
+    return any(mark in low for mark in markers)
 
-def buildBooleanPayloads():
+def build_boolean_payloads():
     """
         Builds boolean true/false payload pairs for blind sqli boolean tests
     """
-    payloadPairs = []
-    for wrap in BOOLEAN_WRAPPERS:
-        for true, false in zip(BOOLEAN_TRUE, BOOLEAN_FALSE):
-            payloadPairs.append((
+    cfg = get_cfg()
+    wrappers = cfg["sqli"]["boolean_wrappers"]
+    trues = cfg["sqli"]["boolean_true"]
+    falses = cfg["sqli"]["boolean_false"]
+    payload_pairs = []
+    for wrap in wrappers:
+        for true, false in zip(trues, falses, strict=False):
+            payload_pairs.append((
                 wrap.format(cond=true),
                 wrap.format(cond=false)
             ))
-    return payloadPairs
+    return payload_pairs
 
-def expandTimeToken(payload, seconds=BLIND_TIME):
+def expand_time_token(payload, seconds=None):
     """
         Replaces __TIME__ in payload strings with the configured number of seconds
     """
+    if seconds is None:
+        seconds = get_cfg()["sqli"]["blind_time"]
     return (payload or "").replace("__TIME__", str(seconds))
 
 # Tampers that only encode characters: safe to apply to the canary statement
@@ -359,7 +423,7 @@ def canary(payload, token):
         encoded the same way as the payload so nothing goes out raw.
     """
     striped = (payload or "").strip()
-    marked = _canaryCore(payload, token)
+    marked = _canary_core(payload, token)
     chain = [t for t in ((get_cfg().get("mutate") or {}).get("tamper") or []) if t in _ENCODING_TAMPERS]
     if chain and marked.startswith(striped) and len(marked) > len(striped):
         from ..mutators import apply_chain
@@ -367,12 +431,11 @@ def canary(payload, token):
     return marked
 
 
-def _canaryCore(payload, token):
+def _canary_core(payload, token):
     """
         Append payload with unique token
     """
     striped = (payload or "").strip()
-    token = token
     low = striped.lower()
     # Javascript
     if low.startswith("javascript:"):
@@ -397,14 +460,14 @@ def _canaryCore(payload, token):
     if "<" in striped and ">" in striped:
         mes = re.search(r'\s*<\s*(?!/)([a-z0-9:-]+)([^>]*)>', striped, re.I)
         if mes:
-            indexAt = mes.end() - 1
-            striped = striped[:indexAt] + ' data-canary="' + token + '"' + striped[indexAt:]
+            index_at = mes.end() - 1
+            striped = striped[:index_at] + ' data-canary="' + token + '"' + striped[index_at:]
         return striped + '<script>window.__XSS_CANARY__="' + token + '"</script>'
 
     # plain
     return striped + ';window.__XSS_CANARY__="' + token + '";'
 
-def extractIdentifier(el):
+def extract_identifier(el):
     """
         Extract identifier finds and filters identifiers for input fields
         -- Can be edited depending on what to filter/ find
@@ -435,9 +498,9 @@ def extractIdentifier(el):
 
     normalized = raw.lower()
 
-    junkKeywords = cfg["crawler"]["junk_keywords"]
+    junk_keywords = cfg["crawler"]["junk_keywords"]
 
-    for junk in junkKeywords:
+    for junk in junk_keywords:
         if junk in normalized:
             log.debug("Dropping identifier %r as UI noise (matched %r)", raw, junk)
             return None
@@ -451,23 +514,23 @@ def status (msg, *args):
     # Prepare message
     text = (msg % args) if args else msg
 
-    rootLogger = logging.getLogger()
-    isConfigured = getattr(rootLogger, "_uf_configured", False)
-    hasConsole = False
+    root_logger = logging.getLogger()
+    is_configured = getattr(root_logger, "_uf_configured", False)
+    has_console = False
 
     # if it is configured then check if console stderr is attached
-    if isConfigured:
-        for hand in rootLogger.handlers:
+    if is_configured:
+        for hand in root_logger.handlers:
             if isinstance(hand, logging.StreamHandler) and not hasattr(hand, "baseFilename"):
-                hasConsole = True
+                has_console = True
                 break
 
     # If it is configured then send to logger
-    if isConfigured:
+    if is_configured:
         logging.getLogger("status").info(text)
 
     # If not then print to console so user can see (routed through the console
     # layer so it prints cleanly above an active progress bar)
-    if not isConfigured or not hasConsole:
+    if not is_configured or not has_console:
         from ..runtime import console
         console.emit(text)

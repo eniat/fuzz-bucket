@@ -75,3 +75,18 @@ def test_build_curl_from_response():
     assert ev["curl"].startswith("curl")
     assert "http://t/login" in ev["curl"]
     assert "Content-Length" not in ev["curl"]   # dropped from curl
+
+
+def test_crawler_print_lists_endpoints_and_forms(capsys, tmp_path):
+    from fuzzbucket.core.reporting import crawler_print
+    eps = [{"method": "GET", "url": "/search", "params": ["q"]}]
+    forms = [{"method": "POST", "url": "/contact", "form_fields": ["msg"]}]
+    out_file = tmp_path / "sub" / "crawl.txt"
+    crawler_print(eps, forms, output_to_file=True, filename=str(out_file))
+    out = capsys.readouterr().out
+    assert "1 endpoints discovered." in out and "GET /search (params: ['q'])" in out
+    assert "POST /contact (fields: ['msg'])" in out
+    assert "GET /search" in out_file.read_text()
+    crawler_print([], [])
+    out = capsys.readouterr().out
+    assert "No endpoints discovered." in out and "No forms discovered." in out

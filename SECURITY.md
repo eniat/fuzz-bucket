@@ -20,7 +20,7 @@ Please do not open a public GitHub issue, discussion or pull request for a secur
 Report it privately instead:
 
 - **Preferred:** open a private security advisory from the repository's **Security** tab ("Report a vulnerability").
-- **Email:** `SECURITY_CONTACT_EMAIL` <!-- maintainer: replace with a real address -->
+- **Email:** whoami.eniat@pm.me
 
 Please include:
 

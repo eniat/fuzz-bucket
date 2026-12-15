@@ -44,7 +44,7 @@ import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs, unquote, unquote_plus
+from urllib.parse import parse_qs, unquote, unquote_plus, urlparse
 
 PASSWD = "root:x:0:0:root:/root:/bin/bash"
 WIN_INI = "; for 16-bit app support\r\n[extensions]\r\nmp3=mplayer.exe"
@@ -522,7 +522,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path = u.path
         qs = parse_qs(u.query, keep_blank_values=True)
-        g = lambda k: qs.get(k, [""])[0]
+        def g(k):
+            return qs.get(k, [""])[0]
 
         if path in ("/", "/index"):
             return self._send(_index_html(1))

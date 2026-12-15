@@ -1,0 +1,265 @@
+"""
+    Import an OpenAPI 3 or Swagger 2 spec (JSON or YAML, from a file or URL)
+    and turn every operation into a RequestSpec the targeted pipeline already
+    knows how to fuzz: path, query, header and cookie parameters, plus a JSON
+    request body built from the schema.
+
+    Only methods the caller allows are imported (GET and HEAD by default), so a
+    spec full of DELETE/POST operations does not fire destructive calls unless
+    the operator opts in with --openapi-methods.
+"""
+import json
+import logging
+from urllib.parse import urljoin, urlparse
+
+from .targeting import RequestSpec, json_get, json_leaf_paths, json_path_str
+
+log = logging.getLogger(__name__)
+
+SAFE_METHODS = ("GET", "HEAD")
+_ALL_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+class OpenAPIError(ValueError):
+    pass
+
+
+def load_spec(source, session=None):
+    """
+        Read a spec from a local path or an http(s) URL. JSON first, then YAML.
+    """
+    parsed = urlparse(source)
+    if parsed.scheme in ("http", "https"):
+        if session is None:
+            from ..runtime import throttle
+            session = throttle.build_session()
+        try:
+            resp = session.get(source, timeout=30)
+            resp.raise_for_status()
+            text = resp.text
+        except Exception as e:
+            raise OpenAPIError(f"could not fetch spec from {source}: {e}") from e
+    else:
+        try:
+            with open(source, encoding="utf-8") as f:
+                text = f.read()
+        except OSError as e:
+            raise OpenAPIError(f"could not read spec file {source}: {e}") from e
+    return _parse(text, source)
+
+
+def _parse(text, source):
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    try:
+        import yaml
+        data = yaml.safe_load(text)
+    except Exception as e:
+        raise OpenAPIError(f"spec {source} is not valid JSON or YAML: {e}") from e
+    if not isinstance(data, dict):
+        raise OpenAPIError(f"spec {source} did not parse to an object")
+    return data
+
+
+def _resolve(spec, node, _seen=None):
+    """
+        Follow a local $ref ("#/components/schemas/X"). External refs are left
+        as-is (returned empty) so one missing ref cannot crash the import.
+    """
+    if not isinstance(node, dict) or "$ref" not in node:
+        return node
+    ref = node["$ref"]
+    _seen = _seen or set()
+    if not ref.startswith("#/") or ref in _seen:
+        return {}
+    _seen = _seen | {ref}
+    cur = spec
+    for part in ref[2:].split("/"):
+        part = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(cur, dict) or part not in cur:
+            return {}
+        cur = cur[part]
+    return _resolve(spec, cur, _seen)
+
+
+def _example_for(spec, schema, _depth=0):
+    """
+        A plausible value for a schema: its example/default/enum if given, else
+        a value matching its declared type. Objects and arrays are built
+        recursively so a JSON body has the right shape to be accepted.
+    """
+    schema = _resolve(spec, schema or {})
+    if not isinstance(schema, dict):
+        return "1"
+    if _depth > 6:
+        return "1"
+    for key in ("example", "default"):
+        if key in schema:
+            return schema[key]
+    if schema.get("enum"):
+        return schema["enum"][0]
+    for key in ("allOf", "oneOf", "anyOf"):
+        if schema.get(key):
+            return _example_for(spec, schema[key][0], _depth + 1)
+
+    typ = schema.get("type")
+    if isinstance(typ, list):
+        typ = next((t for t in typ if t != "null"), typ[0] if typ else None)
+
+    if typ == "object" or "properties" in schema:
+        out = {}
+        for name, prop in (schema.get("properties") or {}).items():
+            out[name] = _example_for(spec, prop, _depth + 1)
+        return out
+    if typ == "array":
+        return [_example_for(spec, schema.get("items") or {}, _depth + 1)]
+    if typ == "integer":
+        return schema.get("minimum", 1)
+    if typ == "number":
+        return schema.get("minimum", 1.0)
+    if typ == "boolean":
+        return True
+    # string and unknown
+    fmt = schema.get("format")
+    if fmt == "uuid":
+        return "00000000-0000-4000-8000-000000000000"
+    if fmt in ("date-time", "date"):
+        return "2024-01-01T00:00:00Z" if fmt == "date-time" else "2024-01-01"
+    if fmt == "email":
+        return "test@example.com"
+    return "test"
+
+
+def _server_base(spec, base_url):
+    """
+        Where requests go. --base-url wins; otherwise the first server URL
+        (OpenAPI 3) or host+basePath (Swagger 2) in the spec.
+    """
+    if base_url:
+        return base_url.rstrip("/")
+    servers = spec.get("servers") or []
+    if servers and isinstance(servers[0], dict) and servers[0].get("url"):
+        return str(servers[0]["url"]).rstrip("/")
+    host = spec.get("host")
+    if host:
+        scheme = (spec.get("schemes") or ["https"])[0]
+        return f"{scheme}://{host}{spec.get('basePath', '').rstrip('/')}"
+    return ""
+
+
+def _is_openapi3(spec):
+    return str(spec.get("openapi", "")).startswith("3")
+
+
+def _collect_params(spec, raw_params):
+    """
+        Split an operation's parameters by location, with a filled-in value for
+        each. Returns (query_values, header_values, cookie_values, path_values).
+    """
+    query, headers, cookies, path = {}, {}, {}, {}
+    for p in (raw_params or []):
+        p = _resolve(spec, p)
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        name = p["name"]
+        loc = p.get("in")
+        # OpenAPI 3 puts the type under schema; Swagger 2 inlines it
+        val = _example_for(spec, p.get("schema") or p)
+        if loc == "query":
+            query[name] = val
+        elif loc == "header":
+            headers[name] = val
+        elif loc == "cookie":
+            cookies[name] = val
+        elif loc == "path":
+            path[name] = val
+    return query, headers, cookies, path
+
+
+def _json_body(spec, operation):
+    """
+        Build a JSON request body from the operation, if it declares one.
+        Returns the body object, or None.
+    """
+    if _is_openapi3(spec):
+        rb = _resolve(spec, operation.get("requestBody") or {})
+        content = (rb.get("content") or {}) if isinstance(rb, dict) else {}
+        for ctype, media in content.items():
+            if "json" in ctype.lower():
+                media = _resolve(spec, media)
+                if "example" in media:
+                    return media["example"]
+                return _example_for(spec, media.get("schema") or {})
+        return None
+    # Swagger 2: a body parameter with a schema
+    for p in (operation.get("parameters") or []):
+        p = _resolve(spec, p)
+        if isinstance(p, dict) and p.get("in") == "body":
+            return _example_for(spec, p.get("schema") or {})
+    return None
+
+
+def _fill_path(template, path_values):
+    url = template
+    for name, val in path_values.items():
+        url = url.replace("{" + name + "}", str(val))
+    return url
+
+
+def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
+    """
+        Turn a parsed spec into a list of (RequestSpec, path_meta) targets.
+        path_meta = {"base", "template", "values"} describes the path
+        parameters, so the caller can offer them as injection points (filling
+        the others with valid values and the target with a payload).
+    """
+    if not isinstance(spec, dict):
+        raise OpenAPIError("spec did not parse to an object")
+    paths = spec.get("paths") or {}
+    if not isinstance(paths, dict) or not paths:
+        raise OpenAPIError("spec has no paths")
+
+    base = _server_base(spec, base_url)
+    if not base:
+        raise OpenAPIError("no server URL in the spec; pass --base-url")
+
+    allowed = {m.upper() for m in methods}
+    out = []
+    for template, item in paths.items():
+        if not isinstance(item, dict):
+            continue
+        shared = item.get("parameters") or []
+        for method, operation in item.items():
+            if method.upper() not in _ALL_METHODS or method.upper() not in allowed:
+                continue
+            if not isinstance(operation, dict):
+                continue
+            raw_params = list(shared) + list(operation.get("parameters") or [])
+            query, headers, cookies, path_values = _collect_params(spec, raw_params)
+            url = urljoin(base + "/", _fill_path(template, path_values).lstrip("/"))
+
+            json_body = _json_body(spec, operation) if method.upper() in ("POST", "PUT", "PATCH") else None
+            body_params, body_values = [], {}
+            if json_body is not None:
+                leaves = json_leaf_paths(json_body)
+                body_params = [json_path_str(p) for p in leaves]
+                body_values = {json_path_str(p): json_get(json_body, p) for p in leaves}
+
+            spec_obj = RequestSpec(
+                method=method.upper(),
+                url=url,
+                headers={k: str(v) for k, v in headers.items()},
+                cookies={k: str(v) for k, v in cookies.items()},
+                query_params=list(query.keys()),
+                query_values={k: str(v) for k, v in query.items()},
+                body_params=body_params,
+                body_values=body_values,
+                json_body=json_body,
+            )
+            path_meta = {"base": base, "template": template, "values": path_values}
+            out.append((spec_obj, path_meta))
+    if not out:
+        raise OpenAPIError(f"no operations matched the allowed methods ({', '.join(sorted(allowed))})")
+    return out

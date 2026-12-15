@@ -49,7 +49,7 @@ def test_parse_https_via_default_scheme_and_absolute_uri():
 def test_parse_missing_host_relative_path_errors():
     try:
         targeting.parse_raw_request("GET /a HTTP/1.1\n\n")
-        assert False, "expected ValueError"
+        raise AssertionError("expected ValueError")
     except ValueError:
         pass
 
@@ -73,7 +73,7 @@ def test_build_targets_get_reuses_query_for_form():
     assert endpoints[0]["url"] == "http://t/s"
     # GET target still gets a form so SQLi/XSS-form can run on the query params
     assert forms[0]["method"] == "GET"
-    assert forms[0]["formFields"] == ["x", "y"]
+    assert forms[0]["form_fields"] == ["x", "y"]
 
 
 def test_build_targets_post_uses_body_for_form():
@@ -82,7 +82,7 @@ def test_build_targets_post_uses_body_for_form():
     endpoints, forms, base = targeting.build_targets(spec)
     assert endpoints == []  # no query params
     assert forms[0]["method"] == "POST"
-    assert forms[0]["formFields"] == ["password", "username"]
+    assert forms[0]["form_fields"] == ["password", "username"]
 
 
 def test_build_targets_param_filter_keeps_fields_but_restricts_fuzzing():
@@ -90,8 +90,8 @@ def test_build_targets_param_filter_keeps_fields_but_restricts_fuzzing():
     spec = targeting.RequestSpec(method="POST", url="http://t/login",
                                  query_params=["ref"], body_params=["username", "password"],
                                  body_values={"username": "admin", "password": "p@ss"})
-    endpoints, forms, base = targeting.build_targets(spec, onlyParams=["username"])
-    assert forms[0]["formFields"] == ["password", "username"]   # all kept
+    endpoints, forms, base = targeting.build_targets(spec, only_params=["username"])
+    assert forms[0]["form_fields"] == ["password", "username"]   # all kept
     assert forms[0]["fuzz_only"] == {"username"}
     assert forms[0]["values"] == {"username": "admin", "password": "p@ss"}
 

@@ -1,6 +1,5 @@
-import re
 import logging
-
+import re
 from urllib.parse import urlsplit, urlunsplit
 
 log = logging.getLogger(__name__)
@@ -138,16 +137,16 @@ class Scope:
             gate, the denylist against field names, and --safe.
         """
         url = form.get("url", "") or ""
-        fieldsText = " ".join(form.get("formFields", []) or [])
+        fields_text = " ".join(form.get("form_fields", []) or [])
 
-        if self._allowed_override(url) or self._allowed_override(fieldsText):
+        if self._allowed_override(url) or self._allowed_override(fields_text):
             return True
         if not self.allows_url(url):
             return False
         # Denylist also applies to the field names (catches new_password etc.)
-        if self.default_exclude is not None and self.default_exclude.search(fieldsText):
+        if self.default_exclude is not None and self.default_exclude.search(fields_text):
             return False
-        if any(r.search(fieldsText) for r in self.exclude):
+        if any(r.search(fields_text) for r in self.exclude):
             return False
         # --safe: do not submit crawler-found POST forms at all unless allowed
         if self.safe and (form.get("method") or "GET").upper() == "POST":

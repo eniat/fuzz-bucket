@@ -4,7 +4,7 @@
 """
 from bs4 import BeautifulSoup
 
-from fuzzbucket.auth.auth import _detectLoginFields
+from fuzzbucket.auth.auth import _detect_login_fields
 
 
 def _form(html):
@@ -19,7 +19,7 @@ def test_detects_standard_named_fields():
         '<input type="submit" name="go" value="Sign in">'
         '</form>'
     )
-    out = _detectLoginFields(form)
+    out = _detect_login_fields(form)
     assert out["username_field"] == "user"
     assert out["password_field"] == "pass"
     assert out["submit_name"] == "go"
@@ -34,7 +34,7 @@ def test_detects_bwapp_style_login_field():
         '<button type="submit" name="form">Login</button>'
         '</form>'
     )
-    out = _detectLoginFields(form)
+    out = _detect_login_fields(form)
     assert out["username_field"] == "login"
     assert out["password_field"] == "password"
     assert out["submit_name"] == "form"
@@ -48,7 +48,7 @@ def test_username_detection_skips_hidden_and_token_inputs():
         '<input type="password" name="pw">'
         '</form>'
     )
-    out = _detectLoginFields(form)
+    out = _detect_login_fields(form)
     assert out["username_field"] == "email"
     assert out["password_field"] == "pw"
 
@@ -60,5 +60,5 @@ def test_password_fallback_by_name_when_type_missing():
         '<input name="passwd">'
         '</form>'
     )
-    out = _detectLoginFields(form)
+    out = _detect_login_fields(form)
     assert out.get("password_field") == "passwd"

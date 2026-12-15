@@ -1,6 +1,5 @@
 import logging
 import threading
-
 from uuid import uuid4
 
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
@@ -24,9 +23,9 @@ class DomXSSPhase(FuzzerPhase):
         """
 
         args = ctx.args
-        runToken = f"XSSCanary-{uuid4().hex[:8]}"
+        run_token = f"XSSCanary-{uuid4().hex[:8]}"
 
-        forms = ctx.rawForms or []
+        forms = ctx.raw_forms or []
         endpoints = ctx.endpoints or []
         if not forms and not endpoints:
             return []
@@ -35,17 +34,17 @@ class DomXSSPhase(FuzzerPhase):
         if not forms and not endpoints:
             return []
 
-        ctx.runtime.util.status(f"\n[+] Running Dom XSS on discovered forms/endpoints...\n")
-        domSessPool = []
-        domSess = None
+        ctx.runtime.util.status("\n[+] Running Dom XSS on discovered forms/endpoints...\n")
+        dom_sess_pool = []
+        dom_sess = None
         try:
-            domSessPool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
+            dom_sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
                                         desired_tasks=1,
                                         threads_per_sess=1,
                                         max_sess=1,
                                         pool_headroom=0
                                         )
-            domSess = domSessPool[0] if domSessPool else None
+            dom_sess = dom_sess_pool[0] if dom_sess_pool else None
         except Exception:
             log.debug("Session pool build failed", exc_info=True)
 
@@ -53,15 +52,15 @@ class DomXSSPhase(FuzzerPhase):
             bail = threading.Event() if args.bail_on_hit else None
             xss_dom_fuzzer = ctx.runtime.fuzz.create(
                 "xss_dom",
-                baseUrl=args.start_url,
+                base_url=args.start_url,
                 headless=not args.no_headless,
-                session=domSess,
+                session=dom_sess,
                 auth=args.auth,
-                loginUsername=args.username,
-                loginPassword=args.password,
-                loginPath=args.login_path,
-                token=runToken,
-                bailEvent=bail,
+                login_username=args.username,
+                login_password=args.password,
+                login_path=args.login_path,
+                token=run_token,
+                bail_event=bail,
                 ctx=ctx.runtime
             )
 
@@ -73,8 +72,8 @@ class DomXSSPhase(FuzzerPhase):
             return []
 
         finally:
-            if domSessPool:
-                for sess in domSessPool:
+            if dom_sess_pool:
+                for sess in dom_sess_pool:
                     try:
                         sess.close()
                     except Exception:

@@ -6,6 +6,41 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-15
+
+Engagement-readiness pass, detection fixes from the graded benchmarks, and
+the code-quality work from an external review (release hygiene, one naming
+convention, the controller split, and tests on the least-tested engine paths),
+plus two new transports: OpenAPI/Swagger import and SARIF output.
+
+### New: OpenAPI / Swagger import
+- `--openapi SPEC` reads an OpenAPI 3 or Swagger 2 spec (JSON or YAML, a file
+  or a URL) and fuzzes every operation, so an API with no HTML to crawl can be
+  tested from its spec. Each operation becomes a target: query, header and
+  cookie parameters, path parameters (the `{id}` in `/users/{id}`), and a JSON
+  body built from the schema (nested objects, arrays, `$ref`, `allOf`/`oneOf`,
+  examples, defaults, enums and formats). Query params and JSON leaves go
+  through the existing fuzzers; path parameters are tested with the active
+  checks, OOB and a SQLi/XSS pass.
+- Only `GET` and `HEAD` are imported by default, since APIs have destructive
+  operations; `--openapi-methods GET,POST,PUT,PATCH,DELETE` opts the rest in.
+- `--base-url` sets the target when the spec has no `servers` block (or to
+  point a spec at a staging host).
+
+### New: SARIF output
+- The report folder now also holds `findings.sarif` (SARIF 2.1.0), so results
+  load into GitHub code scanning, DefectDojo and the VS Code SARIF viewer. One
+  rule per finding type carries its CWE; confidence maps to level (confirmed =
+  error, firm = warning, tentative = note). Each result's location is the URL
+  tested, since a web scanner has no source line, and carries the replay curl.
+  An incomplete or interrupted run is marked `executionSuccessful: false`.
+
+### Active checks on crawled POST forms
+- In crawler mode the active checks (cmdi/SSTI/open redirect/CRLF) and OOB now
+  run over the body fields of in-scope POST forms, not only GET query
+  parameters. The same gate applies, so `--safe`, the password/delete/logout
+  denylist and `--scope` still keep them off state-changing forms.
+
 Engagement-readiness pass: every item from the QA review of 0.2.1 is fixed and
 re-tested against a local lab (127.0.0.1 only).
 
@@ -142,6 +177,106 @@ re-tested against a local lab (127.0.0.1 only).
   still tails off.
 - Fixed the baseline rows in the scorers' `results.md` (Tool and Class were
   merged into one cell).
+
+### Release hygiene
+- One version source: `pyproject.toml` reads the version from
+  `fuzzbucket.__version__`, so the package, `fuzzbucket --version` and the
+  installed metadata can no longer drift apart. A tag push now fails CI unless
+  the tag matches `__version__` and the CHANGELOG has a section for it.
+- CI runs the tests on Python 3.10, 3.11, 3.12 and 3.13 (it ran 3.11 only, while
+  the README claimed all four), with the `browser` extra installed so the
+  crawler tests run too.
+- CI lints with ruff (pinned, rules in `pyproject.toml`) and enforces a
+  coverage floor (80%, see Tests).
+- `run()` is reentrant: the config is reset to defaults at the start of every
+  run. CLI overrides (`--timeout`, `--proxy`, `--insecure`, `--user-agent`,
+  `--fuzz-all-fields`...) used to stay in the cached config for the life of the
+  process, so a second run inherited the first run's flags.
+- The dynamic crawler returned from inside its `finally` block, which swallowed
+  any exception, Ctrl-C included. A crawl error now keeps the pages crawled so
+  far, says why it stopped and marks the run incomplete (exit `2`); Ctrl-C
+  reaches the interrupt handler (exit `130`).
+- Removed dead code (unused `run_oob` and `banner` parameters, an unused
+  import, a self-assignment) and cleared every ruff finding; 266 were
+  auto-fixed (import order, type-hint syntax, unused imports), the rest by hand.
+- `SECURITY.md` has a real contact address.
+
+### Code structure
+- One naming convention: every function, method, argument and variable is
+  snake_case (the code was half camelCase, with the adapter layer bridging the
+  two). Internal dict keys followed (`form_fields`, `submit_fields`). ruff now
+  enforces pep8-naming.
+- `core/controller.py` (1,366 lines) is now the `core/controller/` package:
+  `orchestrate` (run), `options` (CLI options folded into the run), `targeted`
+  (JSON, header/cookie injection), `active` (active checks and OOB) and
+  `discovery` (`--mine`). `from fuzzbucket.core import controller` and
+  `controller.run()` work as before.
+- The HTTP login block copied into ten fuzzer constructors is one
+  `AbstractFuzzer.use_login()`.
+- Removed the unused pre-`--out` output functions (`fuzzer_print`,
+  `crawler_json`, `fuzzer_json`) and their port and adapter methods.
+
+### Fixed
+- HTTP login could report success after a failed login: it decided it was
+  still on the login page only by looking for the username field's name, so
+  a wrong `--login-field` (or a misread form) made a rejected login look like
+  a success and the scan ran logged out. It now also treats any password
+  input on the page as "still logged out".
+- `auto_submits` now reads the form's real submit control from the parsed
+  HTML instead of scanning the whole page for words like "search", "login" or
+  "save". The old scan appended junk fields (`Search=Search`, `Login=Login`,
+  ...) to almost every GET and POST because those words appear somewhere on
+  most pages, inflating request volume and confusing apps that validate
+  unexpected fields. It also mutated the caller's parameter dict in place; it
+  now returns a copy and leaves the input untouched.
+- The error/content SQLi fuzzer fetched a fresh "double-check" baseline for
+  every response in the threaded batch (two requests per GET), roughly
+  doubling (tripling on GET) that phase's request volume. The baseline is now
+  cached per `(url, method, fields)` for the batch, so it is fetched once per
+  target. Quieter and faster on a real target.
+- Boolean-blind SQLi no longer confirms on a 1-byte size difference. On top of
+  the success/failure keyword divergence it now requires either a status
+  change or a size delta past both an absolute floor and a fraction of the
+  page (`sqli.boolean_min_size_delta`, `boolean_min_size_ratio`), so a noisy
+  page that merely drifts a few bytes between requests is not reported.
+- Reflected-XSS coverage is consistent across transports. The JSON-leaf,
+  header and cookie paths now run the same context-aware step the query/form
+  path already did: a probe is reflected, its context is detected, and tailored
+  break-out payloads (attribute, script string, href, ...) are tried, so a
+  value reflected into one of those contexts via a JSON leaf, header or cookie
+  is confirmed rather than only tried with the raw wordlist.
+- `looks_logged_out` matches the login path on a path boundary, not a bare
+  substring, so with the default `/login` a URL or `Location` such as
+  `/loginhistory` or `/user/login-audit` no longer reads as logged-out and
+  triggers a spurious mid-run re-login. `/login`, `/login/...` and
+  `/login.php` still match.
+- SQLi detection config (error signatures, timing thresholds, boolean keyword
+  lists) is read through `get_cfg()` at call time instead of being snapshotted
+  into module constants at import, so an override would apply instead of being
+  silently ignored.
+
+### Tests
+- Coverage 68% -> 82%; CI floor raised to 80%.
+- New tests for the OpenAPI import (schema-to-value, parameter locations,
+  `$ref`, method filter, server resolution, YAML, and an end-to-end API run
+  that finds query XSS, path-parameter SQLi and, with `--openapi-methods`, a
+  JSON-leaf SQLi), the SARIF output, and crawler-mode active checks on POST
+  form bodies (with the `--safe` counter-check).
+- Blind SQLi (5% -> 85%) and stored XSS (9% -> 74%) run end to end against a
+  fixture app backed by a real in-memory SQLite database: boolean blind with
+  SQL errors hidden (GET and POST), timing blind on a page that never changes,
+  stored XSS on a post/redirect/get guestbook, and a parameterised or escaped
+  twin of each that must stay clean.
+- The browser filtering proxy (15% -> 89%): forwarding, hop-by-hop header
+  stripping, scope and denylist blocks that never reach the upstream, the
+  audit log, 400/502 paths, and CONNECT tunnels direct and through `--proxy`.
+- `start_browser` (15% -> 92%) and the dynamic crawler (14% -> 81%) with a
+  fake WebDriver: Chrome always routed through the proxy, the in-Chrome
+  denylist, start failures reported (exit 2), links, GET/POST forms, inputs
+  outside a form, domain, scope and page-cap limits.
+- HTTP login (36% -> 75%): field auto-detection with a CSRF token, redirect
+  and 200-style success, wrong password, session pools, and an `--auth` run
+  that only finds the XSS once logged in.
 
 ## [0.2.1] - 2026-12-13
 

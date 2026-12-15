@@ -86,10 +86,10 @@ def _collect(findings):
 
 
 def _run_one(argv):
-    from fuzzbucket.core.cli import buildParser
     from fuzzbucket.core import controller
+    from fuzzbucket.core.cli import build_parser
     with tempfile.TemporaryDirectory() as out:
-        args = buildParser().parse_args(argv + ["--out", out])
+        args = build_parser().parse_args(argv + ["--out", out])
         try:
             controller.run(args)
         except SystemExit:

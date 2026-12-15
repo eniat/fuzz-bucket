@@ -1,9 +1,11 @@
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, cast, Callable
+from typing import Any, cast
 
-from ..runtime.ports import CrawService, Crawler
-from ..crawler.static_crawler import StaticCrawler
 from ..crawler.dynamic_crawler import DynamicCrawler
+from ..crawler.static_crawler import StaticCrawler
+from ..runtime.ports import Crawler, CrawService
+
 
 class BothCrawler:
     """
@@ -21,30 +23,30 @@ class BothCrawler:
         with ThreadPoolExecutor(max_workers=2) as ex:
             static = ex.submit(self.static.run, start_url, ctx)
             dynamic = ex.submit(self.dynamic.run, start_url, ctx)
-            sEnd, sForms = static.result()
-            dEnd, dForms = dynamic.result()
+            s_end, s_forms = static.result()
+            d_end, d_forms = dynamic.result()
 
         # merge retreived endpoints
-        eMap: dict[tuple[str,str], set[str]] = {}
+        e_map: dict[tuple[str,str], set[str]] = {}
 
-        for src in (sEnd, dEnd):
+        for src in (s_end, d_end):
             for end in src:
                 key = (end["url"], end["method"])
 
-                eMap.setdefault(key, set()).update(end.get("params", []))
+                e_map.setdefault(key, set()).update(end.get("params", []))
 
-        endpoints = [{"url": url, "method": meth, "params": sorted(list(params))}for (url, meth), params in eMap.items()]
+        endpoints = [{"url": url, "method": meth, "params": sorted(list(params))}for (url, meth), params in e_map.items()]
 
         # merge retrieved forms
-        fMap: dict[tuple[str,str], set[str]] = {}
+        f_map: dict[tuple[str,str], set[str]] = {}
 
-        for src in (sForms, dForms):
+        for src in (s_forms, d_forms):
             for form in src:
                 key = (form["url"], form["method"])
 
-                fMap.setdefault(key, set()).update(form.get("formFields", []))
+                f_map.setdefault(key, set()).update(form.get("form_fields", []))
 
-        forms = [{"url": url, "method": meth, "formFields": sorted(list(forms))}for (url, meth), forms in fMap.items()]
+        forms = [{"url": url, "method": meth, "form_fields": sorted(list(forms))}for (url, meth), forms in f_map.items()]
 
         return endpoints, forms
 

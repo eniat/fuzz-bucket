@@ -3,7 +3,6 @@
 """
 from fuzzbucket.fuzzers import xss_context as xc
 
-
 M = "xssprobeMARK"
 TOK = "XSSCanary-abcd1234"
 

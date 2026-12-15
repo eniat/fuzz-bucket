@@ -1,9 +1,8 @@
+import html as _html
 import json
 import shlex
-import html as _html
-
-from pathlib import Path
 from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 from ..runtime import console
@@ -170,7 +169,7 @@ def output_dir(out_base, target_url):
 
 def write_reports(folder, target_url, findings, stats=None):
     """
-        Write findings.json, report.md and report.html into folder.
+        Write findings.json, report.md, report.html and findings.sarif into folder.
     """
     folder = Path(folder)
     counts = _summary_counts(findings)
@@ -190,6 +189,9 @@ def write_reports(folder, target_url, findings, stats=None):
     (folder / "findings.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     (folder / "report.md").write_text(_markdown(target_url, generated, findings, counts, stats), encoding="utf-8")
     (folder / "report.html").write_text(_html_report(target_url, generated, findings, counts, stats), encoding="utf-8")
+    from .sarif import build_sarif
+    sarif = build_sarif(target_url, findings, classify_confidence, stats)
+    (folder / "findings.sarif").write_text(json.dumps(sarif, indent=2, ensure_ascii=False), encoding="utf-8")
     return folder
 
 
@@ -231,7 +233,7 @@ def _html_report(target, generated, findings, counts, stats):
            "pre{padding:.6rem;overflow:auto;white-space:pre-wrap;word-break:break-all}"
            ".tag{font-weight:700;text-transform:uppercase;font-size:.75rem}"
            "summary{cursor:pointer;color:#9aa4b2}")
-    parts = [f"<!doctype html><html><head><meta charset='utf-8'><title>FuzzBucket report</title>",
+    parts = ["<!doctype html><html><head><meta charset='utf-8'><title>FuzzBucket report</title>",
              f"<style>{css}</style></head><body>",
              f"<h1>FuzzBucket report</h1><p>Target: <code>{_html.escape(str(target))}</code><br>",
              f"Generated {generated}<br>",

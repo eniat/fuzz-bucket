@@ -1,8 +1,12 @@
-from typing import Optional, Tuple
 
 import requests
 
-from ..core.baseline import baselineForm,getBaseline, sqliBaseline, getBlindBaseline
+from ..core.baseline import (
+    baseline_form,
+    get_baseline,
+    get_blind_baseline,
+    sqli_baseline,
+)
 from ..runtime.ports import BaseService, UtilService
 
 
@@ -10,16 +14,16 @@ class DefaultBase(BaseService):
     """
         Wrapper for Baseline functions
     """
-    def baseline_form(self,session: requests.Session, url: str, headers: Optional[dict[str,str]] = None) -> dict[str]:
-        return baselineForm(session, url, headers)
+    def baseline_form(self,session: requests.Session, url: str, headers: dict[str, str] | None = None) -> dict[str]:
+        return baseline_form(session, url, headers)
 
-    def get_baseline(self,session: requests.Session, url: str, headers: Optional[dict[str,str]] = None) -> dict[str, str]:
-        return getBaseline(session, url, headers)
+    def get_baseline(self,session: requests.Session, url: str, headers: dict[str, str] | None = None) -> dict[str, str]:
+        return get_baseline(session, url, headers)
 
     def sqli_baseline(self,session: requests.Session, endpoint : str, method: str , field: list[str],
-                      util: "UtilService", headers: Optional[dict[str,str]] = None) -> Tuple[str, int]:
-        return sqliBaseline(session,headers, endpoint, method, field, util )
+                      util: "UtilService", headers: dict[str, str] | None = None) -> tuple[str, int]:
+        return sqli_baseline(session,headers, endpoint, method, field, util )
 
     def get_blind_baseline(self,session: requests.Session, endpoint : str, method: str , field: list[str],
-                           util: "UtilService", probes: Optional[int], headers: Optional[dict[str,str]] = None) -> float:
-        return getBlindBaseline(session, headers, endpoint, method, field, util, probes)
+                           util: "UtilService", probes: int | None, headers: dict[str, str] | None = None) -> float:
+        return get_blind_baseline(session, headers, endpoint, method, field, util, probes)

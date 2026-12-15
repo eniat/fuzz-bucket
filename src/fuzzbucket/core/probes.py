@@ -1,6 +1,5 @@
-import re
 import logging
-
+import re
 from html import unescape
 from urllib.parse import quote
 
@@ -47,10 +46,10 @@ def _error_signatures(body):
     return {sig for sig in cfg["sqli"]["error_signatures"] if sig in low}
 
 
-def _send_get(session, url, fields, fuzzField, inject, headers, values):
+def _send_get(session, url, fields, fuzz_field, inject, headers, values):
     """ One GET with `inject` in the fuzzed fields, others at their value/1. """
     vals = values or {}
-    params = [f"{f}=" + (quote(inject, safe="") if f in fuzzField
+    params = [f"{f}=" + (quote(inject, safe="") if f in fuzz_field
                          else quote(str(vals.get(f, "1")), safe="")) for f in fields]
     sep = "&" if "?" in url else "?"
     full = f"{url}{sep}{'&'.join(params)}"
@@ -59,7 +58,7 @@ def _send_get(session, url, fields, fuzzField, inject, headers, values):
     return res.text or "", res.status_code
 
 
-def reactivity_verdict(session, url, method, fields, fuzzField, dete: "DeteService", headers, values=None):
+def reactivity_verdict(session, url, method, fields, fuzz_field, dete: "DeteService", headers, values=None):
     """
         Decide whether a parameter is worth the full SQLi payload list.
 
@@ -72,7 +71,7 @@ def reactivity_verdict(session, url, method, fields, fuzzField, dete: "DeteServi
     """
     verdict = {"reactive": False, "signal": None, "dynamic": False}
     try:
-        if not fields or not fuzzField:
+        if not fields or not fuzz_field:
             return verdict
 
         if method == "POST":
@@ -80,24 +79,24 @@ def reactivity_verdict(session, url, method, fields, fuzzField, dete: "DeteServi
             # Only the fields being fuzzed get the probe; the rest keep their
             # captured value so a field excluded with -p is never touched
             vals = values or {}
-            baseData = {f: ("' OR 1=1--" if f in fuzzField else vals.get(f, "1")) for f in fields}
+            base_data = {f: ("' OR 1=1--" if f in fuzz_field else vals.get(f, "1")) for f in fields}
 
-            baseRes = session.post(url, data=baseData, headers=headers, timeout=cfg["http"]["timeout_post_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
-            baseBody = baseRes.text or ""
-            baseStatus = baseRes.status_code
+            base_res = session.post(url, data=base_data, headers=headers, timeout=cfg["http"]["timeout_post_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
+            base_body = base_res.text or ""
+            base_status = base_res.status_code
 
             # Flip the 1 to 2
-            data = {f: ("2" if f in fuzzField else vals.get(f, "1")) for f in fields}
+            data = {f: ("2" if f in fuzz_field else vals.get(f, "1")) for f in fields}
 
             res = session.post(url, data=data, headers=headers,timeout=cfg["http"]["timeout_post_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
             body = res.text or ""
             status = res.status_code
 
             # Status change or a structural/size difference is enough on its own.
-            if baseStatus != status:
+            if base_status != status:
                 verdict.update(reactive=True, signal="status")
                 return verdict
-            if dete and dete.detect_sqli_diff(baseBody, body, payload=None):
+            if dete and dete.detect_sqli_diff(base_body, body, payload=None):
                 verdict.update(reactive=True, signal="diff")
                 return verdict
             # A POST form that round-trips at all is worth the full list (the
@@ -108,41 +107,41 @@ def reactivity_verdict(session, url, method, fields, fuzzField, dete: "DeteServi
         # --- GET: the path the size/structure gate used to drop silently ---
         vals = values or {}
         # A: a working tautology.  B: a benign control value.
-        baseBody, baseStatus = _send_get(session, url, fields, fuzzField, "' OR 1=1--", headers, vals)
-        body, status = _send_get(session, url, fields, fuzzField, "2", headers, vals)
+        base_body, base_status = _send_get(session, url, fields, fuzz_field, "' OR 1=1--", headers, vals)
+        body, status = _send_get(session, url, fields, fuzz_field, "2", headers, vals)
 
-        if baseStatus != status:
+        if base_status != status:
             verdict.update(reactive=True, signal="status")
             return verdict
 
-        if dete and dete.detect_sqli_diff(baseBody, body, payload=None):
+        if dete and dete.detect_sqli_diff(base_body, body, payload=None):
             verdict.update(reactive=True, signal="diff")
             return verdict
 
         # (1) Error probes. A single quote / double quote that produces a SQL
         # error the control value did not, or a 5xx the control did not, means
         # the value reaches a query even when the tautology closed cleanly.
-        ctrlErrors = _error_signatures(body)
+        ctrl_errors = _error_signatures(body)
         for inject in ("'", '"'):
-            eBody, eStatus = _send_get(session, url, fields, fuzzField, inject, headers, vals)
-            newErrors = _error_signatures(eBody) - ctrlErrors
-            if newErrors:
+            e_body, e_status = _send_get(session, url, fields, fuzz_field, inject, headers, vals)
+            new_errors = _error_signatures(e_body) - ctrl_errors
+            if new_errors:
                 verdict.update(reactive=True, signal="error_probe")
                 return verdict
-            if eStatus >= 500 and eStatus != status:
+            if e_status >= 500 and e_status != status:
                 verdict.update(reactive=True, signal="error_5xx")
                 return verdict
 
         # (3) Compare content, not size. Normalise both bodies, then guard with
         # a noise check: fetch the control twice and, if the two normalised
         # copies differ, the page is dynamic and the diff cannot be trusted.
-        ctrl2Body, _ = _send_get(session, url, fields, fuzzField, "2", headers, vals)
-        normA, normB, normB2 = _normalise_body(baseBody), _normalise_body(body), _normalise_body(ctrl2Body)
-        if normB != normB2:
+        ctrl2_body, _ = _send_get(session, url, fields, fuzz_field, "2", headers, vals)
+        norm_a, norm_b, norm_b2 = _normalise_body(base_body), _normalise_body(body), _normalise_body(ctrl2_body)
+        if norm_b != norm_b2:
             verdict["dynamic"] = True
             log.debug("reactivity: page is dynamic, content diff untrusted for %s", url)
             return verdict
-        if normA != normB:
+        if norm_a != norm_b:
             verdict.update(reactive=True, signal="content_diff")
             return verdict
 
@@ -153,13 +152,13 @@ def reactivity_verdict(session, url, method, fields, fuzzField, dete: "DeteServi
         return verdict
 
 
-def probeReactivity(session, url, method, fields, fuzzField, dete: "DeteService", headers, values=None):
+def probe_reactivity(session, url, method, fields, fuzz_field, dete: "DeteService", headers, values=None):
     """
         Backwards-compatible boolean wrapper around reactivity_verdict.
     """
-    return reactivity_verdict(session, url, method, fields, fuzzField, dete, headers, values=values)["reactive"]
+    return reactivity_verdict(session, url, method, fields, fuzz_field, dete, headers, values=values)["reactive"]
 
-def probeDom(driver, tokenLow):
+def probe_dom(driver, token_low):
     """
         Check dom side effects of payloads
     """
@@ -173,13 +172,13 @@ def probeDom(driver, tokenLow):
         try { ss = L(JSON.stringify(Object.values(sessionStorage))); } catch(e){}
         let el = false;
         try { el = !!document.querySelector(`x-canary[data-t="${t}"]`); } catch(e){}
-        return { gflag: gflag.includes(t), ls: ls.includes(t), ss: ss.includes(t), el };""", tokenLow) or {}
+        return { gflag: gflag.includes(t), ls: ls.includes(t), ss: ss.includes(t), el };""", token_low) or {}
 
     except Exception:
-        log.debug("probeDom JS execution failed", exc_info=True)
+        log.debug("probe_dom JS execution failed", exc_info=True)
         return {}
 
-def probeReflexivity(session, url, method, fields, fuzzField, token, headers, values=None):
+def probe_reflexivity(session, url, method, fields, fuzz_field, token, headers, values=None):
     """
         Probe to check if reflected back for form fuzzing
     """
@@ -187,16 +186,16 @@ def probeReflexivity(session, url, method, fields, fuzzField, token, headers, va
 
     try:
         if method == "POST":
-            data = {f: (probe if f in fuzzField else (values or {}).get(f, "test")) for f in fields}
+            data = {f: (probe if f in fuzz_field else (values or {}).get(f, "test")) for f in fields}
             res = session.post(url, data=data, headers=headers, timeout=cfg["http"]["timeout_get_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
 
         else:
-            params = [f"{f}={quote(probe, safe='')}" if f in fuzzField
+            params = [f"{f}={quote(probe, safe='')}" if f in fuzz_field
                       else f"{f}=" + quote(str((values or {}).get(f, "test")), safe="") for f in fields]
             separator = "&" if "?" in url else "?"
-            fullUrl = f"{url}{separator}{'&'.join(params)}"
+            full_url = f"{url}{separator}{'&'.join(params)}"
 
-            res = session.get(fullUrl, headers=headers, timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
+            res = session.get(full_url, headers=headers, timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
 
         body = res.text or ""
         low = body.lower()
@@ -205,7 +204,7 @@ def probeReflexivity(session, url, method, fields, fuzzField, token, headers, va
             return True
 
     except Exception:
-        log.debug("probeReflexivity failed for %s %s", method, url, exc_info=True)
+        log.debug("probe_reflexivity failed for %s %s", method, url, exc_info=True)
         pass
 
     return False

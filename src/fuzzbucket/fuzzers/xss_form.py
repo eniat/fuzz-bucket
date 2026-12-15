@@ -1,12 +1,11 @@
 import logging
-
 from html import unescape
-from urllib.parse import urlparse, quote, unquote_plus, urljoin
+from urllib.parse import quote, unquote_plus, urljoin, urlparse
 from uuid import uuid4
 
-from ..runtime.context import AppContext
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
 
@@ -16,44 +15,27 @@ class FormXSSFuzzer(AbstractFuzzer):
     """
     name: str = "xss_form"
 
-    def __init__(self, baseUrl, wordlistPath=None, session=None, bailEvent=None, cfg=None, auth=False, loginUsername=None, loginPassword=None, loginPath=None, token=None, headers=None, ctx: AppContext | None = None):
-        super().__init__(baseUrl=baseUrl, session=session, headers=headers, wordlistPath=wordlistPath, bailEvent=bailEvent, cfg=cfg)
+    def __init__(self, base_url, wordlist_path=None, session=None, bail_event=None, cfg=None, auth=False, login_username=None, login_password=None, login_path=None, token=None, headers=None, ctx: AppContext | None = None):
+        super().__init__(base_url=base_url, session=session, headers=headers, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
         self.ctx = ctx
         if self.ctx is None:
             raise ValueError("XSS Form Fuzzer requires an AppContext")
 
         if self.cfg["http"]["add_referer"]:
-            self.headers["Referer"] = self.baseUrl
+            self.headers["Referer"] = self.base_url
 
-        self.payloads = self.ctx.util.load_wordlist(self.wordlistPath) if self.wordlistPath is not None else []
+        self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
         self.token = token or f"XSSCanary-{uuid4().hex[:8]}"
-        self.tokenB = self.token.encode("utf-8", errors="ignore")
+        self.token_b = self.token.encode("utf-8", errors="ignore")
 
-        self.auth = auth
-        self.loginUsername = loginUsername
-        self.loginPassword = loginPassword
-        self.loginPath = loginPath
 
         self.prepared = False
-        self.prebuiltPayloads = []
+        self.prebuilt_payloads = []
 
-        p = urlparse(self.baseUrl)
+        p = urlparse(self.base_url)
         self.origin = f"{p.scheme}://{p.netloc}"
 
-        if self.auth and self.loginUsername and self.loginPassword:
-            # Use the generic HTTP login in auth.py
-            ok = self.ctx.auth.http_login(
-                self.session,
-                start_url=self.baseUrl,
-                username=self.loginUsername,
-                password=self.loginPassword,
-                login_path=self.loginPath,
-                selectors=None,
-                headers=None
-            )
-            if not ok:
-                self.ctx.util.status("[!] HTTP login in XSSFuzzer failed")
-                log.warning("HTTP login in XSSFuzzer failed")
+        self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
 
 
     def prepare(self, ctx):
@@ -65,7 +47,7 @@ class FormXSSFuzzer(AbstractFuzzer):
             return
 
         # Prebuilding to remove multiple canary and quote calls
-        self.prebuiltPayloads = []
+        self.prebuilt_payloads = []
         seen = set()
 
         for raw in self.payloads:
@@ -75,29 +57,29 @@ class FormXSSFuzzer(AbstractFuzzer):
             seen.add(raw)
             marked = self.ctx.util.canary(raw, self.token)
             enc = quote(marked, safe="")
-            self.prebuiltPayloads.append((raw, marked, enc))
+            self.prebuilt_payloads.append((raw, marked, enc))
 
         self.prepared = True
 
 
-    def _context_payloads(self, url, method, fields, fuzzField, vals):
+    def _context_payloads(self, url, method, fields, fuzz_field, vals):
         """
             Probe once with a marker, see where it lands, and return break-out
             payloads tailored to that context as (label, marked, enc) tuples.
         """
         try:
-            from .xss_context import detect_contexts, context_payloads
+            from .xss_context import context_payloads, detect_contexts
         except Exception:
             return []
         probe = f"xssprobe-{self.token}"
         try:
             if method == "POST":
-                data = {f: (probe if f in fuzzField else vals.get(f, "test")) for f in fields}
+                data = {f: (probe if f in fuzz_field else vals.get(f, "test")) for f in fields}
                 res = self.session.post(url, data=data, headers=self.headers,
                                         timeout=self.cfg["http"]["timeout_get_seconds"],
                                         allow_redirects=False)
             else:
-                params = {f: (probe if f in fuzzField else vals.get(f, "test")) for f in fields}
+                params = {f: (probe if f in fuzz_field else vals.get(f, "test")) for f in fields}
                 res = self.session.get(url, params=params, headers=self.headers,
                                        timeout=self.cfg["http"]["timeout_get_seconds"],
                                        allow_redirects=False)
@@ -111,7 +93,7 @@ class FormXSSFuzzer(AbstractFuzzer):
 
     def run(self, ctx):
         """
-            Build batch and execute via runBatch
+            Build batch and execute via run_batch
         """
 
         if isinstance(ctx, dict):
@@ -130,12 +112,12 @@ class FormXSSFuzzer(AbstractFuzzer):
 
         for form in (forms or []):
             # If bail on first then bail
-            if self.bailEvent and self.bailEvent.is_set():
+            if self.bail_event and self.bail_event.is_set():
                 break
 
             url = form.get("url")
             method = (form.get("method") or "POST").upper()
-            fields = form.get("formFields") or []
+            fields = form.get("form_fields") or []
 
             # Skip invalid form objects
             if not url or not fields:
@@ -146,48 +128,48 @@ class FormXSSFuzzer(AbstractFuzzer):
             if not url.startswith("http"):
                 url = f"{self.origin}{url}"
 
-            fuzzField = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
-            fuzzOnly = form.get("fuzz_only")
-            if fuzzOnly:
-                fuzzField = [f for f in fields if f in fuzzOnly]
+            fuzz_field = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            fuzz_only = form.get("fuzz_only")
+            if fuzz_only:
+                fuzz_field = [f for f in fields if f in fuzz_only]
             vals = form.get("values") or {}
 
-            if not fuzzField:
+            if not fuzz_field:
                 log.debug("No fuzzable fields for form %s", url)
                 continue
 
             # Singular probe to check if reflective
             try:
-                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzzField, self.token, self.headers,
+                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzz_field, self.token, self.headers,
                                                        values=vals):
                     log.debug("Form not reflective %s", url)
                     continue
 
             except Exception:
-                log.debug("probeReflexivity failed for %s", url, exc_info=True)
+                log.debug("probe_reflexivity failed for %s", url, exc_info=True)
                 continue
 
             # Get baseline to check for submit buttons
             try:
                 base = self.ctx.base.baseline_form(self.session, url, self.headers)
-                baseHtml = base.get("content") or ""
+                base_html = base.get("content") or ""
             except Exception:
-                log.debug("baselineForm failed for %s", url, exc_info=True)
-                baseHtml = ""
+                log.debug("baseline_form failed for %s", url, exc_info=True)
+                base_html = ""
 
             # Context-aware: try break-out payloads for where the value lands first
-            formPayloads = self._context_payloads(url, method, fields, fuzzField, vals) + self.prebuiltPayloads
+            form_payloads = self._context_payloads(url, method, fields, fuzz_field, vals) + self.prebuilt_payloads
 
             if method == "POST":
                 # POST form fuzzing (non-target fields keep their captured value)
-                baseD = {f: vals.get(f, "test") for f in fields}
-                baseD = self.ctx.util.auto_submits(baseHtml, baseD)
-                for raw, marked, _enc in formPayloads:
+                base_d = {f: vals.get(f, "test") for f in fields}
+                base_d = self.ctx.util.auto_submits(base_html, base_d)
+                for raw, marked, _enc in form_payloads:
                     # If bail on first then bail
-                    if self.bailEvent and self.bailEvent.is_set():
+                    if self.bail_event and self.bail_event.is_set():
                         break
-                    data = dict(baseD)
-                    for f in fuzzField:
+                    data = dict(base_d)
+                    for f in fuzz_field:
                         data[f] = marked
 
                     meta = {
@@ -197,26 +179,26 @@ class FormXSSFuzzer(AbstractFuzzer):
                         "method": "POST",
                         "phase": "submit",
                         "origin_url": url,
-                        "fields": list(fuzzField)
+                        "fields": list(fuzz_field)
                     }
 
                     batch.append(("POST", url, {"headers": self.headers, "data": data, "allow_redirects": False},meta))
 
             else:
                 # GET form fuzzing (non-target fields keep their captured value)
-                baseP = {f: vals.get(f, "test") for f in fields}
+                base_p = {f: vals.get(f, "test") for f in fields}
                 separator = "&" if "?" in url else "?"
 
-                for raw, marked, enc in formPayloads:
+                for raw, marked, enc in form_payloads:
                     # If bail on first then bail
-                    if self.bailEvent and self.bailEvent.is_set():
+                    if self.bail_event and self.bail_event.is_set():
                         break
-                    params = dict(baseP)
-                    for f in fuzzField:
+                    params = dict(base_p)
+                    for f in fuzz_field:
                         params[f] = enc
 
-                    logParams = [f"{k}={v}" for k, v in params.items()]
-                    fullUrl = f"{url}{separator}{'&'.join(logParams)}"
+                    log_params = [f"{k}={v}" for k, v in params.items()]
+                    full_url = f"{url}{separator}{'&'.join(log_params)}"
 
                     meta = {
                         "kind": "xss_form",
@@ -225,20 +207,20 @@ class FormXSSFuzzer(AbstractFuzzer):
                         "method": "GET",
                         "phase": "submit",
                         "origin_url": url,
-                        "fields": list(fuzzField)
+                        "fields": list(fuzz_field)
                     }
 
-                    batch.append(( "GET", fullUrl,{"headers": self.headers, "allow_redirects": False}, meta))
+                    batch.append(( "GET", full_url,{"headers": self.headers, "allow_redirects": False}, meta))
 
         if not batch:
             return []
 
-        findings = self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
+        findings = self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
 
         return findings
 
 
-    def analyzeResponse(self, response, meta):
+    def analyze_response(self, response, meta):
         """
             analyze the response for reflected XSS
         """
@@ -250,20 +232,20 @@ class FormXSSFuzzer(AbstractFuzzer):
 
         # If token bytes not present skip
         content = response.content or b""
-        if self.tokenB not in content:
+        if self.token_b not in content:
             return None
 
         enc = response.encoding or "utf-8"
         body = content.decode(enc, errors="ignore")
         low = body.lower()
-        lowU = unescape(body).lower()
-        lowQ = unquote_plus(body).lower()
+        low_u = unescape(body).lower()
+        low_q = unquote_plus(body).lower()
 
         # Detect XSS with detect function
         marked = (meta or {}).get("marked")
         if marked:
             mlow = marked.lower()
-            if mlow not in low and mlow not in lowU and mlow not in lowQ:
+            if mlow not in low and mlow not in low_u and mlow not in low_q:
                 return None
 
         ok, indicator = self.ctx.dete.detect_xss(body, self.token)
@@ -281,7 +263,7 @@ class FormXSSFuzzer(AbstractFuzzer):
         revisit = revisit.split("?", 1)[0]
         try:
             res = self.session.get(revisit, headers=self.headers, timeout=self.cfg["http"]["timeout_get_seconds"],allow_redirects=True)
-            if self.tokenB in (res.content or b""):
+            if self.token_b in (res.content or b""):
                 return None
         except Exception:
             log.debug("Revisit check failed for %s", revisit, exc_info=True)
@@ -299,5 +281,5 @@ class FormXSSFuzzer(AbstractFuzzer):
             status_code=response.status_code,
             response_snippet=body[:200],
         )
-        setattr(finding, "bail", True)
+        finding.bail = True
         return finding

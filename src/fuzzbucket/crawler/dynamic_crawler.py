@@ -1,11 +1,12 @@
-import time
 import logging
+import time
+from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
 
-from urllib.parse import urljoin, urlparse, parse_qs, urldefrag
 from requests.cookies import RequestsCookieJar
 
 from ..core.base_crawler import BaseCrawler
 from ..core.utility import get_cfg
+from ..runtime import runstate
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -13,10 +14,10 @@ log = logging.getLogger(__name__)
 class DynamicCrawler(BaseCrawler):
     name = "dynamic"
 
-    def run(self, startUrl, ctx = None):
+    def run(self, start_url, ctx = None):
         """
             Dynamic crawl uses Selenium to handle javascript content
-            return endpointDicts, dynamicForms
+            return endpoint_dicts, dynamicForms
         """
 
         # Imported lazily so static-only and non-crawler runs do not need Selenium
@@ -29,12 +30,12 @@ class DynamicCrawler(BaseCrawler):
             log.warning("Selenium not installed, dynamic crawl skipped")
             return [], []
 
-        endpointsMap: dict[tuple[str, str], set[str]] = {}
-        formsMap: dict[tuple[str, str], set[str]] = {}
-        submitMap: dict[tuple[str, str], set[str]] = {}
+        endpoints_map: dict[tuple[str, str], set[str]] = {}
+        forms_map: dict[tuple[str, str], set[str]] = {}
+        submit_map: dict[tuple[str, str], set[str]] = {}
 
         # Extract domain from start
-        domain = urlparse(startUrl).netloc
+        domain = urlparse(start_url).netloc
 
         # Chrome routed through the filtering proxy (scope, denylist, rate
         # limit, audit, --proxy); a browser that will not start is reported.
@@ -45,14 +46,14 @@ class DynamicCrawler(BaseCrawler):
         driver = browser.driver
 
         # Selenium login
-        if self.auth and self.loginUsername and self.loginPassword:
+        if self.auth and self.login_username and self.login_password:
 
             ok = self.ctx.auth.selenium_login(
                 driver,
-                base_url=startUrl,
-                username=self.loginUsername,
-                password=self.loginPassword,
-                login_path=self.loginPath
+                base_url=start_url,
+                username=self.login_username,
+                password=self.login_password,
+                login_path=self.login_path
             )
             if not ok:
                 self.ctx.util.status("[!] Selenium login failed")
@@ -72,19 +73,19 @@ class DynamicCrawler(BaseCrawler):
                 self.session.cookies.update(jar)
 
         visited: set[str] = set()
-        queue = [urldefrag(startUrl)[0]]
-        pagesLoaded = 0
+        queue = [urldefrag(start_url)[0]]
+        pages_loaded = 0
 
         try:
-            while queue and (not self.maxPages or pagesLoaded < self.maxPages):
+            while queue and (not self.max_pages or pages_loaded < self.max_pages):
                 # Get next URL from queue
                 url = queue.pop(0)
-                urlN = urldefrag(url)[0]
-                if urlN in visited:
+                url_n = urldefrag(url)[0]
+                if url_n in visited:
                     continue
 
-                visited.add(urlN)
-                driver.get(urlN)
+                visited.add(url_n)
+                driver.get(url_n)
 
                 try:
                     WebDriverWait(driver, cfg["crawler"]["dom_wait"]).until(expected_conditions.presence_of_element_located((By.TAG_NAME, "body")))
@@ -93,8 +94,8 @@ class DynamicCrawler(BaseCrawler):
 
                 # If there's a collapsible menu try to open it
                 try:
-                    menuButton = driver.find_element(By.CSS_SELECTOR, "[aria-label='Open Menu'], .burger")
-                    menuButton.click()
+                    menu_button = driver.find_element(By.CSS_SELECTOR, "[aria-label='Open Menu'], .burger")
+                    menu_button.click()
                     WebDriverWait(driver, 0.5).until(
                         expected_conditions.presence_of_element_located((By.TAG_NAME, "body")))
 
@@ -103,11 +104,11 @@ class DynamicCrawler(BaseCrawler):
                     pass
 
                 # Log current page as endpoint
-                curN = urldefrag(driver.current_url)[0]
-                cur = urlparse(curN)
-                curPath = cur.path or "/"
+                cur_n = urldefrag(driver.current_url)[0]
+                cur = urlparse(cur_n)
+                cur_path = cur.path or "/"
 
-                endpointsMap.setdefault((curPath, "GET"), set()).update(parse_qs(cur.query).keys())
+                endpoints_map.setdefault((cur_path, "GET"), set()).update(parse_qs(cur.query).keys())
 
                 # Extract links
                 for a in driver.find_elements(By.TAG_NAME, "a"):
@@ -116,27 +117,27 @@ class DynamicCrawler(BaseCrawler):
                         continue
 
                     # Make URL absolute
-                    absHref = urljoin(driver.current_url, href)
-                    absHrefN = urldefrag(absHref)[0]
+                    abs_href = urljoin(driver.current_url, href)
+                    abs_href_n = urldefrag(abs_href)[0]
 
                     # Stay within the same domain
-                    parsed = urlparse(absHrefN)
+                    parsed = urlparse(abs_href_n)
                     if parsed.netloc != domain:
                         continue
 
                     # Add link to queue if not visited and in scope (never logout)
-                    if absHrefN not in visited and absHrefN not in queue and self.inScope(absHrefN):
-                        queue.append(absHrefN)
+                    if abs_href_n not in visited and abs_href_n not in queue and self.in_scope(abs_href_n):
+                        queue.append(abs_href_n)
 
                     # Add endpoint
-                    endpointPath = parsed.path or "/"
+                    endpoint_path = parsed.path or "/"
                     if parsed.fragment:
-                        endpointPath += "#" + parsed.fragment
+                        endpoint_path += "#" + parsed.fragment
                     params = list(parse_qs(parsed.query).keys())
-                    endpointsMap.setdefault((endpointPath, "GET"), set()).update(params)
+                    endpoints_map.setdefault((endpoint_path, "GET"), set()).update(params)
 
                 # Handle pages where fields are not inside <form> tags
-                freeFields = []
+                free_fields = []
                 for tag in ("input", "textarea", "select"):
                     for el in driver.find_elements(By.TAG_NAME, tag):
                         try:
@@ -144,25 +145,25 @@ class DynamicCrawler(BaseCrawler):
                         except Exception:
                             identifier = self.ctx.util.extract_identifier(el)
                             if identifier:
-                                freeFields.append(identifier)
+                                free_fields.append(identifier)
 
-                if freeFields:
-                    parsedCurrentUrl = urlparse(driver.current_url)
-                    if parsedCurrentUrl.netloc and parsedCurrentUrl.netloc != domain:
+                if free_fields:
+                    parsed_current_url = urlparse(driver.current_url)
+                    if parsed_current_url.netloc and parsed_current_url.netloc != domain:
                         continue
-                    formPath = f"{parsedCurrentUrl.scheme}://{parsedCurrentUrl.netloc}{parsedCurrentUrl.path or '/'}"
+                    form_path = f"{parsed_current_url.scheme}://{parsed_current_url.netloc}{parsed_current_url.path or '/'}"
 
-                    if parsedCurrentUrl.fragment:
-                        formPath += "#" + parsedCurrentUrl.fragment
-                    formsMap.setdefault((formPath, "POST"), set()).update(freeFields)
+                    if parsed_current_url.fragment:
+                        form_path += "#" + parsed_current_url.fragment
+                    forms_map.setdefault((form_path, "POST"), set()).update(free_fields)
 
                 # Collect all real <form>
                 for form in driver.find_elements(By.TAG_NAME, "form"):
                     action = (form.get_attribute("action") or driver.current_url).strip()
                     method = (form.get_attribute("method") or "GET").upper()
-                    absAction = urljoin(driver.current_url, action)
+                    abs_action = urljoin(driver.current_url, action)
 
-                    pa = urlparse(absAction)
+                    pa = urlparse(abs_action)
 
                     if pa.netloc != domain:
                         continue
@@ -179,28 +180,34 @@ class DynamicCrawler(BaseCrawler):
                             if identifier:
                                 fields.append(identifier)
                                 if tag == "input" and (el.get_attribute("type") or "").lower() in ("submit", "button", "image", "reset"):
-                                    submitMap.setdefault((fpath, method), set()).add(identifier)
+                                    submit_map.setdefault((fpath, method), set()).add(identifier)
 
-                    formsMap.setdefault((fpath, method), set()).update(fields)
+                    forms_map.setdefault((fpath, method), set()).update(fields)
 
-                pagesLoaded += 1
+                pages_loaded += 1
 
-                if self.rateLimit:
-                    time.sleep(self.rateLimit)
+                if self.rate_limit:
+                    time.sleep(self.rate_limit)
 
 
+        except Exception as e:
+            # Keep what was crawled, but flag the run as incomplete (exit 2)
+            log.debug("Dynamic crawl stopped early", exc_info=True)
+            self.ctx.util.status(f"[!] Dynamic crawl stopped early after {pages_loaded} page(s): {e}")
+            runstate.problem(f"dynamic crawl stopped early: {e}")
         finally:
             browser.close()
 
-            # Convert set of tuples
-            endpointDicts = [
-                {"url": path, "method": method, "params": sorted(list(params))}
-                for (path, method), params in endpointsMap.items()
-            ]
-            formsList = [
-                {"url": path, "method": method, "formFields": sorted(list(fields)),
-                 "submitFields": sorted(submitMap.get((path, method), set()))}
-                for (path, method), fields in formsMap.items()
-            ]
+        # Convert set of tuples. Built after the finally (not inside it) so a
+        # crawl error propagates instead of being swallowed by the return.
+        endpoint_dicts = [
+            {"url": path, "method": method, "params": sorted(params)}
+            for (path, method), params in endpoints_map.items()
+        ]
+        forms_list = [
+            {"url": path, "method": method, "form_fields": sorted(fields),
+             "submit_fields": sorted(submit_map.get((path, method), set()))}
+            for (path, method), fields in forms_map.items()
+        ]
 
-            return endpointDicts, formsList
+        return endpoint_dicts, forms_list

@@ -1,17 +1,19 @@
-from typing import Any, cast, Callable
+from collections.abc import Callable
+from typing import Any, cast
 
-from ..runtime.ports import FuzzService, Fuzzer
-from ..fuzzers.xss_dom import DomXSSFuzzer
-from ..fuzzers.xss_form import FormXSSFuzzer
-from ..fuzzers.xss_stored import StoredXSSFuzzer
-from ..fuzzers.xss_param import ParamXSSFuzzer
+from ..fuzzers.hc_inject import HeaderCookieInjectFuzzer
+from ..fuzzers.json_inject import JsonInjectFuzzer
+from ..fuzzers.path_param import ParamPathFuzzer
+from ..fuzzers.path_traversal import TraversalPathFuzzer
+from ..fuzzers.sql_iblind import BlindSQLiFuzzer
 from ..fuzzers.sql_inj import InjSQLFuzzer
 from ..fuzzers.sql_iparam import ParamSQLFuzzer
-from ..fuzzers.sql_iblind import BlindSQLiFuzzer
-from ..fuzzers.json_inject import JsonInjectFuzzer
-from ..fuzzers.hc_inject import HeaderCookieInjectFuzzer
-from ..fuzzers.path_traversal import TraversalPathFuzzer
-from ..fuzzers.path_param import ParamPathFuzzer
+from ..fuzzers.xss_dom import DomXSSFuzzer
+from ..fuzzers.xss_form import FormXSSFuzzer
+from ..fuzzers.xss_param import ParamXSSFuzzer
+from ..fuzzers.xss_stored import StoredXSSFuzzer
+from ..runtime.ports import Fuzzer, FuzzService
+
 
 class DefaultFuzz(FuzzService):
     """

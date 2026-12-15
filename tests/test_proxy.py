@@ -77,7 +77,7 @@ def test_requests_transit_the_proxy(servers):
     throttle.configure({"concurrency": {"max_workers": 4},
                         "http": {"proxy": servers["proxy"], "verify_tls": True},
                         "rate": {}})
-    sess = throttle.buildSession()
+    sess = throttle.build_session()
     res = sess.get(servers["target"] + "page")
     assert res.status_code == 200
     assert b"ok" in res.content
@@ -90,7 +90,7 @@ def test_no_proxy_configured_means_direct(servers):
         PROXY.seen = 0
     throttle.configure({"concurrency": {"max_workers": 4},
                         "http": {"verify_tls": True}, "rate": {}})
-    sess = throttle.buildSession()
+    sess = throttle.build_session()
     res = sess.get(servers["target"])
     assert res.status_code == 200
     assert PROXY.seen == 0  # went straight to the target, not via the proxy
@@ -99,12 +99,12 @@ def test_no_proxy_configured_means_direct(servers):
 def test_insecure_sets_session_verify_false():
     throttle.configure({"concurrency": {"max_workers": 4},
                         "http": {"verify_tls": False}, "rate": {}})
-    sess = throttle.buildSession()
+    sess = throttle.build_session()
     assert sess.verify is False
 
 
 def test_verify_defaults_true():
     throttle.configure({"concurrency": {"max_workers": 4},
                         "http": {}, "rate": {}})
-    sess = throttle.buildSession()
+    sess = throttle.build_session()
     assert sess.verify is True

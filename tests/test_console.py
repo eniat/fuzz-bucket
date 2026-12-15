@@ -48,7 +48,7 @@ def test_art_banner_has_logo_tagline_and_version():
     assert "v0.3.0" in out
     assert any("⠀" <= ch <= "⣿" for ch in out)          # the braille logo
     assert len(art.BANNER) == len(art.BANNER_COLOURS)
-    assert all(len(l) <= art.BANNER_WIDTH for l in out.splitlines())
+    assert all(len(line) <= art.BANNER_WIDTH for line in out.splitlines())
     _reset()
 
 

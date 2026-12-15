@@ -26,7 +26,7 @@ def test_sqli_diff_ignores_identical_pages():
 def test_sqli_diff_boolean_success_failure_divergence():
     # True page shows a success marker, false page shows a failure marker
     assert detection.detect_sqli_diff(
-        "your login failed", "welcome back user", isNotSQLIBlind=False
+        "your login failed", "welcome back user", is_not_sqli_blind=False
     )
 
 

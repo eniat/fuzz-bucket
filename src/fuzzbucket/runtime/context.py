@@ -1,9 +1,16 @@
 from dataclasses import dataclass
 from typing import Any
 
-from .ports import (AuthService, UtilService, DeteService,
-                    BaseService, ProbService, RepoService,
-                    FuzzService, CrawService)
+from .ports import (
+    AuthService,
+    BaseService,
+    CrawService,
+    DeteService,
+    FuzzService,
+    ProbService,
+    RepoService,
+    UtilService,
+)
 
 
 @dataclass

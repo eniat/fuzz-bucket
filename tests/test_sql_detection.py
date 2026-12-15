@@ -30,18 +30,18 @@ def test_sql_error_handles_empty_body():
 
 def test_blind_timing_flags_slow_response():
     # Well over both the 2x factor and the 700ms threshold
-    assert detection.detect_sqli_blind(baseMs=100, testMs=1200)
+    assert detection.detect_sqli_blind(base_ms=100, test_ms=1200)
 
 
 def test_blind_timing_ignores_fast_response():
-    assert not detection.detect_sqli_blind(baseMs=100, testMs=150)
+    assert not detection.detect_sqli_blind(base_ms=100, test_ms=150)
 
 
 def test_blind_timing_requires_both_factor_and_threshold():
     # 2x the baseline, but the absolute delta is far below 700ms.
-    assert not detection.detect_sqli_blind(baseMs=50, testMs=110)
+    assert not detection.detect_sqli_blind(base_ms=50, test_ms=110)
 
 
 def test_blind_timing_respects_custom_arguments():
-    assert detection.detect_sqli_blind(baseMs=100, testMs=250, thresholdMs=100, factor=2.0)
-    assert not detection.detect_sqli_blind(baseMs=100, testMs=250, thresholdMs=100, factor=3.0)
+    assert detection.detect_sqli_blind(base_ms=100, test_ms=250, threshold_ms=100, factor=2.0)
+    assert not detection.detect_sqli_blind(base_ms=100, test_ms=250, threshold_ms=100, factor=3.0)

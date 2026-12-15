@@ -1,0 +1,238 @@
+"""
+    OpenAPI / Swagger import: the parser (schema -> example values, parameter
+    locations, $ref, method filter, server resolution) and an end-to-end run
+    against a fixture API where only the spec reveals the endpoints.
+"""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlparse
+
+import pytest
+
+from fuzzbucket.core import controller, openapi
+from fuzzbucket.core.cli import build_parser
+
+SQL_ERROR = "You have an error in your SQL syntax; check the manual"
+
+
+def _spec(base="https://api.test"):
+    return {
+        "openapi": "3.0.0",
+        "servers": [{"url": base}],
+        "components": {
+            "schemas": {
+                "NewUser": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "role": {"type": "string", "enum": ["user", "admin"]},
+                        "age": {"type": "integer"},
+                        "profile": {"type": "object", "properties": {"bio": {"type": "string"}}},
+                    },
+                }
+            }
+        },
+        "paths": {
+            "/items": {
+                "get": {"parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}]},
+            },
+            "/users/{id}": {
+                "parameters": [{"name": "id", "in": "path", "required": True,
+                                "schema": {"type": "integer"}}],
+                "get": {},
+                "delete": {},
+            },
+            "/users": {
+                "post": {
+                    "requestBody": {"content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/NewUser"}}}},
+                },
+            },
+        },
+    }
+
+
+# --- parser ------------------------------------------------------------------
+
+def test_example_for_builds_typed_values():
+    s = _spec()
+    schema = s["components"]["schemas"]["NewUser"]
+    val = openapi._example_for(s, schema)
+    assert val["role"] == "user"            # enum -> first
+    assert isinstance(val["age"], int)
+    assert val["profile"] == {"bio": "test"}  # nested object
+
+
+def test_method_filter_defaults_to_get_head():
+    targets = openapi.specs_from_openapi(_spec())
+    methods = {t[0].method for t in targets}
+    assert methods == {"GET"}               # no HEAD declared, DELETE/POST excluded
+    paths = {urlparse(t[0].url).path for t in targets}
+    assert paths == {"/items", "/users/1"}  # {id} filled with a valid integer
+
+
+def test_opt_in_to_state_changing_methods():
+    targets = openapi.specs_from_openapi(_spec(), methods=["GET", "POST", "DELETE"])
+    by = {(t[0].method, urlparse(t[0].url).path) for t in targets}
+    assert ("DELETE", "/users/1") in by
+    assert ("POST", "/users") in by
+
+
+def test_json_body_becomes_leaf_params():
+    targets = openapi.specs_from_openapi(_spec(), methods=["POST"])
+    spec = next(t[0] for t in targets if t[0].method == "POST")
+    assert spec.json_body["role"] == "user"
+    assert set(spec.body_params) >= {"name", "role", "age", "profile.bio"}
+
+
+def test_path_meta_is_returned_for_injection():
+    targets = openapi.specs_from_openapi(_spec())
+    meta = next(m for s, m in targets if s.url.endswith("/users/1"))
+    assert meta["template"] == "/users/{id}"
+    assert set(meta["values"]) == {"id"}
+
+
+def test_base_url_override_wins():
+    targets = openapi.specs_from_openapi(_spec(), base_url="http://127.0.0.1:9/api")
+    assert all(t[0].url.startswith("http://127.0.0.1:9/api") for t in targets)
+
+
+def test_swagger2_host_and_basepath():
+    spec = {"swagger": "2.0", "host": "api.test", "basePath": "/v1", "schemes": ["https"],
+            "paths": {"/ping": {"get": {}}}}
+    targets = openapi.specs_from_openapi(spec)
+    assert targets[0][0].url == "https://api.test/v1/ping"
+
+
+def test_spec_without_server_needs_base_url():
+    spec = {"openapi": "3.0.0", "paths": {"/x": {"get": {}}}}
+    with pytest.raises(openapi.OpenAPIError):
+        openapi.specs_from_openapi(spec)
+
+
+def test_parse_yaml_spec(tmp_path):
+    y = tmp_path / "spec.yaml"
+    y.write_text("openapi: 3.0.0\nservers:\n  - url: https://api.test\npaths:\n  /p:\n    get: {}\n")
+    spec = openapi.load_spec(str(y))
+    assert openapi.specs_from_openapi(spec)[0][0].url == "https://api.test/p"
+
+
+def test_no_matching_operations_errors():
+    with pytest.raises(openapi.OpenAPIError):
+        openapi.specs_from_openapi({"openapi": "3.0.0", "servers": [{"url": "https://a"}],
+                                    "paths": {"/x": {"post": {}}}}, methods=["GET"])
+
+
+# --- end to end --------------------------------------------------------------
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, body, code=200):
+        data = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        # /search?q= : reflected XSS (query param)
+        if u.path == "/search":
+            return self._send(f"<html>Results: {q.get('q', '')}</html>")
+        # /users/<id> : error-based SQLi in the path segment
+        if u.path.startswith("/users/"):
+            seg = unquote(u.path.split("/users/", 1)[1])   # real servers decode the path
+            if "'" in seg or '"' in seg:
+                return self._send(f"<html>{SQL_ERROR}</html>")
+            return self._send("<html>user ok</html>")
+        return self._send("not found", 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n).decode()
+        if u.path == "/orders":
+            try:
+                data = json.loads(raw)
+            except Exception:
+                data = {}
+            if "'" in str(data.get("note", "")):   # SQLi on a JSON leaf
+                return self._send(f"<html>{SQL_ERROR}</html>")
+            return self._send('{"ok": true}')
+        return self._send("ok")
+
+
+@pytest.fixture(scope="module")
+def api():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+
+
+def _api_spec(base):
+    return {
+        "openapi": "3.0.0",
+        "servers": [{"url": base}],
+        "paths": {
+            "/search": {"get": {"parameters": [
+                {"name": "q", "in": "query", "schema": {"type": "string"}}]}},
+            "/users/{id}": {"get": {"parameters": [
+                {"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}]}},
+            "/orders": {"post": {"requestBody": {"content": {"application/json": {
+                "schema": {"type": "object", "properties": {"note": {"type": "string"}}}}}}}},
+        },
+    }
+
+
+def _run(tmp_path, spec_path, extra):
+    outdir = tmp_path / "out"
+    argv = ["--openapi", str(spec_path), *extra, "--out", str(outdir),
+            "--no-banner", "--no-progress", "--no-color", "--max-rps", "0"]
+    code = controller.run(build_parser().parse_args(argv))
+    folders = sorted(outdir.glob("*")) if outdir.exists() else []
+    data = json.loads((folders[-1] / "findings.json").read_text()) if folders else {}
+    return data.get("findings", []), code, (folders[-1] if folders else None)
+
+
+def test_openapi_run_finds_query_xss_and_path_sqli(api, tmp_path):
+    spec = tmp_path / "s.json"
+    spec.write_text(json.dumps(_api_spec(api)))
+    findings, code, _ = _run(tmp_path, spec, ["--checks", "xss,sqli", "--report-all"])
+    xss = [f for f in findings if f["type"].startswith("xss") and f["param"] == "q"]
+    path_sqli = [f for f in findings if f["type"].startswith("sqli") and f["param"] == "path:id"]
+    assert xss, f"query XSS not found: {findings}"
+    assert path_sqli, f"path-parameter SQLi not found: {findings}"
+    assert code == 1
+
+
+def test_openapi_default_methods_skip_post_body(api, tmp_path):
+    # POST is not imported by default, so the JSON-leaf SQLi is never reached
+    spec = tmp_path / "s.json"
+    spec.write_text(json.dumps(_api_spec(api)))
+    findings, _code, _ = _run(tmp_path, spec, ["--checks", "sqli", "--report-all"])
+    assert not [f for f in findings if f["param"] == "note"]
+
+
+def test_openapi_post_opt_in_finds_json_leaf_sqli(api, tmp_path):
+    spec = tmp_path / "s.json"
+    spec.write_text(json.dumps(_api_spec(api)))
+    findings, code, _ = _run(tmp_path, spec, ["--checks", "sqli", "--report-all",
+                                              "--openapi-methods", "GET,POST"])
+    assert [f for f in findings if f["param"] == "note" and f["type"].startswith("sqli")], findings
+    assert code == 1
+
+
+def test_openapi_writes_sarif(api, tmp_path):
+    spec = tmp_path / "s.json"
+    spec.write_text(json.dumps(_api_spec(api)))
+    _findings, _code, folder = _run(tmp_path, spec, ["--checks", "xss,sqli", "--report-all"])
+    sarif = json.loads((folder / "findings.sarif").read_text())
+    assert sarif["version"] == "2.1.0"
+    assert sarif["runs"][0]["tool"]["driver"]["name"] == "FuzzBucket"
+    assert sarif["runs"][0]["results"]

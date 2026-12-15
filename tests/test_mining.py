@@ -3,7 +3,6 @@
 """
 from fuzzbucket.core import mining
 
-
 # --- param mining ----------------------------------------------------------
 
 def test_mine_params_from_html_inputs():
@@ -67,7 +66,7 @@ def test_dom_taint_lead_found():
 def test_dom_taint_eval_from_search():
     js = "var data = location.search; eval(data);"
     leads = mining.dom_taint_leads(js)
-    assert any(l["sink"] == "eval" and l["source"] == "location.search" for l in leads)
+    assert any(lead["sink"] == "eval" and lead["source"] == "location.search" for lead in leads)
 
 
 def test_dom_taint_no_source_no_lead():
@@ -78,13 +77,16 @@ def test_dom_taint_no_source_no_lead():
 def test_dom_taint_dedupes_pairs():
     js = "a.innerHTML=location.hash; b.innerHTML=location.hash; c.innerHTML=location.hash;"
     leads = mining.dom_taint_leads(js)
-    assert len([l for l in leads if l["sink"] == "innerHTML"]) == 1
+    assert len([lead for lead in leads if lead["sink"] == "innerHTML"]) == 1
 
 
 # --- controller discovery helpers (asset filtering) ------------------------
 
 def test_asset_helpers_skip_binary_and_scripts():
-    from fuzzbucket.core.controller import _is_binary_asset, _is_fuzz_skippable_asset
+    from fuzzbucket.core.controller.discovery import (
+        _is_binary_asset,
+        _is_fuzz_skippable_asset,
+    )
     assert _is_binary_asset("https://t.example/app.css")
     assert _is_binary_asset("https://t.example/logo.png?v=2")
     assert not _is_binary_asset("https://t.example/app.js")   # JS is still mined

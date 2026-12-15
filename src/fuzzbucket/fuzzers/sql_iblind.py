@@ -1,12 +1,11 @@
 import logging
+from urllib.parse import quote, urlparse
 
-from urllib.parse import urlparse, quote
-
-from ..runtime.context import AppContext
-from ..runtime.throttle import netElapsedMs
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
 from ..runtime import runstate
+from ..runtime.context import AppContext
+from ..runtime.throttle import net_elapsed_ms
 
 log = logging.getLogger(__name__)
 
@@ -16,32 +15,23 @@ class BlindSQLiFuzzer(AbstractFuzzer):
     """
     name: str = "sqli_blind"
 
-    def __init__(self, baseUrl, wordlistPath=None, session=None, bailEvent=None, cfg=None, auth=False, loginUsername=None, loginPassword=None, loginPath=None, headers=None, ctx: AppContext | None = None):
-        super().__init__(baseUrl=baseUrl, session=session, headers=headers, wordlistPath=wordlistPath, bailEvent=bailEvent, cfg=cfg)
+    def __init__(self, base_url, wordlist_path=None, session=None, bail_event=None, cfg=None, auth=False, login_username=None, login_password=None, login_path=None, headers=None, ctx: AppContext | None = None):
+        super().__init__(base_url=base_url, session=session, headers=headers, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
         self.ctx=ctx
         if self.ctx is None:
             raise ValueError("Sqli Blind Fuzzer requires an AppContext")
 
         if self.cfg["http"]["add_referer"]:
-            self.headers["Referer"] = self.baseUrl
+            self.headers["Referer"] = self.base_url
 
-        # Authentication
-        self.loginUsername = loginUsername
-        self.loginPassword = loginPassword
-        self.loginPath = loginPath
-        self.auth = auth
-        if self.auth and self.loginUsername and self.loginPassword:
-            ok = self.ctx.auth.http_login(self.session, self.baseUrl, self.loginUsername, self.loginPassword, self.loginPath)
-            if not ok:
-                self.ctx.util.status("[!] HTTP login in SQLi Fuzzer failed")
-                log.warning("HTTP login in SQLi Fuzzer failed")
+        self.use_login(auth, login_username, login_password, login_path, "SQLi Fuzzer")
 
-        self.payloads = self.ctx.util.load_wordlist(self.wordlistPath) if self.wordlistPath is not None else []
+        self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
         # Build boolean true/False pairs
-        self.boolPairs = self.ctx.util.build_boolean_payloads()
+        self.bool_pairs = self.ctx.util.build_boolean_payloads()
 
         # Sort to make sure no duplicates
-        self.boolPairs = list(dict.fromkeys(self.boolPairs))
+        self.bool_pairs = list(dict.fromkeys(self.bool_pairs))
         self.payloads = list(dict.fromkeys(self.payloads))
 
         self.MAX_SAMPLES_PER_GROUP = self.cfg["sqli"]["max_samples_per_group"]
@@ -49,8 +39,8 @@ class BlindSQLiFuzzer(AbstractFuzzer):
         self.TIMING_CONFIRM_PROBES = self.cfg["sqli"]["timing_confirm_probes"]
 
         self.targets = []
-        self.precheckBools = {}
-        self.vulnerableForms = {}
+        self.precheck_bools = {}
+        self.vulnerable_forms = {}
 
 
     def prepare(self, ctx):
@@ -69,7 +59,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
             forms = getattr(ctx, "forms", []) or []
 
         # Normalize Urls
-        parsed = urlparse(self.baseUrl)
+        parsed = urlparse(self.base_url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
 
         # Forms first
@@ -77,7 +67,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
             url = form.get("url")
             method = (form.get("method") or "POST").upper()
-            fields = form.get("formFields") or []
+            fields = form.get("form_fields") or []
 
             # Skip invalid form objects
             if not url or not fields:
@@ -86,11 +76,11 @@ class BlindSQLiFuzzer(AbstractFuzzer):
             if not url.startswith("http"):
                 url = f"{origin}{url}"
 
-            fuzzTargets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
-            fuzzOnly = form.get("fuzz_only")
-            if fuzzOnly:
-                fuzzTargets = [f for f in fields if f in fuzzOnly]
-            if not fuzzTargets:
+            fuzz_targets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            fuzz_only = form.get("fuzz_only")
+            if fuzz_only:
+                fuzz_targets = [f for f in fields if f in fuzz_only]
+            if not fuzz_targets:
                 continue
 
             tkey = (url, method, tuple(sorted(fields)))
@@ -99,162 +89,164 @@ class BlindSQLiFuzzer(AbstractFuzzer):
             seen.add(tkey)
 
             # Get a baseline for later comparisons
-            baseText, baseStatus = self.ctx.base.sqli_baseline(self.session, url, method, fields, util=self.ctx.util, headers=self.headers)
+            base_text, base_status = self.ctx.base.sqli_baseline(self.session, url, method, fields, util=self.ctx.util, headers=self.headers)
 
             self.targets.append({
                 "url": url,
                 "method": method,
                 "fields": fields,
-                "fuzz_targets": fuzzTargets,
-                "base_text": baseText,
-                "base_status": baseStatus,
+                "fuzz_targets": fuzz_targets,
+                "base_text": base_text,
+                "base_status": base_status,
                 "values": form.get("values") or {},
             })
 
 
     def run(self, ctx=None):
         """
-            Build batch and execute via runBatch
+            Build batch and execute via run_batch
         """
         self.prepare(ctx)
-        bSeen = set()
+        b_seen = set()
 
         if not self.targets:
             return []
 
         # First create the boolean batch
-        boolBatch = []
+        bool_batch = []
         for targ in self.targets:
             # If bail on first then bail
-            if self.bailEvent and self.bailEvent.is_set():
+            if self.bail_event and self.bail_event.is_set():
                 break
 
             url, method, fields = targ["url"], targ["method"], targ["fields"]
-            baseText = targ["base_text"]
+            base_text = targ["base_text"]
             allowed = set(targ.get("fuzz_targets") or [])
             vals = targ.get("values") or {}
 
-            for trueCond, falseCond in self.boolPairs:
+            for true_cond, false_cond in self.bool_pairs:
                 # If bail on first then bail
-                if self.bailEvent and self.bailEvent.is_set():
+                if self.bail_event and self.bail_event.is_set():
                     break
 
-                pairId = f"{trueCond}|||{falseCond}"
-                fKey = tuple(sorted(fields))
-                bKeyT = ("BOOL", method, url, fKey, pairId, "T")
-                bKeyF = ("BOOL", method, url, fKey, pairId, "F")
+                pair_id = f"{true_cond}|||{false_cond}"
+                f_key = tuple(sorted(fields))
+                b_key_t = ("BOOL", method, url, f_key, pair_id, "T")
+                b_key_f = ("BOOL", method, url, f_key, pair_id, "F")
 
-                doTrue = bKeyT not in bSeen
-                doFalse = bKeyF not in bSeen
-                if doTrue:bSeen.add(bKeyT)
-                if doFalse: bSeen.add(bKeyF)
+                do_true = b_key_t not in b_seen
+                do_false = b_key_f not in b_seen
+                if do_true:
+                    b_seen.add(b_key_t)
+                if do_false:
+                    b_seen.add(b_key_f)
 
                 if method == "POST":
                     # POST form fuzzing
-                    dataTrue = {}
-                    dataFalse = {}
+                    data_true = {}
+                    data_false = {}
 
                     for field in fields:
                         # Inject into target fields; others keep their captured value
                         if field in allowed:
-                            dataTrue[field] = "1" + trueCond
-                            dataFalse[field] = "1" + falseCond
+                            data_true[field] = "1" + true_cond
+                            data_false[field] = "1" + false_cond
 
                         else:
-                            dataTrue[field] = vals.get(field, "1")
-                            dataFalse[field] = vals.get(field, "1")
+                            data_true[field] = vals.get(field, "1")
+                            data_false[field] = vals.get(field, "1")
 
-                    dataTrue = self.ctx.util.auto_submits(baseText, dataTrue)
-                    dataFalse = self.ctx.util.auto_submits(baseText, dataFalse)
-                    if doTrue:
-                        boolBatch.append((
-                            "POST", url, {"headers": self.headers, "data": dataTrue,
+                    data_true = self.ctx.util.auto_submits(base_text, data_true)
+                    data_false = self.ctx.util.auto_submits(base_text, data_false)
+                    if do_true:
+                        bool_batch.append((
+                            "POST", url, {"headers": self.headers, "data": data_true,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
-                            {"phase": "bool", "kind": "bool_true", "pair_id": pairId, "method": "POST",
-                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": trueCond, "targets": ",".join(sorted(allowed))}
+                            {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "POST",
+                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "targets": ",".join(sorted(allowed))}
                         ))
-                    if doFalse:
-                        boolBatch.append((
-                            "POST", url, {"headers": self.headers, "data": dataFalse,
+                    if do_false:
+                        bool_batch.append((
+                            "POST", url, {"headers": self.headers, "data": data_false,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
-                            {"phase": "bool", "kind": "bool_false", "pair_id": pairId, "method": "POST",
-                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": falseCond, "targets": ",".join(sorted(allowed))}
+                            {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "POST",
+                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "targets": ",".join(sorted(allowed))}
                         ))
 
                 else:
                     # GET form fuzzing
-                    paramsTrue = {}
-                    paramsFalse = {}
+                    params_true = {}
+                    params_false = {}
 
                     for field in fields:
                         # Inject into target fields; others keep their captured value
                         if field in allowed:
-                            paramsTrue[field] = "1" + trueCond
-                            paramsFalse[field] = "1" + falseCond
+                            params_true[field] = "1" + true_cond
+                            params_false[field] = "1" + false_cond
 
                         else:
-                            paramsTrue[field] = vals.get(field, "1")
-                            paramsFalse[field] = vals.get(field, "1")
+                            params_true[field] = vals.get(field, "1")
+                            params_false[field] = vals.get(field, "1")
 
-                    paramsTrue = self.ctx.util.auto_submits(baseText, paramsTrue)
-                    paramsFalse = self.ctx.util.auto_submits(baseText, paramsFalse)
+                    params_true = self.ctx.util.auto_submits(base_text, params_true)
+                    params_false = self.ctx.util.auto_submits(base_text, params_false)
 
                     # Contruct GET requests
-                    logParamsT = [f"{k}={quote(str(v), safe='')}" for k, v in paramsTrue.items()]
-                    logParamsF = [f"{k}={quote(str(v), safe='')}" for k, v in paramsFalse.items()]
+                    log_params_t = [f"{k}={quote(str(v), safe='')}" for k, v in params_true.items()]
+                    log_params_f = [f"{k}={quote(str(v), safe='')}" for k, v in params_false.items()]
 
                     separator = "&" if "?" in url else "?"
 
-                    fullUrlT = f"{url}{separator}{'&'.join(logParamsT)}"
-                    fullUrlF = f"{url}{separator}{'&'.join(logParamsF)}"
+                    full_url_t = f"{url}{separator}{'&'.join(log_params_t)}"
+                    full_url_f = f"{url}{separator}{'&'.join(log_params_f)}"
 
-                    if doTrue:
-                        boolBatch.append((
-                            "GET", url, {"headers": self.headers, "params": paramsTrue,
+                    if do_true:
+                        bool_batch.append((
+                            "GET", url, {"headers": self.headers, "params": params_true,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
-                            {"phase": "bool", "kind": "bool_true", "pair_id": pairId, "method": "GET",
-                             "url": fullUrlT, "raw_url": url, "fields": tuple(sorted(fields)), "cond": trueCond, "targets": ",".join(sorted(allowed))}
+                            {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "GET",
+                             "url": full_url_t, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "targets": ",".join(sorted(allowed))}
                         ))
-                    if doFalse:
-                        boolBatch.append((
-                            "GET", url,{"headers": self.headers, "params": paramsFalse,
+                    if do_false:
+                        bool_batch.append((
+                            "GET", url,{"headers": self.headers, "params": params_false,
                              "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
-                            {"phase": "bool", "kind": "bool_false", "pair_id": pairId, "method": "GET",
-                             "url": fullUrlF, "raw_url": url, "fields": tuple(sorted(fields)), "cond": falseCond, "targets": ",".join(sorted(allowed))}
+                            {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "GET",
+                             "url": full_url_f, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "targets": ",".join(sorted(allowed))}
                         ))
 
-        boolFindings = self.runBatch(boolBatch, concurrency=self.cfg["concurrency"]["max_workers"])
+        bool_findings = self.run_batch(bool_batch, concurrency=self.cfg["concurrency"]["max_workers"])
 
         # If bail on first then bail
-        if self.bailEvent and self.bailEvent.is_set():
-            return boolFindings
+        if self.bail_event and self.bail_event.is_set():
+            return bool_findings
 
         # If there are no potential timing payloads skip
         if not self.payloads or not any(self.ctx.util.is_blind_payload(payload) for payload in self.payloads):
-            return boolFindings
+            return bool_findings
 
         # Sequentially fuzz for blind timing
-        timingFindings = []
-        blSeen = set()
+        timing_findings = []
+        bl_seen = set()
         for targ in self.targets:
             # If bail on first then bail
-            if self.bailEvent and self.bailEvent.is_set():
+            if self.bail_event and self.bail_event.is_set():
                 break
 
             url, method, fields = targ["url"], targ["method"], targ["fields"]
-            baseText = targ["base_text"]
+            base_text = targ["base_text"]
             allowed = set(targ.get("fuzz_targets") or [])
             vals = targ.get("values") or {}
 
-            baselineMs = self.ctx.base.get_blind_baseline(self.session, url, method, fields, util=self.ctx.util, probes = self.cfg["sqli"]["timing_baseline_probes"] ,headers=self.headers)
+            baseline_ms = self.ctx.base.get_blind_baseline(self.session, url, method, fields, util=self.ctx.util, probes = self.cfg["sqli"]["timing_baseline_probes"] ,headers=self.headers)
 
-            if baselineMs <= 0.0:
+            if baseline_ms <= 0.0:
                 continue
 
-            confirmJobs = []
+            confirm_jobs = []
             for raw in self.payloads:
                 # If bail on first then bail
-                if self.bailEvent and self.bailEvent.is_set():
+                if self.bail_event and self.bail_event.is_set():
                     break
 
                 if not self.ctx.util.is_blind_payload(raw):
@@ -267,7 +259,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
                 for target in targets:
                     # If bail on first then bail
-                    if self.bailEvent and self.bailEvent.is_set():
+                    if self.bail_event and self.bail_event.is_set():
                         break
                     data = {}
                     params = {}
@@ -275,15 +267,15 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                     if method == "POST":
                         # POST form fuzzing
                         data = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
-                        data = self.ctx.util.auto_submits(baseText, data)
+                        data = self.ctx.util.auto_submits(base_text, data)
 
                     else:
                         # GET form fuzzing
                         params = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
-                        params = self.ctx.util.auto_submits(baseText, params)
+                        params = self.ctx.util.auto_submits(base_text, params)
 
                     # Run multiple trials to get more accurate reading
-                    trialElapses = []
+                    trial_elapses = []
 
                     for _ in range(max(1, int(self.TIMING_PAYLOAD_TRIALS))):
                         try:
@@ -298,38 +290,38 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                                                        allow_redirects=self.cfg["http"]["redirects"]["fuzz_get"])
 
                             # Convert and keep only time data (network time, excludes throttle waits)
-                            trialElapses.append(netElapsedMs(res))
+                            trial_elapses.append(net_elapsed_ms(res))
 
                         except Exception:
                             log.debug("Timing trial request failed for %s", url, exc_info=True)
                             continue
 
-                    if not trialElapses:
+                    if not trial_elapses:
                         continue
 
                     # Use the median to help with anomalies
-                    trialElapses.sort()
-                    mid = len(trialElapses) // 2
-                    testMs = trialElapses[mid] if len(trialElapses) % 2 == 1 else (trialElapses[mid - 1] + trialElapses[mid]) / 2.0
+                    trial_elapses.sort()
+                    mid = len(trial_elapses) // 2
+                    test_ms = trial_elapses[mid] if len(trial_elapses) % 2 == 1 else (trial_elapses[mid - 1] + trial_elapses[mid]) / 2.0
 
-                    if not self.ctx.dete.detect_sqli_blind(baselineMs, testMs):
+                    if not self.ctx.dete.detect_sqli_blind(baseline_ms, test_ms):
                         continue
 
                     ckey = (url, method, tuple(sorted(fields)), target, payload)
-                    if ckey in blSeen:
+                    if ckey in bl_seen:
                         continue
-                    blSeen.add(ckey)
-                    confirmJobs.append((target, payload))
+                    bl_seen.add(ckey)
+                    confirm_jobs.append((target, payload))
 
             # Check previous hits again serially to stop other payloads having a domino effect
-            if confirmJobs:
-                    confirmBaseMs = self.ctx.base.get_blind_baseline(self.session, url, method, fields, probes=self.TIMING_CONFIRM_PROBES, util=self.ctx.util, headers = self.headers) or baselineMs
-                    for (target, payload) in confirmJobs:
+            if confirm_jobs:
+                    confirm_base_ms = self.ctx.base.get_blind_baseline(self.session, url, method, fields, probes=self.TIMING_CONFIRM_PROBES, util=self.ctx.util, headers = self.headers) or baseline_ms
+                    for (target, payload) in confirm_jobs:
                         try:
                             if method == "POST":
                                 # POST form fuzzing
                                 data = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
-                                data = self.ctx.util.auto_submits(baseText, data)
+                                data = self.ctx.util.auto_submits(base_text, data)
 
                                 res = self.session.post(
                                     url,
@@ -342,7 +334,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                             else:
                                 # GET form fuzzing
                                 params = {f: (payload if f == target else vals.get(f, "1")) for f in fields}
-                                params = self.ctx.util.auto_submits(baseText, params)
+                                params = self.ctx.util.auto_submits(base_text, params)
 
                                 res = self.session.get(
                                     url,
@@ -357,20 +349,20 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                             continue
 
                         # Confirm the timing
-                        testMs = netElapsedMs(res)
-                        if not self.ctx.dete.detect_sqli_blind(confirmBaseMs, testMs):
+                        test_ms = net_elapsed_ms(res)
+                        if not self.ctx.dete.detect_sqli_blind(confirm_base_ms, test_ms):
                             continue
 
                         # Record the confirmed payload
-                        finUrl = getattr(res, "url", url) or url
-                        pageKey = finUrl.split("?", 1)[0].split("#", 1)[0]
-                        resultsKey = (pageKey, "blind_sql_timing", "sqli_blind", target)
+                        fin_url = getattr(res, "url", url) or url
+                        page_key = fin_url.split("?", 1)[0].split("#", 1)[0]
+                        results_key = (page_key, "blind_sql_timing", "sqli_blind", target)
 
-                        find = self.vulnerableForms.get(resultsKey)
+                        find = self.vulnerable_forms.get(results_key)
                         if not find:
-                            self.vulnerableForms[resultsKey] = Finding(
+                            self.vulnerable_forms[results_key] = Finding(
                                 type="sqli_blind",
-                                url=pageKey,
+                                url=page_key,
                                 method=method,
                                 param=target,
                                 payload=payload,
@@ -380,7 +372,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                                 payload_samples=[payload],
                                 response_snippet=(res.text or "")[:200]
                             )
-                            find = self.vulnerableForms[resultsKey]
+                            find = self.vulnerable_forms[results_key]
                             try:
                                 from ..core.report import build_evidence
                                 find.evidence = build_evidence(res)
@@ -393,13 +385,13 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                             if len(find.payload_samples) < self.MAX_SAMPLES_PER_GROUP and payload not in find.payload_samples:
                                 find.payload_samples.append(payload)
 
-                        setattr(find, "bail", True)
-                        timingFindings.append(find)
+                        find.bail = True
+                        timing_findings.append(find)
 
-        return (boolFindings or []) + (timingFindings or [])
+        return (bool_findings or []) + (timing_findings or [])
 
 
-    def analyzeResponse(self, response, meta):
+    def analyze_response(self, response, meta):
         """
             analyze the response for successful SQL blind injection
         """
@@ -409,18 +401,18 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
         kind = meta.get("kind")
         method = meta.get("method")
-        pairId = meta.get("pair_id")
+        pair_id = meta.get("pair_id")
         fields = meta.get("fields") or ()
-        rawUrl = meta.get("raw_url") or meta.get("url") or getattr(response, "url", "")
-        finUrl = getattr(response, "url", meta.get("url") or "")
+        raw_url = meta.get("raw_url") or meta.get("url") or getattr(response, "url", "")
+        fin_url = getattr(response, "url", meta.get("url") or "")
         body = response.text or ""
-        statusC = getattr(response, "status_code", 0)
-        condStr = meta.get("cond", "")
+        status_c = getattr(response, "status_code", 0)
+        cond_str = meta.get("cond", "")
 
         # Store bools then check when we have both
-        key = (method, rawUrl, fields, pairId)
-        slot = self.precheckBools.setdefault(key, {})
-        slot[kind] = {"body": body, "status": statusC, "url": finUrl, "cond": condStr}
+        key = (method, raw_url, fields, pair_id)
+        slot = self.precheck_bools.setdefault(key, {})
+        slot[kind] = {"body": body, "status": status_c, "url": fin_url, "cond": cond_str}
 
         if "bool_true" not in slot or "bool_false" not in slot:
             return None
@@ -429,38 +421,47 @@ class BlindSQLiFuzzer(AbstractFuzzer):
 
         if self.ctx.dete.detect_sqli_diff(true["body"], false["body"], is_not_sqli_blind=False, true=true["cond"], false=false["cond"]):
 
-            # Check for slight absolute length change for less false positives
-            sizeDelta = abs(len(true["body"]) - len(false["body"]))
-            if true["status"] != false["status"] or sizeDelta >= 1:
+            # A keyword divergence alone is weak (the lists are English words
+            # that come and go on dynamic pages), so also require either a
+            # status difference or a meaningful size change: at least an
+            # absolute floor AND a fraction of the larger page, not a single
+            # byte. The fraction stops a large dynamic page that drifts a few
+            # bytes between requests from reading as a hit.
+            size_delta = abs(len(true["body"]) - len(false["body"]))
+            min_delta = int(self.cfg["sqli"].get("boolean_min_size_delta", 8))
+            min_ratio = float(self.cfg["sqli"].get("boolean_min_size_ratio", 0.05))
+            longer = max(len(true["body"]), len(false["body"]), 1)
+            size_ok = size_delta >= min_delta and (size_delta / longer) >= min_ratio
+            if true["status"] != false["status"] or size_ok:
 
-                pageKey = (true["url"] or finUrl).split("?", 1)[0].split("#", 1)[0]
-                resultsKey = (pageKey, "blind_sql_boolean", "sqli_blind")
-                payloadUsed = f'TRUE:{true["cond"]} | FALSE:{false["cond"]}'
+                page_key = (true["url"] or fin_url).split("?", 1)[0].split("#", 1)[0]
+                results_key = (page_key, "blind_sql_boolean", "sqli_blind")
+                payload_used = f'TRUE:{true["cond"]} | FALSE:{false["cond"]}'
 
-                find = self.vulnerableForms.get(resultsKey)
+                find = self.vulnerable_forms.get(results_key)
                 if not find:
-                    self.vulnerableForms[resultsKey] = Finding(
+                    self.vulnerable_forms[results_key] = Finding(
                         type="sqli_blind",
-                        url=pageKey,
+                        url=page_key,
                         method=method,
                         param=meta.get("targets") or None,
-                        payload=payloadUsed,
+                        payload=payload_used,
                         indicator="blind_sql_boolean",
                         status_code=true["status"],
                         count=1,
-                        payload_samples=[payloadUsed],
+                        payload_samples=[payload_used],
                         response_snippet=(true["body"] or "")[:200],
                     )
-                    find = self.vulnerableForms[resultsKey]
+                    find = self.vulnerable_forms[results_key]
 
                 else:
-                    find = self.vulnerableForms[resultsKey]
+                    find = self.vulnerable_forms[results_key]
                     find.count = (find.count or 0) + 1
-                    if len(find.payload_samples) < self.MAX_SAMPLES_PER_GROUP and payloadUsed not in find.payload_samples:
-                        find.payload_samples.append(payloadUsed)
-                setattr(find, "bail", True)
-                self.precheckBools.pop(key, None)
+                    if len(find.payload_samples) < self.MAX_SAMPLES_PER_GROUP and payload_used not in find.payload_samples:
+                        find.payload_samples.append(payload_used)
+                find.bail = True
+                self.precheck_bools.pop(key, None)
                 return find
 
-            self.precheckBools.pop(key, None)
+            self.precheck_bools.pop(key, None)
             return None

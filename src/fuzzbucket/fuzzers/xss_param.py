@@ -1,12 +1,11 @@
 import logging
-
-from urllib.parse import urlparse, quote, unquote_plus
-from uuid import uuid4
 from html import unescape
+from urllib.parse import quote, unquote_plus, urlparse
+from uuid import uuid4
 
-from ..runtime.context import AppContext
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
 
@@ -16,67 +15,50 @@ class ParamXSSFuzzer(AbstractFuzzer):
     """
     name: str = "xss_param"
 
-    def __init__(self, baseUrl, wordlistPath=None,session=None, bailEvent=None, cfg=None,auth=False, loginUsername=None,loginPassword=None, loginPath=None, token=None, headers=None, param=None, ctx: AppContext | None = None):
-        super().__init__(baseUrl=baseUrl, session=session, headers=headers, wordlistPath=wordlistPath, bailEvent=bailEvent, cfg=cfg)
+    def __init__(self, base_url, wordlist_path=None,session=None, bail_event=None, cfg=None,auth=False, login_username=None,login_password=None, login_path=None, token=None, headers=None, param=None, ctx: AppContext | None = None):
+        super().__init__(base_url=base_url, session=session, headers=headers, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
         self.ctx=ctx
         self.param = param
         if self.ctx is None:
             raise ValueError("XSS Param Fuzzer requires an AppContext")
 
         if self.cfg["http"]["add_referer"]:
-            self.headers["Referer"] = self.baseUrl
+            self.headers["Referer"] = self.base_url
 
 
-        self.payloads = self.ctx.util.load_wordlist(self.wordlistPath) if self.wordlistPath is not None else []
+        self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
         self.token = token or f"XSSCanary-{uuid4().hex[:8]}"
-        self.tokenB = self.token.encode("utf-8", errors="ignore")
+        self.token_b = self.token.encode("utf-8", errors="ignore")
 
-        self.auth = auth
-        self.loginUsername = loginUsername
-        self.loginPassword = loginPassword
-        self.loginPath = loginPath
 
         self.ready = False
         self.reflective = False
-        self.baseNoQuery = None
-        self.originalQuery = None
-        self.prebuiltPayloads = []
+        self.base_no_query = None
+        self.original_query = None
+        self.prebuilt_payloads = []
 
-        if self.auth and self.loginUsername and self.loginPassword:
-            # Use the generic HTTP login in auth.py
-            ok = self.ctx.auth.http_login(
-                self.session,
-                start_url=self.baseUrl,
-                username=self.loginUsername,
-                password=self.loginPassword,
-                login_path=self.loginPath,
-                selectors=None,
-                headers=None
-            )
-            if not ok:
-                self.ctx.util.status("[!] HTTP login in XSSFuzzer failed")
-                log.warning("HTTP login in XSSFuzzer failed")
+        self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
 
     def prepare(self, ctx):
         """
             Check FUZZ in in query, build payloads and probe reflexivity
         """
 
-        self.prebuiltPayloads = []
+        self.prebuilt_payloads = []
         self.ready = False
         self.reflective = False
-        parsed = urlparse(self.baseUrl)
+        parsed = urlparse(self.base_url)
 
         # Only fuzz if fuzz in query
         if "FUZZ" not in parsed.query:
             self.ctx.util.status("[-] No 'FUZZ' keyword found")
-            log.info("No 'FUZZ' keyword found in query for %s", self.baseUrl)
+            log.info("No 'FUZZ' keyword found in query for %s", self.base_url)
             self.ready= True
             return
 
         # Reconstruct base URL without query
-        self.baseNoQuery = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-        self.originalQuery = parsed.query
+        self.base_no_query = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        self.original_query = parsed.query
 
         seen = set()
         for raw in self.payloads:
@@ -86,25 +68,25 @@ class ParamXSSFuzzer(AbstractFuzzer):
             seen.add(raw)
             marked = self.ctx.util.canary(raw, self.token)
             enc = quote(marked, safe="")
-            self.prebuiltPayloads.append((raw, marked, enc))
+            self.prebuilt_payloads.append((raw, marked, enc))
 
         # Singular probe to check if reflective
         probe = f"xssprobe-{self.token}"
-        probeQuery = self.originalQuery.replace("FUZZ", quote(probe, safe=""))
-        probeUrl = f"{self.baseNoQuery}?{probeQuery}"
+        probe_query = self.original_query.replace("FUZZ", quote(probe, safe=""))
+        probe_url = f"{self.base_no_query}?{probe_query}"
         plow = probe.lower()
 
         try:
             res = self.session.get(
-                probeUrl,
+                probe_url,
                 headers=self.headers,
                 timeout=self.cfg["http"]["timeout_get_seconds"],
                 allow_redirects=False
             )
             body = res.text or ""
-            bodyLow = body.lower()
-            if (plow not in bodyLow) and (unescape(body).lower().find(plow) == -1):
-                log.debug("Probe not reflected for %s", probeUrl)
+            body_low = body.lower()
+            if (plow not in body_low) and (unescape(body).lower().find(plow) == -1):
+                log.debug("Probe not reflected for %s", probe_url)
                 self.reflective = False
                 return
             self.reflective = True
@@ -114,24 +96,24 @@ class ParamXSSFuzzer(AbstractFuzzer):
             # probe was reflected (attribute, script string, href, ...).
             try:
                 from .xss_context import prebuilt_context_payloads
-                ctxPays = prebuilt_context_payloads(body, probe, self.token)
-                if ctxPays:
-                    tailored = [(marked, marked, enc) for _label, marked, enc in ctxPays]
-                    self.prebuiltPayloads = tailored + self.prebuiltPayloads
+                ctx_pays = prebuilt_context_payloads(body, probe, self.token)
+                if ctx_pays:
+                    tailored = [(marked, marked, enc) for _label, marked, enc in ctx_pays]
+                    self.prebuilt_payloads = tailored + self.prebuilt_payloads
                     log.debug("Prepended %d context-aware payload(s) for %s",
-                              len(tailored), probeUrl)
+                              len(tailored), probe_url)
             except Exception:
                 log.debug("Context payload build failed", exc_info=True)
 
         except Exception:
-            log.debug("Probe request failed for %s", probeUrl, exc_info=True)
+            log.debug("Probe request failed for %s", probe_url, exc_info=True)
             self.reflective = False
             self.ready = True
 
 
     def run(self, ctx=None):
         """
-            Build batch and execute via runBatch
+            Build batch and execute via run_batch
         """
 
         if not self.ready:
@@ -143,13 +125,13 @@ class ParamXSSFuzzer(AbstractFuzzer):
 
         batch = []
 
-        for raw, marked, enc in self.prebuiltPayloads:
+        for raw, marked, enc in self.prebuilt_payloads:
             # If bail on first then bail
-            if self.bailEvent and self.bailEvent.is_set():
+            if self.bail_event and self.bail_event.is_set():
                 break
             # Replace FUZZ with the payload, uniquely mark it, encode it for URL injection
-            fuzzedQuery = self.originalQuery.replace("FUZZ", enc)
-            fullUrl = f"{self.baseNoQuery}?{fuzzedQuery}"
+            fuzzed_query = self.original_query.replace("FUZZ", enc)
+            full_url = f"{self.base_no_query}?{fuzzed_query}"
 
             meta ={
                 "kind": "xss_param",
@@ -157,14 +139,14 @@ class ParamXSSFuzzer(AbstractFuzzer):
                 "marked": marked
             }
 
-            batch.append(("GET", fullUrl, {"headers": self.headers, "allow_redirects": False}, meta))
+            batch.append(("GET", full_url, {"headers": self.headers, "allow_redirects": False}, meta))
 
-        findings = self.runBatch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
+        findings = self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
 
         return findings
 
 
-    def analyzeResponse(self, response, meta):
+    def analyze_response(self, response, meta):
         """
             analyze the response for reflected XSS
         """
@@ -176,7 +158,7 @@ class ParamXSSFuzzer(AbstractFuzzer):
 
         # If token bytes not present skip
         content = response.content or b""
-        if self.tokenB not in content:
+        if self.token_b not in content:
             return None
 
         enc = response.encoding or "utf-8"
@@ -187,12 +169,12 @@ class ParamXSSFuzzer(AbstractFuzzer):
         # makes sure that the exact marked payload is reflected
         body = content.decode(enc, errors="ignore")
         low = body.lower()
-        lowU = unescape(body).lower()
-        lowQ = unquote_plus(body).lower()
+        low_u = unescape(body).lower()
+        low_q = unquote_plus(body).lower()
 
         if marked:
             mlow = marked.lower()
-            if mlow not in low and mlow not in lowU and mlow not in lowQ:
+            if mlow not in low and mlow not in low_u and mlow not in low_q:
                 return None
 
         ok, indicator = self.ctx.dete.detect_xss(body, self.token)
@@ -211,5 +193,5 @@ class ParamXSSFuzzer(AbstractFuzzer):
             status_code=response.status_code,
             response_snippet=body[:200],
         )
-        setattr(finding, "bail", True)
+        finding.bail = True
         return finding

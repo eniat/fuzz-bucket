@@ -10,7 +10,6 @@
 
 import random
 import re
-
 from urllib.parse import quote
 
 # SQL keywords we know how to pad / recase. Kept short on purpose: these are the

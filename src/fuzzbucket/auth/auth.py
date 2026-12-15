@@ -1,17 +1,17 @@
+import logging
 import re
 import time
-import logging
+from urllib.parse import urljoin, urlparse
 
-from urllib.parse import urljoin,urlparse
 from bs4 import BeautifulSoup
 
 from ..core.utility import get_cfg
-from ..runtime.throttle import buildSession
+from ..runtime.throttle import build_session
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
 
-def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors=None):
+def selenium_login(driver, base_url, username, password, login_path=None, selectors=None):
     """
         Log in to webapp using Selenium
     """
@@ -40,11 +40,11 @@ def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors
         waits = cfg["auth"]["selenium_wait_seconds"]
 
         # Sets login URL
-        lp = loginPath or cfg["auth"]["login_path"]
-        loginUrl = lp if lp.startswith("http") else urljoin(baseUrl, lp)
+        lp = login_path or cfg["auth"]["login_path"]
+        login_url = lp if lp.startswith("http") else urljoin(base_url, lp)
 
         # Opens login page
-        driver.get(loginUrl)
+        driver.get(login_url)
 
         # Waits for page to load then enters either defaults or given username
         WebDriverWait(driver, waits["short"]).until(expected_conditions.presence_of_element_located((By.NAME, sel["username_field"])) )
@@ -63,7 +63,7 @@ def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors
         WebDriverWait(driver, waits["medium"]).until(
             lambda d: (
                     expected_conditions.invisibility_of_element_located((By.NAME, sel["username_field"]))(d)
-                    or d.current_url != loginUrl
+                    or d.current_url != login_url
                     or ("login" not in d.current_url.lower())
             )
         )
@@ -74,7 +74,7 @@ def seleniumLogin(driver, baseUrl, username, password, loginPath=None, selectors
         log.warning("Selenium login failed", exc_info=True)
         return False
 
-def _detectLoginFields(form):
+def _detect_login_fields(form):
     """
         Best-effort detection of the username, password and submit field names
         from a login form so the tool is not tied to one app's naming.
@@ -90,13 +90,13 @@ def _detectLoginFields(form):
         out["password_field"] = pw.get("name")
 
     # Username field: first visible text-like input that is not the password
-    skipTypes = {"password", "hidden", "submit", "button", "reset", "checkbox", "radio", "file", "image"}
+    skip_types = {"password", "hidden", "submit", "button", "reset", "checkbox", "radio", "file", "image"}
     for inp in form.find_all("input"):
         name = inp.get("name")
         if not name or name == out.get("password_field"):
             continue
         itype = (inp.get("type") or "text").lower()
-        if itype in skipTypes:
+        if itype in skip_types:
             continue
         out["username_field"] = name
         break
@@ -111,7 +111,7 @@ def _detectLoginFields(form):
     return out
 
 
-def login(session, baseUrl, username, password, loginPath=None, selectors=None, headers=None):
+def login(session, base_url, username, password, login_path=None, selectors=None, headers=None):
     """
         Log in to webapp using given/default credentials
     """
@@ -136,18 +136,18 @@ def login(session, baseUrl, username, password, loginPath=None, selectors=None, 
                 explicit.add(k)
 
         # Sets login URL
-        lp = loginPath or cfg["auth"]["login_path"]
-        loginUrl = lp if lp.startswith(("http://", "https://")) else urljoin(baseUrl, lp)
+        lp = login_path or cfg["auth"]["login_path"]
+        login_url = lp if lp.startswith(("http://", "https://")) else urljoin(base_url, lp)
 
-        reqHeaders = {
+        req_headers = {
             "User-Agent": cfg["http"]["user_agent"],
-            "Referer": loginUrl,
+            "Referer": login_url,
         }
 
         if headers:
-            reqHeaders.update(headers)
+            req_headers.update(headers)
 
-        res = session.get(loginUrl, headers=reqHeaders, timeout=cfg["http"]["timeout_get_seconds"])
+        res = session.get(login_url, headers=req_headers, timeout=cfg["http"]["timeout_get_seconds"])
         if res.status_code >= 400:
             return False
 
@@ -155,18 +155,18 @@ def login(session, baseUrl, username, password, loginPath=None, selectors=None, 
 
         # pick first form on the page, if not post to loginURL
         form = soup.find("form")
-        postUrl = loginUrl
+        post_url = login_url
 
         if form:
             action = form.get("action")
 
             if action and not action.startswith("javascript:"):
-                postUrl = urljoin(loginUrl, action)
+                post_url = urljoin(login_url, action)
 
         # Auto-detect the field names from the form so we are not tied to a
         # particular app's naming. Caller overrides (explicit) always win.
         if form:
-            detected = _detectLoginFields(form)
+            detected = _detect_login_fields(form)
             for key, val in detected.items():
                 if val and key not in explicit:
                     sel[key] = val
@@ -191,56 +191,61 @@ def login(session, baseUrl, username, password, loginPath=None, selectors=None, 
 
         data.setdefault(sel["submit_name"], "Login")
 
-        pr = session.post(postUrl, data=data, headers=reqHeaders,timeout=cfg["http"]["timeout_post_seconds"], allow_redirects=False)
+        pr = session.post(post_url, data=data, headers=req_headers,timeout=cfg["http"]["timeout_post_seconds"], allow_redirects=False)
 
         if 300 <= pr.status_code < 400:
             return True
 
 
-        gr = session.get(loginUrl, headers=reqHeaders, timeout=cfg["http"]["timeout_get_seconds"])
+        gr = session.get(login_url, headers=req_headers, timeout=cfg["http"]["timeout_get_seconds"])
         if gr.status_code >= 400:
             return True
 
+        # Still on the login page if it shows the username field OR any
+        # password input. Checking the field name alone read a failed login
+        # as a success whenever that name did not match the page (a wrong
+        # --login-field, or a form the detector misread).
         gs = BeautifulSoup(gr.text, "html.parser")
-        stillLogin = gs.find(attrs={"name": sel["username_field"]}) is not None
-        if not stillLogin:
+        still_login = (gs.find(attrs={"name": sel["username_field"]}) is not None
+                       or gs.find("input", attrs={"type": re.compile(r"^password$", re.I)}) is not None)
+        if not still_login:
             return True
 
-        lpPath = urlparse(loginUrl).path or "/"
-        curPath = urlparse(gr.url).path or "/"
-        return lpPath != curPath
+        lp_path = urlparse(login_url).path or "/"
+        cur_path = urlparse(gr.url).path or "/"
+        return lp_path != cur_path
 
     except Exception :
         log.warning("HTTP login failed", exc_info=True)
         return False
 
-def buildSessions(auth, username, password, start_url, login_path, desiredTasks=None, threadsPerSess= None, maxSess=None, poolHeadroom=0.25):
+def build_sessions(auth, username, password, start_url, login_path, desired_tasks=None, threads_per_sess= None, max_sess=None, pool_headroom=0.25):
     """
         To resolve HTTP login failures from threads spamming auth set up a pool of logged in sessions shared by threads
     """
-    MAX_WORKERS = int(cfg["concurrency"]["max_workers"])
-    TPS = int(threadsPerSess or cfg["concurrency"]["threads_per_session"])
-    TPS = max(1, TPS)
+    max_workers = int(cfg["concurrency"]["max_workers"])
+    tps = int(threads_per_sess or cfg["concurrency"]["threads_per_session"])
+    tps = max(1, tps)
 
     # Amount of tasks
-    tasks = int(desiredTasks) if desiredTasks is not None else MAX_WORKERS
+    tasks = int(desired_tasks) if desired_tasks is not None else max_workers
 
     # Amoount of sessiosn needed and the cap
-    pool = max(1, (tasks + TPS - 1) // TPS)
-    cap = int(maxSess or cfg["concurrency"].get("max_sessions_cap", pool))
+    pool = max(1, (tasks + tps - 1) // tps)
+    cap = int(max_sess or cfg["concurrency"].get("max_sessions_cap", pool))
     pool = min(pool, max(1, cap))
 
-    sessPool =[]
+    sess_pool =[]
     for i in range(pool):
 
         # Create slight headroom for redirects ect
-        headroom = max(2, int(TPS * poolHeadroom))
-        pool_size = TPS + headroom
+        headroom = max(2, int(tps * pool_headroom))
+        pool_size = tps + headroom
 
         # Shared throttled adapter: rate limiting, retries and 429 back off
         # Non-blocking pool: a thread must not sit waiting for a connection
         # after the rate limiter gave it a slot, or requests bunch up
-        sess = buildSession(poolSize=pool_size, block=False)
+        sess = build_session(pool_size=pool_size, block=False)
         sess.cookies.clear()
 
         wait = int(cfg["auth"]["post_cookie_clear_wait"])
@@ -259,8 +264,8 @@ def buildSessions(auth, username, password, start_url, login_path, desiredTasks=
                 continue
             # Delay to not cause failures
             time.sleep(0.05 * (i + 1))
-        sessPool.append(sess)
+        sess_pool.append(sess)
 
-    if auth and username and password and not sessPool:
+    if auth and username and password and not sess_pool:
         log.warning("No authenticated sessions could be created")
-    return sessPool
+    return sess_pool

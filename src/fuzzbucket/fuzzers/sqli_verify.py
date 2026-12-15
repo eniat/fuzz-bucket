@@ -36,7 +36,7 @@ def mark(finding, kind, observed_status=None):
     setattr(finding, _PENDING, kind)
     setattr(finding, _OBSERVED, observed_status)
     # A weak signal must not stop the thread before a stronger one is seen
-    setattr(finding, "bail", False)
+    finding.bail = False
 
 
 def clear(finding):

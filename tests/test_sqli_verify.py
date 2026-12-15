@@ -4,8 +4,8 @@
 """
 import re
 
-from fuzzbucket.fuzzers import sqli_verify
 from fuzzbucket.core.reporting import Finding
+from fuzzbucket.fuzzers import sqli_verify
 
 
 class _R:
