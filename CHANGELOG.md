@@ -29,6 +29,9 @@ use [semantic versioning](https://semver.org/).
   otherwise the 3xx itself is returned. This covers baselines, reactivity and
   XSS probes, stored XSS submit and revisit, form revisits, `--mine` fetches,
   login and the active checks.
+  The browser is held to the same rule: the filtering proxy answers a
+  redirect that breaks it with its 403 block page, so Chrome never follows
+  it itself.
 - `Retry-After` parsing now supports both delta-seconds and HTTP-date values.
 - OpenAPI server variables are expanded using their declared defaults, and
   operation-level/path-level servers take precedence over the root server.

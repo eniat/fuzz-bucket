@@ -244,3 +244,43 @@ def test_connect_goes_through_upstream_proxy_when_set(echo_server, audit, monkey
         proxy.close()
         up.close()
     assert seen and seen[0].startswith(b"CONNECT target.example:443 HTTP/1.1")
+
+
+class _Redirector(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        port = self.server.server_address[1]
+        dest = {"/away": f"http://localhost:{port}/offhost", "/in": "/landing"}.get(self.path)
+        self.send_response(302 if dest else 200)
+        if dest:
+            self.send_header("Location", dest)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+def test_browser_never_gets_a_redirect_the_run_policy_blocks(audit):
+    # Chrome follows a 3xx itself as a new request, which the scope gate
+    # alone would let through with no --scope set. The proxy holds the 3xx
+    # to the same redirect policy as every other session.
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    scope = Scope()
+    throttle.set_redirect_guard(throttle.scope_redirect_guard(scope))
+    proxy = _proxy(scope)
+    try:
+        away = _via(proxy, "GET", f"{base}/away", allow_redirects=False)
+        inside = _via(proxy, "GET", f"{base}/in", allow_redirects=False)
+    finally:
+        proxy.close()
+        srv.shutdown()
+        throttle.set_redirect_guard(None)
+    assert away.status_code == 403
+    assert away.content == BLOCK_BODY
+    assert "Location" not in away.headers
+    # A same-host, in-scope redirect still reaches the browser
+    assert inside.status_code == 302
+    assert inside.headers["Location"] == "/landing"
+    assert any(e["url"].endswith("/away") and e["status"] == "blocked" for e in _audit_lines(audit))

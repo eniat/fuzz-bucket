@@ -375,6 +375,15 @@ def set_redirect_guard(guard):
     _CONFIG["redirect_guard"] = guard
 
 
+def redirect_allowed(source_url, target_url):
+    """
+        Whether the run's redirect policy lets a hop from source_url go to
+        target_url. With no policy installed every hop is allowed.
+    """
+    guard = _CONFIG.get("redirect_guard")
+    return True if guard is None else bool(guard(source_url, target_url))
+
+
 class ScopedSession(requests.Session):
     """
         A Session whose automatic redirects obey the run's redirect guard, so
@@ -384,10 +393,9 @@ class ScopedSession(requests.Session):
 
     def get_redirect_target(self, resp):
         target = super().get_redirect_target(resp)
-        guard = _CONFIG.get("redirect_guard")
-        if target and guard is not None:
+        if target:
             destination = urljoin(resp.url, target)
-            if not guard(resp.url, destination):
+            if not redirect_allowed(resp.url, destination):
                 log.info("Not following out-of-scope redirect %s -> %s", resp.url, destination)
                 return None
         return target

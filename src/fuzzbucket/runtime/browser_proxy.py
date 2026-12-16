@@ -4,11 +4,13 @@ import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from . import throttle
 
 log = logging.getLogger(__name__)
+
+_REDIRECTS = (301, 302, 303, 307, 308)
 
 # Hop-by-hop headers are per-connection and must not be forwarded
 _HOP = {"connection", "proxy-connection", "keep-alive", "proxy-authorization",
@@ -112,6 +114,15 @@ class BrowserProxy:
         try:
             res = sess.request(method, url, headers=headers, data=body, allow_redirects=False,
                                stream=True, timeout=self.timeout)
+            # Chrome follows a redirect itself, as a fresh request that only
+            # the scope gate would see. Hold it to the run's redirect policy
+            # (same host, in scope) by blocking the 3xx before Chrome gets it.
+            location = res.headers.get("Location") if res.status_code in _REDIRECTS else None
+            if location and not throttle.redirect_allowed(url, urljoin(url, location)):
+                res.close()
+                log.info("Browser: not following out-of-scope redirect %s -> %s", url, location)
+                self._block(h, method, url)
+                return
             raw = res.raw.read(decode_content=False)
         except Exception as e:
             log.debug("browser proxy upstream failed for %s", url, exc_info=True)
