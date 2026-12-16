@@ -43,6 +43,7 @@ pip install ".[dev]"                                                            
 
 - Python 3.10 or later. CI runs the suite on 3.10, 3.11, 3.12 and 3.13.
 - DOM XSS and the dynamic crawler need Google Chrome, a ChromeDriver that matches its version, and the `browser` extra. Put the matching `chromedriver` on your `PATH`: FuzzBucket then uses it directly and Selenium makes no online lookups (its usage stats are always turned off). If Chrome cannot start, the tool says why and the run exits `2` instead of skipping the check silently.
+- **HTTPS dynamic-crawl scope limitation:** the local proxy can check the hostname in an HTTPS `CONNECT` tunnel, but cannot inspect encrypted URL paths. Custom path-based `--scope` and `--exclude` rules are therefore not guaranteed for browser-originated HTTPS requests. Use static crawling or targeted requests when strict path-level enforcement is required.
 
 ## Quick start
 

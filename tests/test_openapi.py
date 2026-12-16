@@ -236,3 +236,46 @@ def test_openapi_writes_sarif(api, tmp_path):
     assert sarif["version"] == "2.1.0"
     assert sarif["runs"][0]["tool"]["driver"]["name"] == "FuzzBucket"
     assert sarif["runs"][0]["results"]
+
+
+def test_server_variables_use_declared_default():
+    spec = {
+        "openapi": "3.0.0",
+        "servers": [{"url": "https://{environment}.api.test/{version}",
+                     "variables": {"environment": {"default": "staging"},
+                                   "version": {"default": "v2", "enum": ["v1", "v2"]}}}],
+        "paths": {"/health": {"get": {}}},
+    }
+    targets = openapi.specs_from_openapi(spec)
+    assert targets[0][0].url == "https://staging.api.test/v2/health"
+
+
+def test_operation_level_server_overrides_root_server():
+    spec = {
+        "openapi": "3.0.0",
+        "servers": [{"url": "https://root.api.test"}],
+        "paths": {"/health": {"get": {"servers": [{"url": "https://operation.api.test/v3"}]}}},
+    }
+    targets = openapi.specs_from_openapi(spec)
+    assert targets[0][0].url == "https://operation.api.test/v3/health"
+
+
+def test_server_variable_without_default_is_rejected():
+    spec = {
+        "openapi": "3.0.0",
+        "servers": [{"url": "https://{environment}.api.test",
+                     "variables": {"environment": {"enum": ["dev", "prod"]}}}],
+        "paths": {"/health": {"get": {}}},
+    }
+    with pytest.raises(openapi.OpenAPIError, match="unresolved variable"):
+        openapi.specs_from_openapi(spec)
+
+
+def test_path_level_server_overrides_root_server():
+    spec = {
+        "openapi": "3.0.0",
+        "servers": [{"url": "https://root.api.test"}],
+        "paths": {"/health": {"servers": [{"url": "https://path.api.test/v4"}], "get": {}}},
+    }
+    targets = openapi.specs_from_openapi(spec)
+    assert targets[0][0].url == "https://path.api.test/v4/health"

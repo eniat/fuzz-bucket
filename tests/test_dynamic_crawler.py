@@ -150,3 +150,25 @@ def test_crawl_collects_forms_submit_fields_and_free_inputs(monkeypatch):
 def test_crawl_respects_page_cap(monkeypatch):
     _endpoints, _forms, fake = _crawl(monkeypatch, max_pages=1)
     assert fake.driver.visited == [ORIGIN + "/"]
+
+
+def test_dynamic_crawler_preserves_control_values(monkeypatch):
+    fake = _Browser()
+    monkeypatch.setattr(browser_mod, "start_browser", lambda *a, **k: fake)
+    ctx = controller.build_ctx(SimpleNamespace())
+    ctx.scope = Scope()
+
+    class ValueDriver(_Driver):
+        def find_elements(self, by, tag):
+            if tag == "form":
+                csrf = _El({"name": "csrf", "type": "hidden", "value": "csrf-abc"})
+                name = _El({"name": "name", "type": "text", "value": "Alice"})
+                return [_El({"action": ORIGIN + "/contact", "method": "post"},
+                            {"input": [csrf, name]})]
+            return super().find_elements(by, tag)
+
+    fake.driver = ValueDriver()
+    crawler = DynamicCrawler(max_pages=1, rate_limit=0, headless=True, ctx=ctx)
+    _endpoints, forms = crawler.run(ORIGIN + "/")
+    contact = next(f for f in forms if f["url"] == ORIGIN + "/contact")
+    assert contact["values"] == {"csrf": "csrf-abc", "name": "Alice"}

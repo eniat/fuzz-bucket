@@ -132,16 +132,24 @@ def _example_for(spec, schema, _depth=0):
     return "test"
 
 
-def _server_base(spec, base_url):
+def _server_base(spec, base_url, servers=None):
     """
-        Where requests go. --base-url wins; otherwise the first server URL
-        (OpenAPI 3) or host+basePath (Swagger 2) in the spec.
+        Where requests go. --base-url wins; otherwise use the first applicable
+        OpenAPI server, expanding its declared default variable values.
     """
     if base_url:
         return base_url.rstrip("/")
-    servers = spec.get("servers") or []
+    servers = spec.get("servers") if servers is None else servers
+    servers = servers or []
     if servers and isinstance(servers[0], dict) and servers[0].get("url"):
-        return str(servers[0]["url"]).rstrip("/")
+        server = servers[0]
+        url = str(server["url"])
+        for name, variable in (server.get("variables") or {}).items():
+            if isinstance(variable, dict) and "default" in variable:
+                url = url.replace("{" + name + "}", str(variable["default"]))
+        if "{" in url or "}" in url:
+            raise OpenAPIError("server URL contains an unresolved variable without a default")
+        return url.rstrip("/")
     host = spec.get("host")
     if host:
         scheme = (spec.get("schemes") or ["https"])[0]
@@ -222,7 +230,7 @@ def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
         raise OpenAPIError("spec has no paths")
 
     base = _server_base(spec, base_url)
-    if not base:
+    if not base and not base_url:
         raise OpenAPIError("no server URL in the spec; pass --base-url")
 
     allowed = {m.upper() for m in methods}
@@ -238,7 +246,13 @@ def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
                 continue
             raw_params = list(shared) + list(operation.get("parameters") or [])
             query, headers, cookies, path_values = _collect_params(spec, raw_params)
-            url = urljoin(base + "/", _fill_path(template, path_values).lstrip("/"))
+            operation_base = _server_base(
+                spec, base_url,
+                operation.get("servers") or item.get("servers") or spec.get("servers"),
+            )
+            if not operation_base:
+                operation_base = base
+            url = urljoin(operation_base + "/", _fill_path(template, path_values).lstrip("/"))
 
             json_body = _json_body(spec, operation) if method.upper() in ("POST", "PUT", "PATCH") else None
             body_params, body_values = [], {}
@@ -258,7 +272,7 @@ def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
                 body_values=body_values,
                 json_body=json_body,
             )
-            path_meta = {"base": base, "template": template, "values": path_values}
+            path_meta = {"base": operation_base, "template": template, "values": path_values}
             out.append((spec_obj, path_meta))
     if not out:
         raise OpenAPIError(f"no operations matched the allowed methods ({', '.join(sorted(allowed))})")

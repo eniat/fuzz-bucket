@@ -6,6 +6,35 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Crawled HTML forms now retain submitted control values, including hidden
+  fields, selected options, checked checkboxes/radio buttons, textareas and
+  submit controls. The static and Selenium crawlers preserve these values,
+  and the combined crawler merges them without discarding values already
+  captured. Active form probes and SQLi probes therefore change the selected
+  field while retaining the surrounding request context.
+- Boolean-blind SQLi now tests each eligible parameter independently and
+  attributes a confirmed finding to that parameter. Previously, multiple
+  parameters could be changed in the same true/false pair, making attribution
+  ambiguous.
+- Static crawling now validates each redirect hop against the original host
+  and configured crawl scope before following it. Out-of-scope redirects are
+  not requested.
+- `Retry-After` parsing now supports both delta-seconds and HTTP-date values.
+- OpenAPI server variables are expanded using their declared defaults, and
+  operation-level/path-level servers take precedence over the root server.
+
+### Validation notes
+- The Selenium browser extra is optional. Its normal test module is skipped
+  when Selenium is not installed; the form-value extraction path is also
+  covered with a Selenium-compatible test double.
+- HTTPS browser traffic is CONNECT-tunnelled. The proxy can enforce host scope
+  but cannot inspect encrypted URL paths, so custom path-based `--scope` and
+  `--exclude` rules are not guaranteed for browser-originated HTTPS requests.
+  Use static crawling or targeted requests when strict path-level enforcement
+  is required.
+
+
 ## [0.2.4] - 2026-12-15
 
 ### CI

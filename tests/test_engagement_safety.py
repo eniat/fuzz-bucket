@@ -48,6 +48,16 @@ class _H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         with LOCK:
             LOG.append(("GET", u.path, u.query, self.headers.get("User-Agent", "")))
+        if u.path == "/public/redirect-out":
+            self.send_response(302)
+            self.send_header("Location", "/admin/redirected")
+            self.end_headers()
+            return
+        if u.path == "/public/redirect-in":
+            self.send_response(302)
+            self.send_header("Location", "/public/landing")
+            self.end_headers()
+            return
         if u.path == "/":
             return self._send(HOME)
         if u.path == "/account":
@@ -241,3 +251,16 @@ def test_scope_judges_the_path_actually_requested():
     s = Scope(scope=["/about"])
     assert not s.allows_url("http://t/about/../../etc/passwd")
     assert s.allows_url("http://t/about/x/../team")
+
+
+def test_static_crawler_does_not_follow_out_of_scope_redirect(app, tmp_path):
+    _data, _code, log = _run(tmp_path, [f"{app}/public/redirect-out", "-c", "-m", "static",
+                                        "--checks", "xss", "--scope", "/public"])
+    assert ("GET", "/public/redirect-out") in [(r[0], r[1]) for r in log]
+    assert not any(r[1] == "/admin/redirected" for r in log)
+
+
+def test_static_crawler_follows_in_scope_redirect(app, tmp_path):
+    _data, _code, log = _run(tmp_path, [f"{app}/public/redirect-in", "-c", "-m", "static",
+                                        "--checks", "xss", "--scope", "/public"])
+    assert any(r[1] == "/public/landing" for r in log)

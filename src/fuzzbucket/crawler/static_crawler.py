@@ -11,8 +11,53 @@ from ..core.utility import get_cfg
 cfg = get_cfg()
 log = logging.getLogger(__name__)
 
+
+def _store_form_value(values, name, value):
+    """Retain repeated successful controls as a multi-value form field."""
+    if name not in values:
+        values[name] = value
+        return
+    previous = values[name]
+    previous_values = previous if isinstance(previous, list) else [previous]
+    new_values = value if isinstance(value, list) else [value]
+    values[name] = previous_values + new_values
+
+
 class StaticCrawler(BaseCrawler):
     name = "static"
+
+    def _request_scoped(self, method, url, *, origin, max_redirects=10, **kwargs):
+        """Send a crawler request while validating every redirect destination.
+
+        Requests follows redirects automatically by default, which can send a
+        request outside the engagement scope before the crawler sees the final
+        URL. Follow redirects manually and stop at the first disallowed hop.
+        """
+        current_method = method.upper()
+        current_url = url
+        request_kwargs = dict(kwargs)
+        for _ in range(max_redirects + 1):
+            request_kwargs["allow_redirects"] = False
+            request = getattr(self.session, "request", None)
+            if callable(request):
+                response = request(current_method, current_url, **request_kwargs)
+            else:  # small test doubles and compatible session wrappers
+                response = getattr(self.session, current_method.lower())(current_url, **request_kwargs)
+
+            location = response.headers.get("Location") if getattr(response, "headers", None) else None
+            if response.status_code not in (301, 302, 303, 307, 308) or not location:
+                return response
+
+            next_url = urljoin(response.url or current_url, location)
+            if urlparse(next_url).netloc.lower() != origin.lower() or not self.in_scope(next_url):
+                return response
+
+            if response.status_code == 303 or (response.status_code in (301, 302) and current_method == "POST"):
+                current_method = "GET"
+                request_kwargs.pop("data", None)
+                request_kwargs.pop("json", None)
+            current_url = next_url
+        return response
 
     def run(self, start_url, ctx= None):
         """
@@ -22,6 +67,7 @@ class StaticCrawler(BaseCrawler):
 
         endpoints_map: dict[tuple[str, str], set[str]] = {}
         forms_map: dict[tuple[str, str], set[str]] = {}
+        form_values_map: dict[tuple[str, str], dict] = {}
         submit_map: dict[tuple[str, str], set[str]] = {}
 
         # Extract domain from start
@@ -49,7 +95,8 @@ class StaticCrawler(BaseCrawler):
             if self.max_pages and pages_crawled >= self.max_pages:
                 break
             try:
-                response = self.session.get(current_url,timeout=cfg["http"]["crawl_get"])
+                response = self._request_scoped("GET", current_url, origin=domain,
+                                                timeout=cfg["http"]["crawl_get"])
             except requests.RequestException:
                 # On error requesting notify
                 log.debug("Request failed during crawl", exc_info=True)
@@ -73,7 +120,8 @@ class StaticCrawler(BaseCrawler):
                                                 self.login_password, self.login_path):
                         self.ctx.util.status("[*] Session looked logged out, re-logged in")
                         try:
-                            response = self.session.get(current_url, timeout=cfg["http"]["crawl_get"])
+                            response = self._request_scoped("GET", current_url, origin=domain,
+                                                            timeout=cfg["http"]["crawl_get"])
                             current_url = response.url or current_url
                         except requests.RequestException:
                             log.debug("Refetch after re-login failed", exc_info=True)
@@ -170,13 +218,49 @@ class StaticCrawler(BaseCrawler):
 
                 # Get clean identifiers
                 fields = []
-                for inp in form.find_all(['input', 'textarea', 'select']):
+                for inp in form.find_all(['input', 'textarea', 'select', 'button']):
                     identifier = self.ctx.util.extract_identifier(inp)
-                    if identifier:
-                        fields.append(identifier)
+                    if not identifier or inp.has_attr("disabled"):
+                        continue
+                    typ = (inp.get("type") or ("submit" if inp.name == "button" else "")).lower()
+                    if typ == "file":
+                        continue
+                    if typ in ("checkbox", "radio") and not inp.has_attr("checked"):
+                        continue
+                    fields.append(identifier)
 
-                # Get all input fields
-                forms_map.setdefault((form_path, method), set()).update(fields)
+                # Get all input fields and preserve their submitted values. The
+                # fuzzer must change one parameter without replacing unrelated
+                # hidden, CSRF, tenant, pagination, or workflow values.
+                form_key = (form_path, method)
+                forms_map.setdefault(form_key, set()).update(fields)
+                captured_values = form_values_map.setdefault(form_key, {})
+                for control in form.find_all(["input", "textarea", "select", "button"]):
+                    name = (control.get("name") or "").strip()
+                    if not name:
+                        continue
+                    typ = (control.get("type") or ("submit" if control.name == "button" else "")).lower()
+                    if typ in ("submit", "button", "image", "reset"):
+                        _store_form_value(captured_values, name, control.get("value") or control.get_text(" ", strip=True) or name)
+                        continue
+                    if typ == "file":
+                        continue
+                    if typ in ("checkbox", "radio") and not control.has_attr("checked"):
+                        continue
+                    if control.name == "textarea":
+                        value = control.text or ""
+                    elif control.name == "select":
+                        options = control.find_all("option")
+                        selected = [o for o in options if o.has_attr("selected")]
+                        chosen = selected or options[:1]
+                        vals = [(o.get("value") if o.has_attr("value") else o.get_text()) for o in chosen]
+                        if control.has_attr("multiple"):
+                            value = vals
+                        else:
+                            value = vals[0] if vals else ""
+                    else:
+                        value = control.get("value", "on" if typ in ("checkbox", "radio") else "")
+                    _store_form_value(captured_values, name, value)
                 # Buttons are not inputs worth injecting into
                 submit_map.setdefault((form_path, method), set()).update(
                     (b.get("name") or "").strip() for b in form.find_all(["input", "button"])
@@ -243,7 +327,8 @@ class StaticCrawler(BaseCrawler):
                                 payload.setdefault(sbn, sbv)
 
                             try:
-                                res = self.session.post(action_url, data=payload, allow_redirects=True, timeout=cfg["http"]["crawl_post"])
+                                res = self._request_scoped("POST", action_url, origin=domain,
+                                                           data=payload, timeout=cfg["http"]["crawl_post"])
 
                             except Exception:
                                 log.debug("Submitting form via POST failed: %s", action_url, exc_info=True)
@@ -306,7 +391,8 @@ class StaticCrawler(BaseCrawler):
 
         forms_list = [
             {"url": path, "method": method, "form_fields": sorted(list(fields)),
-             "submit_fields": sorted(submit_map.get((path, method), set()))}
+             "submit_fields": sorted(submit_map.get((path, method), set())),
+             "values": dict(form_values_map.get((path, method), {}))}
             for (path, method), fields in forms_map.items()
         ]
 

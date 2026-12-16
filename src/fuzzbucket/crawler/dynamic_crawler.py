@@ -11,6 +11,18 @@ from ..runtime import runstate
 cfg = get_cfg()
 log = logging.getLogger(__name__)
 
+
+def _store_form_value(values, name, value):
+    """Retain repeated successful controls as a multi-value form field."""
+    if name not in values:
+        values[name] = value
+        return
+    previous = values[name]
+    previous_values = previous if isinstance(previous, list) else [previous]
+    new_values = value if isinstance(value, list) else [value]
+    values[name] = previous_values + new_values
+
+
 class DynamicCrawler(BaseCrawler):
     name = "dynamic"
 
@@ -32,6 +44,7 @@ class DynamicCrawler(BaseCrawler):
 
         endpoints_map: dict[tuple[str, str], set[str]] = {}
         forms_map: dict[tuple[str, str], set[str]] = {}
+        form_values_map: dict[tuple[str, str], dict] = {}
         submit_map: dict[tuple[str, str], set[str]] = {}
 
         # Extract domain from start
@@ -174,15 +187,39 @@ class DynamicCrawler(BaseCrawler):
                         fpath += f"#{pa.fragment}"
 
                     fields = []
-                    for tag in ("input", "textarea", "select"):
+                    form_key = (fpath, method)
+                    captured_values = form_values_map.setdefault(form_key, {})
+                    for tag in ("input", "textarea", "select", "button"):
                         for el in form.find_elements(By.TAG_NAME, tag):
                             identifier = self.ctx.util.extract_identifier(el)
                             if identifier:
+                                typ = (el.get_attribute("type") or ("submit" if tag == "button" else "")).lower()
+                                if el.get_attribute("disabled"):
+                                    continue
+                                if tag == "input" and typ == "file":
+                                    continue
+                                if tag == "input" and typ in ("checkbox", "radio") and not el.get_attribute("checked"):
+                                    continue
                                 fields.append(identifier)
-                                if tag == "input" and (el.get_attribute("type") or "").lower() in ("submit", "button", "image", "reset"):
-                                    submit_map.setdefault((fpath, method), set()).add(identifier)
+                                if tag in ("input", "button") and typ in ("submit", "button", "image", "reset"):
+                                    submit_map.setdefault(form_key, set()).add(identifier)
+                                    submit_value = el.get_attribute("value") or getattr(el, "text", "") or identifier
+                                    _store_form_value(captured_values, identifier, submit_value)
+                                    continue
+                                value = el.get_attribute("value")
+                                if tag == "textarea":
+                                    value = getattr(el, "text", "") or value or ""
+                                elif tag == "select":
+                                    try:
+                                        selected = el.find_elements(By.CSS_SELECTOR, "option:checked")
+                                        values = [o.get_attribute("value") or o.text for o in selected]
+                                        value = values if el.get_attribute("multiple") else (values[0] if values else "")
+                                    except Exception:
+                                        value = value or ""
+                                if value is not None:
+                                    _store_form_value(captured_values, identifier, value)
 
-                    forms_map.setdefault((fpath, method), set()).update(fields)
+                    forms_map.setdefault(form_key, set()).update(fields)
 
                 pages_loaded += 1
 
@@ -206,7 +243,8 @@ class DynamicCrawler(BaseCrawler):
         ]
         forms_list = [
             {"url": path, "method": method, "form_fields": sorted(fields),
-             "submit_fields": sorted(submit_map.get((path, method), set()))}
+             "submit_fields": sorted(submit_map.get((path, method), set())),
+             "values": dict(form_values_map.get((path, method), {}))}
             for (path, method), fields in forms_map.items()
         ]
 

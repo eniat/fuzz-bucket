@@ -38,15 +38,25 @@ class BothCrawler:
         endpoints = [{"url": url, "method": meth, "params": sorted(list(params))}for (url, meth), params in e_map.items()]
 
         # merge retrieved forms
-        f_map: dict[tuple[str,str], set[str]] = {}
+        f_map: dict[tuple[str, str], set[str]] = {}
+        v_map: dict[tuple[str, str], dict] = {}
+        submit_map: dict[tuple[str, str], set[str]] = {}
 
         for src in (s_forms, d_forms):
             for form in src:
                 key = (form["url"], form["method"])
-
                 f_map.setdefault(key, set()).update(form.get("form_fields", []))
+                # Static values are generally more complete; dynamic values
+                # fill gaps without overwriting an already captured value.
+                values = v_map.setdefault(key, {})
+                for name, value in (form.get("values") or {}).items():
+                    values.setdefault(name, value)
+                submit_map.setdefault(key, set()).update(form.get("submit_fields", []))
 
-        forms = [{"url": url, "method": meth, "form_fields": sorted(list(forms))}for (url, meth), forms in f_map.items()]
+        forms = [{"url": url, "method": meth, "form_fields": sorted(list(fields)),
+                  "submit_fields": sorted(submit_map.get((url, meth), set())),
+                  "values": dict(v_map.get((url, meth), {}))}
+                 for (url, meth), fields in f_map.items()]
 
         return endpoints, forms
 

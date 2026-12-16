@@ -1,4 +1,5 @@
 import logging
+from email.utils import parsedate_to_datetime
 import threading
 import time
 from urllib.parse import urlparse
@@ -178,7 +179,7 @@ _CONFIG = {
 
 def _retry_after_seconds(response):
     """
-        Parse a Retry-After header. Only plain second counts are honoured.
+        Parse Retry-After as either delta-seconds or an HTTP-date.
     """
     raw = (response.headers.get("Retry-After") or "").strip()
     if not raw:
@@ -186,6 +187,13 @@ def _retry_after_seconds(response):
     try:
         return max(0.0, float(int(raw)))
     except (TypeError, ValueError):
+        pass
+    try:
+        retry_at = parsedate_to_datetime(raw)
+        if retry_at.tzinfo is None:
+            return None
+        return max(0.0, retry_at.timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

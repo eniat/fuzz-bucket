@@ -124,96 +124,79 @@ class BlindSQLiFuzzer(AbstractFuzzer):
             allowed = set(targ.get("fuzz_targets") or [])
             vals = targ.get("values") or {}
 
-            for true_cond, false_cond in self.bool_pairs:
-                # If bail on first then bail
-                if self.bail_event and self.bail_event.is_set():
-                    break
+            # Test one parameter per true/false pair. Mutating every eligible
+            # field in the same request can create a boolean difference but
+            # cannot attribute it to a specific parameter.
+            for target in sorted(allowed):
+                for true_cond, false_cond in self.bool_pairs:
+                    if self.bail_event and self.bail_event.is_set():
+                        break
 
-                pair_id = f"{true_cond}|||{false_cond}"
-                f_key = tuple(sorted(fields))
-                b_key_t = ("BOOL", method, url, f_key, pair_id, "T")
-                b_key_f = ("BOOL", method, url, f_key, pair_id, "F")
+                    pair_id = f"{target}|||{true_cond}|||{false_cond}"
+                    f_key = tuple(sorted(fields))
+                    b_key_t = ("BOOL", method, url, f_key, pair_id, "T")
+                    b_key_f = ("BOOL", method, url, f_key, pair_id, "F")
 
-                do_true = b_key_t not in b_seen
-                do_false = b_key_f not in b_seen
-                if do_true:
-                    b_seen.add(b_key_t)
-                if do_false:
-                    b_seen.add(b_key_f)
-
-                if method == "POST":
-                    # POST form fuzzing
-                    data_true = {}
-                    data_false = {}
-
-                    for field in fields:
-                        # Inject into target fields; others keep their captured value
-                        if field in allowed:
-                            data_true[field] = "1" + true_cond
-                            data_false[field] = "1" + false_cond
-
-                        else:
-                            data_true[field] = vals.get(field, "1")
-                            data_false[field] = vals.get(field, "1")
-
-                    data_true = self.ctx.util.auto_submits(base_text, data_true)
-                    data_false = self.ctx.util.auto_submits(base_text, data_false)
+                    do_true = b_key_t not in b_seen
+                    do_false = b_key_f not in b_seen
                     if do_true:
-                        bool_batch.append((
-                            "POST", url, {"headers": self.headers, "data": data_true,
-                             "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
-                            {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "POST",
-                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "targets": ",".join(sorted(allowed))}
-                        ))
+                        b_seen.add(b_key_t)
                     if do_false:
-                        bool_batch.append((
-                            "POST", url, {"headers": self.headers, "data": data_false,
-                             "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
-                            {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "POST",
-                             "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "targets": ",".join(sorted(allowed))}
-                        ))
+                        b_seen.add(b_key_f)
 
-                else:
-                    # GET form fuzzing
-                    params_true = {}
-                    params_false = {}
+                    if method == "POST":
+                        data_true = {field: ("1" + true_cond if field == target else vals.get(field, "1"))
+                                     for field in fields}
+                        data_false = {field: ("1" + false_cond if field == target else vals.get(field, "1"))
+                                      for field in fields}
+                        data_true = self.ctx.util.auto_submits(base_text, data_true)
+                        data_false = self.ctx.util.auto_submits(base_text, data_false)
+                        if do_true:
+                            bool_batch.append((
+                                "POST", url, {"headers": self.headers, "data": data_true,
+                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
+                                {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "POST",
+                                 "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "target": target}
+                            ))
+                        if do_false:
+                            bool_batch.append((
+                                "POST", url, {"headers": self.headers, "data": data_false,
+                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"]},
+                                {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "POST",
+                                 "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "target": target}
+                            ))
+                    else:
+                        params_true = {field: ("1" + true_cond if field == target else vals.get(field, "1"))
+                                       for field in fields}
+                        params_false = {field: ("1" + false_cond if field == target else vals.get(field, "1"))
+                                        for field in fields}
+                        params_true = self.ctx.util.auto_submits(base_text, params_true)
+                        params_false = self.ctx.util.auto_submits(base_text, params_false)
 
-                    for field in fields:
-                        # Inject into target fields; others keep their captured value
-                        if field in allowed:
-                            params_true[field] = "1" + true_cond
-                            params_false[field] = "1" + false_cond
+                        log_params_t = [f"{k}={quote(str(value), safe='')}"
+                                        for k, values in params_true.items()
+                                        for value in (values if isinstance(values, (list, tuple)) else [values])]
+                        log_params_f = [f"{k}={quote(str(value), safe='')}"
+                                        for k, values in params_false.items()
+                                        for value in (values if isinstance(values, (list, tuple)) else [values])]
+                        separator = "&" if "?" in url else "?"
+                        full_url_t = f"{url}{separator}{'&'.join(log_params_t)}"
+                        full_url_f = f"{url}{separator}{'&'.join(log_params_f)}"
 
-                        else:
-                            params_true[field] = vals.get(field, "1")
-                            params_false[field] = vals.get(field, "1")
-
-                    params_true = self.ctx.util.auto_submits(base_text, params_true)
-                    params_false = self.ctx.util.auto_submits(base_text, params_false)
-
-                    # Contruct GET requests
-                    log_params_t = [f"{k}={quote(str(v), safe='')}" for k, v in params_true.items()]
-                    log_params_f = [f"{k}={quote(str(v), safe='')}" for k, v in params_false.items()]
-
-                    separator = "&" if "?" in url else "?"
-
-                    full_url_t = f"{url}{separator}{'&'.join(log_params_t)}"
-                    full_url_f = f"{url}{separator}{'&'.join(log_params_f)}"
-
-                    if do_true:
-                        bool_batch.append((
-                            "GET", url, {"headers": self.headers, "params": params_true,
-                             "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
-                            {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "GET",
-                             "url": full_url_t, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "targets": ",".join(sorted(allowed))}
-                        ))
-                    if do_false:
-                        bool_batch.append((
-                            "GET", url,{"headers": self.headers, "params": params_false,
-                             "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
-                            {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "GET",
-                             "url": full_url_f, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "targets": ",".join(sorted(allowed))}
-                        ))
+                        if do_true:
+                            bool_batch.append((
+                                "GET", url, {"headers": self.headers, "params": params_true,
+                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
+                                {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "GET",
+                                 "url": full_url_t, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "target": target}
+                            ))
+                        if do_false:
+                            bool_batch.append((
+                                "GET", url, {"headers": self.headers, "params": params_false,
+                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
+                                {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "GET",
+                                 "url": full_url_f, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "target": target}
+                            ))
 
         bool_findings = self.run_batch(bool_batch, concurrency=self.cfg["concurrency"]["max_workers"])
 
@@ -410,7 +393,8 @@ class BlindSQLiFuzzer(AbstractFuzzer):
         cond_str = meta.get("cond", "")
 
         # Store bools then check when we have both
-        key = (method, raw_url, fields, pair_id)
+        target = meta.get("target")
+        key = (method, raw_url, fields, target, pair_id)
         slot = self.precheck_bools.setdefault(key, {})
         slot[kind] = {"body": body, "status": status_c, "url": fin_url, "cond": cond_str}
 
@@ -435,7 +419,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
             if true["status"] != false["status"] or size_ok:
 
                 page_key = (true["url"] or fin_url).split("?", 1)[0].split("#", 1)[0]
-                results_key = (page_key, "blind_sql_boolean", "sqli_blind")
+                results_key = (page_key, "blind_sql_boolean", "sqli_blind", target)
                 payload_used = f'TRUE:{true["cond"]} | FALSE:{false["cond"]}'
 
                 find = self.vulnerable_forms.get(results_key)
@@ -444,7 +428,7 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                         type="sqli_blind",
                         url=page_key,
                         method=method,
-                        param=meta.get("targets") or None,
+                        param=target,
                         payload=payload_used,
                         indicator="blind_sql_boolean",
                         status_code=true["status"],
