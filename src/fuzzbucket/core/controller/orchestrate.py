@@ -267,6 +267,9 @@ def run(args):
         args.start_url = getattr(args, "base_url", None) or args.openapi
 
     throttle.configure(cfg, headers=headers, cookies=cookies)
+    # Every session follows redirects only while they stay on the same host
+    # and inside --scope/--exclude/the denylist
+    throttle.set_redirect_guard(throttle.scope_redirect_guard(app_ctx.scope))
     report.set_redaction(not getattr(args, "no_redact", False))
 
     console.configure(

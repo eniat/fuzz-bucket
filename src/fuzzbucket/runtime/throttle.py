@@ -1,8 +1,8 @@
 import logging
-from email.utils import parsedate_to_datetime
 import threading
 import time
-from urllib.parse import urlparse
+from email.utils import parsedate_to_datetime
+from urllib.parse import urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -166,6 +166,7 @@ def set_audit_log(path):
                 _AUDIT["fh"] = None
 
 _CONFIG = {
+    "redirect_guard": None,
     "retries": 0,
     "backoff": 0.3,
     "honor_retry_after": True,
@@ -315,6 +316,8 @@ def configure(cfg, headers=None, cookies=None):
     LIMITER = RateLimiter(min_interval=interval, penalty_cap=penalty_cap)
     STATS = Stats()
 
+    # A new run starts with no redirect policy until the controller sets one
+    _CONFIG["redirect_guard"] = None
     _CONFIG["retries"] = max(0, int(rate.get("retries", 0) or 0))
     _CONFIG["backoff"] = max(0.0, float(rate.get("retry_backoff_seconds", 0.3) or 0.3))
     _CONFIG["honor_retry_after"] = bool(rate.get("honor_retry_after", True))
@@ -346,6 +349,50 @@ def configure(cfg, headers=None, cookies=None):
     return LIMITER
 
 
+def scope_redirect_guard(scope):
+    """
+        Redirect policy for a run: a hop is followed only if it stays on the
+        host that sent it and the destination passes the scope gate (--scope,
+        --exclude and the built-in denylist). Each hop is checked against the
+        one before it, so a chain can never leave the host it started on.
+    """
+    def allow(source_url, target_url):
+        src = (urlparse(source_url or "").hostname or "").lower()
+        dst = (urlparse(target_url or "").hostname or "").lower()
+        if not dst or dst != src:
+            return False
+        return scope.allows_url(target_url) if scope is not None else True
+    return allow
+
+
+def set_redirect_guard(guard):
+    """
+        Install (or clear, with None) the run's redirect policy. guard is
+        called as guard(source_url, target_url) for every redirect hop that
+        any session built here would follow; False stops at that hop and the
+        caller gets the 3xx response itself.
+    """
+    _CONFIG["redirect_guard"] = guard
+
+
+class ScopedSession(requests.Session):
+    """
+        A Session whose automatic redirects obey the run's redirect guard, so
+        no request (baseline, probe, revisit, mining, login, active check)
+        can be redirected out of scope by the target.
+    """
+
+    def get_redirect_target(self, resp):
+        target = super().get_redirect_target(resp)
+        guard = _CONFIG.get("redirect_guard")
+        if target and guard is not None:
+            destination = urljoin(resp.url, target)
+            if not guard(resp.url, destination):
+                log.info("Not following out-of-scope redirect %s -> %s", resp.url, destination)
+                return None
+        return target
+
+
 def build_session(pool_size=None, block=False):
     """
         Create a requests Session with the throttled adapter mounted.
@@ -356,7 +403,7 @@ def build_session(pool_size=None, block=False):
     size = int(pool_size or _CONFIG.get("pool_size", 10) or 10)
     size = max(1, size)
 
-    session = requests.Session()
+    session = ScopedSession()
     adapter = ThrottledHTTPAdapter(
         pool_connections=size,
         pool_maxsize=size,

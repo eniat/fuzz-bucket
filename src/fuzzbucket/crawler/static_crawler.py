@@ -220,13 +220,13 @@ class StaticCrawler(BaseCrawler):
                 fields = []
                 for inp in form.find_all(['input', 'textarea', 'select', 'button']):
                     identifier = self.ctx.util.extract_identifier(inp)
-                    if not identifier or inp.has_attr("disabled"):
+                    if not identifier:
                         continue
                     typ = (inp.get("type") or ("submit" if inp.name == "button" else "")).lower()
                     if typ == "file":
                         continue
-                    if typ in ("checkbox", "radio") and not inp.has_attr("checked"):
-                        continue
+                    # Unchecked and disabled controls stay fuzz targets: the
+                    # server may still read them even if a browser omits them
                     fields.append(identifier)
 
                 # Get all input fields and preserve their submitted values. The
@@ -235,6 +235,10 @@ class StaticCrawler(BaseCrawler):
                 form_key = (form_path, method)
                 forms_map.setdefault(form_key, set()).update(fields)
                 captured_values = form_values_map.setdefault(form_key, {})
+                # Unchecked/disabled controls are not sent by a browser, but the
+                # fuzzer still sends every field, so give them a real value of
+                # their own instead of "1" when nothing better was captured
+                fallback_values = {}
                 for control in form.find_all(["input", "textarea", "select", "button"]):
                     name = (control.get("name") or "").strip()
                     if not name:
@@ -245,7 +249,8 @@ class StaticCrawler(BaseCrawler):
                         continue
                     if typ == "file":
                         continue
-                    if typ in ("checkbox", "radio") and not control.has_attr("checked"):
+                    if control.has_attr("disabled") or (typ in ("checkbox", "radio") and not control.has_attr("checked")):
+                        fallback_values.setdefault(name, control.get("value", "on" if typ in ("checkbox", "radio") else ""))
                         continue
                     if control.name == "textarea":
                         value = control.text or ""
@@ -261,6 +266,8 @@ class StaticCrawler(BaseCrawler):
                     else:
                         value = control.get("value", "on" if typ in ("checkbox", "radio") else "")
                     _store_form_value(captured_values, name, value)
+                for name, value in fallback_values.items():
+                    captured_values.setdefault(name, value)
                 # Buttons are not inputs worth injecting into
                 submit_map.setdefault((form_path, method), set()).update(
                     (b.get("name") or "").strip() for b in form.find_all(["input", "button"])

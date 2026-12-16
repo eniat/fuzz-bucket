@@ -1,9 +1,8 @@
 import logging
 import re
 from html import unescape
-from urllib.parse import quote
 
-from ..core.utility import get_cfg
+from ..core.utility import get_cfg, query_string
 from ..runtime.ports import DeteService
 
 cfg = get_cfg()
@@ -49,10 +48,9 @@ def _error_signatures(body):
 def _send_get(session, url, fields, fuzz_field, inject, headers, values):
     """ One GET with `inject` in the fuzzed fields, others at their value/1. """
     vals = values or {}
-    params = [f"{f}=" + (quote(inject, safe="") if f in fuzz_field
-                         else quote(str(vals.get(f, "1")), safe="")) for f in fields]
+    params = {f: (inject if f in fuzz_field else vals.get(f, "1")) for f in fields}
     sep = "&" if "?" in url else "?"
-    full = f"{url}{sep}{'&'.join(params)}"
+    full = f"{url}{sep}{query_string(params)}"
     res = session.get(full, headers=headers, timeout=cfg["http"]["timeout_get_seconds"],
                       allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
     return res.text or "", res.status_code
@@ -190,10 +188,9 @@ def probe_reflexivity(session, url, method, fields, fuzz_field, token, headers, 
             res = session.post(url, data=data, headers=headers, timeout=cfg["http"]["timeout_get_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
 
         else:
-            params = [f"{f}={quote(probe, safe='')}" if f in fuzz_field
-                      else f"{f}=" + quote(str((values or {}).get(f, "test")), safe="") for f in fields]
+            params = {f: (probe if f in fuzz_field else (values or {}).get(f, "test")) for f in fields}
             separator = "&" if "?" in url else "?"
-            full_url = f"{url}{separator}{'&'.join(params)}"
+            full_url = f"{url}{separator}{query_string(params)}"
 
             res = session.get(full_url, headers=headers, timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
 

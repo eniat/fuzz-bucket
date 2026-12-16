@@ -213,6 +213,7 @@ Each finding carries a confidence tier (confirmed / firm / tentative), the param
 - `--exclude REGEX` extra denylist on top of the built-in one (repeatable).
 - `--allow REGEX` re-permit something the denylist blocks (e.g. a delete endpoint you are authorised to test). It only re-permits denylist blocks; it cannot widen `--scope`, so a URL outside the allowlist stays out even if `--allow` matches it.
 - An invalid regex in any of these stops the run before any request is sent (exit `2`).
+- Redirects are held to the same rules: any request follows a redirect only while it stays on the same host and inside `--scope`/`--exclude`/the denylist, otherwise it stops at the 3xx.
 - The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. The active checks (cmdi/SSTI/open redirect/CRLF) and OOB run over crawled POST form bodies as well as GET query parameters, under the same gate. `--safe` stops crawler POSTs entirely, active checks included.
 - `--checks all` includes stored-XSS testing, which leaves payloads in the target's stored content. A notice says so at the start; leave `xss-stored` out for a read-only scan.
 - The browser (dynamic crawl, DOM XSS) is forced through a local filtering proxy, so its traffic gets the same scope, denylist, rate limit, audit log and `--proxy` as the rest of the tool.

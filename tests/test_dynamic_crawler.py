@@ -172,3 +172,27 @@ def test_dynamic_crawler_preserves_control_values(monkeypatch):
     _endpoints, forms = crawler.run(ORIGIN + "/")
     contact = next(f for f in forms if f["url"] == ORIGIN + "/contact")
     assert contact["values"] == {"csrf": "csrf-abc", "name": "Alice"}
+
+
+def test_dynamic_crawler_keeps_unchecked_and_disabled_controls_as_targets(monkeypatch):
+    fake = _Browser()
+    monkeypatch.setattr(browser_mod, "start_browser", lambda *a, **k: fake)
+    ctx = controller.build_ctx(SimpleNamespace())
+    ctx.scope = Scope()
+
+    class ValueDriver(_Driver):
+        def find_elements(self, by, tag):
+            if tag == "form":
+                asc = _El({"name": "sort", "type": "radio", "value": "asc"})
+                desc = _El({"name": "sort", "type": "radio", "value": "desc"})
+                page = _El({"name": "page", "type": "text", "value": "2", "disabled": "true"})
+                return [_El({"action": ORIGIN + "/list", "method": "get"},
+                            {"input": [asc, desc, page]})]
+            return super().find_elements(by, tag)
+
+    fake.driver = ValueDriver()
+    crawler = DynamicCrawler(max_pages=1, rate_limit=0, headless=True, ctx=ctx)
+    _endpoints, forms = crawler.run(ORIGIN + "/")
+    listing = next(f for f in forms if f["url"] == ORIGIN + "/list")
+    assert listing["form_fields"] == ["page", "sort"]
+    assert listing["values"] == {"sort": "asc", "page": "2"}

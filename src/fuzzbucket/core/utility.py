@@ -4,7 +4,7 @@ import posixpath
 import re
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import yaml
 from bs4 import BeautifulSoup
@@ -466,6 +466,20 @@ def _canary_core(payload, token):
 
     # plain
     return striped + ';window.__XSS_CANARY__="' + token + '";'
+
+def query_string(params, quote_keys=False):
+    """
+        Encode a {name: value} mapping as a query string. A list or tuple value
+        (multi-select, repeated checkbox) becomes one name=value pair per item,
+        the same way requests encodes it, instead of the str() of the list
+    """
+    pairs = []
+    for name, value in params.items():
+        key = quote(str(name), safe="") if quote_keys else name
+        for item in (value if isinstance(value, (list, tuple)) else [value]):
+            pairs.append(f"{key}={quote(str(item), safe='')}")
+    return "&".join(pairs)
+
 
 def extract_identifier(el):
     """

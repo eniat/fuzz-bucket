@@ -53,6 +53,15 @@ class _H(BaseHTTPRequestHandler):
             self.send_header("Location", "/admin/redirected")
             self.end_headers()
             return
+        if u.path in ("/public/jump", "/public/away", "/public/hop"):
+            port = self.server.server_address[1]
+            dest = {"/public/jump": "/admin/redirected",
+                    "/public/away": f"http://localhost:{port}/public/offhost",
+                    "/public/hop": "/public/landing"}[u.path]
+            self.send_response(302)
+            self.send_header("Location", dest)
+            self.end_headers()
+            return
         if u.path == "/public/redirect-in":
             self.send_response(302)
             self.send_header("Location", "/public/landing")
@@ -264,3 +273,47 @@ def test_static_crawler_follows_in_scope_redirect(app, tmp_path):
     _data, _code, log = _run(tmp_path, [f"{app}/public/redirect-in", "-c", "-m", "static",
                                         "--checks", "xss", "--scope", "/public"])
     assert any(r[1] == "/public/landing" for r in log)
+
+
+def test_targeted_requests_never_follow_redirect_out_of_scope(app, tmp_path):
+    # Targeted mode: baselines, probes and active checks all follow redirects,
+    # none of them may reach a path outside --scope
+    _data, _code, log = _run(tmp_path, [f"{app}/public/jump?id=1", "--checks", "all", "--scope", "/public"])
+    assert any(r[1] == "/public/jump" for r in log)
+    assert not any(r[1] == "/admin/redirected" for r in log)
+
+
+def test_targeted_requests_never_follow_redirect_to_another_host(app, tmp_path):
+    # localhost is the same server under another host name, so a followed
+    # off-host redirect would show up in the log
+    _data, _code, log = _run(tmp_path, [f"{app}/public/away?id=1", "--checks", "all"])
+    assert any(r[1] == "/public/away" for r in log)
+    assert not any(r[1] == "/public/offhost" for r in log)
+
+
+def test_targeted_requests_still_follow_in_scope_redirect(app, tmp_path):
+    _data, _code, log = _run(tmp_path, [f"{app}/public/hop?id=1", "--checks", "all", "--scope", "/public"])
+    assert any(r[1] == "/public/landing" for r in log)
+
+
+def test_session_redirect_guard_stops_at_the_blocked_hop(app):
+    from fuzzbucket.core.scope import Scope
+    from fuzzbucket.runtime import throttle
+
+    throttle.configure({})
+    try:
+        throttle.set_redirect_guard(throttle.scope_redirect_guard(Scope(scope=["/public"])))
+        res = throttle.build_session().get(f"{app}/public/redirect-out", timeout=5)
+        # The 3xx comes back to the caller instead of the out-of-scope page
+        assert res.status_code == 302
+        assert res.headers["Location"] == "/admin/redirected"
+        assert throttle.build_session().get(f"{app}/public/redirect-in", timeout=5).status_code == 200
+        # The denylist applies to redirect targets too
+        guard = throttle.scope_redirect_guard(Scope())
+        assert not guard("http://t/a", "http://t/logout")
+        assert guard("http://t/a", "https://t/b")
+        assert not guard("http://t/a", "http://evil.test/b")
+    finally:
+        throttle.configure({})
+    # configure() starts every run without a policy
+    assert throttle._CONFIG["redirect_guard"] is None

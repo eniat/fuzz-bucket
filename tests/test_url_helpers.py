@@ -61,3 +61,29 @@ def test_fuzz_all_fields_override_skips_nothing():
 def test_fuzzable_field_rejects_empty():
     assert not utility.is_fuzzable_field("")
     assert not utility.is_fuzzable_field(None)
+
+
+def test_query_string_expands_multi_value_fields():
+    from fuzzbucket.core.utility import query_string
+
+    # A multi-select or repeated checkbox is sent as repeated keys, never as
+    # the str() of a Python list
+    assert query_string({"tags": ["a", "b"], "q": "x' y"}) == "tags=a&tags=b&q=x%27%20y"
+    assert query_string({"id": 1}) == "id=1"
+    assert query_string({"a b": "FUZZ"}, quote_keys=True) == "a%20b=FUZZ"
+
+
+def test_reactivity_get_probe_sends_multi_value_fields_as_repeated_keys():
+    from fuzzbucket.core.probes import _send_get
+
+    class Session:
+        def __init__(self):
+            self.urls = []
+
+        def get(self, url, **kwargs):
+            self.urls.append(url)
+            return type("R", (), {"text": "", "status_code": 200})()
+
+    s = Session()
+    _send_get(s, "http://t/multi", ["tags", "q"], {"q"}, "2", {}, {"tags": ["a", "b"]})
+    assert s.urls == ["http://t/multi?tags=a&tags=b&q=2"]

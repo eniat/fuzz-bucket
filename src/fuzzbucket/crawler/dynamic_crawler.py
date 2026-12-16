@@ -189,18 +189,21 @@ class DynamicCrawler(BaseCrawler):
                     fields = []
                     form_key = (fpath, method)
                     captured_values = form_values_map.setdefault(form_key, {})
+                    # Unchecked/disabled controls stay fuzz targets with a value
+                    # of their own, used only when nothing better was captured
+                    fallback_values = {}
                     for tag in ("input", "textarea", "select", "button"):
                         for el in form.find_elements(By.TAG_NAME, tag):
                             identifier = self.ctx.util.extract_identifier(el)
                             if identifier:
                                 typ = (el.get_attribute("type") or ("submit" if tag == "button" else "")).lower()
-                                if el.get_attribute("disabled"):
-                                    continue
                                 if tag == "input" and typ == "file":
                                     continue
-                                if tag == "input" and typ in ("checkbox", "radio") and not el.get_attribute("checked"):
-                                    continue
                                 fields.append(identifier)
+                                if el.get_attribute("disabled") or (
+                                        tag == "input" and typ in ("checkbox", "radio") and not el.get_attribute("checked")):
+                                    fallback_values.setdefault(identifier, el.get_attribute("value") or "on")
+                                    continue
                                 if tag in ("input", "button") and typ in ("submit", "button", "image", "reset"):
                                     submit_map.setdefault(form_key, set()).add(identifier)
                                     submit_value = el.get_attribute("value") or getattr(el, "text", "") or identifier
@@ -219,6 +222,8 @@ class DynamicCrawler(BaseCrawler):
                                 if value is not None:
                                     _store_form_value(captured_values, identifier, value)
 
+                    for name, value in fallback_values.items():
+                        captured_values.setdefault(name, value)
                     forms_map.setdefault(form_key, set()).update(fields)
 
                 pages_loaded += 1

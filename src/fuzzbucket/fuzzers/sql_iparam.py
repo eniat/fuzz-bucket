@@ -1,8 +1,9 @@
 import logging
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..core.utility import query_string
 from ..runtime.context import AppContext
 from . import sqli_verify
 
@@ -159,9 +160,8 @@ class ParamSQLFuzzer(AbstractFuzzer):
                         params = self.ctx.util.auto_submits(base_text, params)
 
                         # Contruct GET requests
-                        log_params = [f"{k}={quote(str(v), safe='')}" for k, v in params.items()]
                         separator = "&" if "?" in url else "?"
-                        full_url = f"{url}{separator}{'&'.join(log_params)}"
+                        full_url = f"{url}{separator}{query_string(params)}"
 
                         meta = {
                             "url": full_url, "method": "GET", "target": target, "payload": raw,

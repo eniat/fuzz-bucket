@@ -25,7 +25,7 @@ def test_boolean_blind_probes_one_parameter_at_a_time(monkeypatch):
     batch = captured["batch"]
     assert batch
     # Each true/false pair must mutate exactly one candidate parameter.
-    for method, _url, kwargs, meta in batch:
+    for _method, _url, kwargs, meta in batch:
         params = kwargs.get("params") or kwargs.get("data")
         target = meta["target"]
         assert target in {"id", "category"}

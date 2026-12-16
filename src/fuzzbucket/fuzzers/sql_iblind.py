@@ -1,8 +1,9 @@
 import logging
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..core.utility import query_string
 from ..runtime import runstate
 from ..runtime.context import AppContext
 from ..runtime.throttle import net_elapsed_ms
@@ -173,15 +174,9 @@ class BlindSQLiFuzzer(AbstractFuzzer):
                         params_true = self.ctx.util.auto_submits(base_text, params_true)
                         params_false = self.ctx.util.auto_submits(base_text, params_false)
 
-                        log_params_t = [f"{k}={quote(str(value), safe='')}"
-                                        for k, values in params_true.items()
-                                        for value in (values if isinstance(values, (list, tuple)) else [values])]
-                        log_params_f = [f"{k}={quote(str(value), safe='')}"
-                                        for k, values in params_false.items()
-                                        for value in (values if isinstance(values, (list, tuple)) else [values])]
                         separator = "&" if "?" in url else "?"
-                        full_url_t = f"{url}{separator}{'&'.join(log_params_t)}"
-                        full_url_f = f"{url}{separator}{'&'.join(log_params_f)}"
+                        full_url_t = f"{url}{separator}{query_string(params_true)}"
+                        full_url_f = f"{url}{separator}{query_string(params_false)}"
 
                         if do_true:
                             bool_batch.append((

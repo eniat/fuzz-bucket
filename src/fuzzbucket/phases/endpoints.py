@@ -2,9 +2,10 @@ import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import PurePosixPath
-from urllib.parse import quote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
+from ..core.utility import query_string
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
 from ..runtime import console
 
@@ -25,9 +26,8 @@ def _per_param_urls(full_url, params, endpo, util):
         targets = [p for p in params if util.is_fuzzable_field(p)]
     out = []
     for target in targets:
-        query = "&".join(
-            f"{quote(str(p), safe='')}=" + ("FUZZ" if p == target else quote(str(vals.get(p, "1")), safe=""))
-            for p in params)
+        query = query_string({p: ("FUZZ" if p == target else vals.get(p, "1")) for p in params},
+                             quote_keys=True)
         out.append((target, f"{full_url}?{query}" if "?" not in full_url else f"{full_url}&{query}"))
     return out
 

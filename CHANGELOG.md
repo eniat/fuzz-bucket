@@ -12,14 +12,23 @@ use [semantic versioning](https://semver.org/).
   submit controls. The static and Selenium crawlers preserve these values,
   and the combined crawler merges them without discarding values already
   captured. Active form probes and SQLi probes therefore change the selected
-  field while retaining the surrounding request context.
+  field while retaining the surrounding request context. Unchecked
+  checkboxes/radio buttons and disabled controls are still fuzzed as
+  injection points (the server may read them even if a browser omits them)
+  and are sent with their own value instead of `1` when not the target.
+- Multi-value fields (multi-selects, repeated checkboxes) are sent as repeated
+  keys in hand-built GET URLs (reactivity and XSS probes, endpoint URLs,
+  reported SQLi evidence) instead of the `str()` of a Python list.
 - Boolean-blind SQLi now tests each eligible parameter independently and
   attributes a confirmed finding to that parameter. Previously, multiple
   parameters could be changed in the same true/false pair, making attribution
   ambiguous.
-- Static crawling now validates each redirect hop against the original host
-  and configured crawl scope before following it. Out-of-scope redirects are
-  not requested.
+- Redirects are scope-checked for every request, not just the static
+  crawler. All sessions now follow a redirect hop only if it stays on the host
+  that sent it and passes `--scope`, `--exclude` and the built-in denylist;
+  otherwise the 3xx itself is returned. This covers baselines, reactivity and
+  XSS probes, stored XSS submit and revisit, form revisits, `--mine` fetches,
+  login and the active checks.
 - `Retry-After` parsing now supports both delta-seconds and HTTP-date values.
 - OpenAPI server variables are expanded using their declared defaults, and
   operation-level/path-level servers take precedence over the root server.

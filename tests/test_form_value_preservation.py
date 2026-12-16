@@ -63,13 +63,13 @@ def test_static_crawler_preserves_hidden_textarea_and_select_values():
     crawler.session = Session()
     _endpoints, forms = crawler.run("http://app.test/")
     form = next(f for f in forms if f["url"] == "http://app.test/search")
-    assert "inactive" not in form["form_fields"]
+    # An unchecked checkbox is still a fuzz target, sent with its own value
+    assert "inactive" in form["form_fields"]
     assert form["values"] == {
         "csrf": "token-xyz", "query": "original query",
         "description": "original description", "region": "au", "active": ["yes", "also-yes"],
-        "submit": "Search", "action": "apply",
+        "submit": "Search", "action": "apply", "inactive": "no",
     }
-    assert "inactive" not in form["values"]
     assert form["submit_fields"] == ["action", "submit"]
 
 
@@ -206,3 +206,38 @@ def test_dynamic_crawler_preserves_form_values_without_selenium_install(monkeypa
     _endpoints, forms = crawler.run("http://app.test/")
     found = next(f for f in forms if f["url"] == "http://app.test/profile")
     assert found["values"] == {"csrf": "token-dyn", "display_name": "Alice", "save": "Update"}
+
+
+def test_static_crawler_keeps_unchecked_radio_and_disabled_fields_as_targets():
+    from types import SimpleNamespace
+
+    from fuzzbucket.core import controller
+    from fuzzbucket.core.scope import Scope
+    from fuzzbucket.crawler.static_crawler import StaticCrawler
+
+    html = """<html><body><form method='get' action='/list'>
+      <input type='radio' name='sort' value='asc'>
+      <input type='radio' name='sort' value='desc'>
+      <input type='text' name='page' value='2' disabled>
+      <input type='file' name='upload'>
+    </form></body></html>"""
+    ctx = controller.build_ctx(SimpleNamespace())
+    ctx.scope = Scope()
+    crawler = StaticCrawler(max_pages=1, rate_limit=0, ctx=ctx)
+
+    class Response:
+        status_code = 200
+        url = "http://app.test/"
+        text = html
+        headers = {"Content-Type": "text/html"}
+
+    class Session:
+        def get(self, *args, **kwargs):
+            return Response()
+
+    crawler.session = Session()
+    _endpoints, forms = crawler.run("http://app.test/")
+    form = next(f for f in forms if f["url"] == "http://app.test/list")
+    assert form["form_fields"] == ["page", "sort"]
+    # First radio's value stands in for the group; file inputs are never targets
+    assert form["values"] == {"sort": "asc", "page": "2"}
