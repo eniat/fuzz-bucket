@@ -17,18 +17,18 @@ A four-tier vulnerable target: 52 documented vulnerabilities across 7 classes, p
 | sqli | 9 | 0 | 0 | 1.0 | 1.0 | 1.0 |
 | ssti | 4 | 0 | 0 | 1.0 | 1.0 | 1.0 |
 | traversal | 5 | 0 | 0 | 1.0 | 1.0 | 1.0 |
-| xss | 21 | 0 | 1 | 1.0 | 0.95 | 0.98 |
+| xss | 21 | 4 | 1 | 0.84 | 0.95 | 0.89 |
 
 ## FuzzBucket by tier
 
 | Tier | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|
-| tier 1 | 12 | 0 | 0 | 1.0 | 1.0 | 1.0 |
-| tier 2 | 12 | 0 | 0 | 1.0 | 1.0 | 1.0 |
-| tier 3 | 12 | 0 | 0 | 1.0 | 1.0 | 1.0 |
-| tier 4 | 15 | 0 | 1 | 1.0 | 0.94 | 0.97 |
+| tier 1 | 12 | 1 | 0 | 0.92 | 1.0 | 0.96 |
+| tier 2 | 12 | 1 | 0 | 0.92 | 1.0 | 0.96 |
+| tier 3 | 12 | 1 | 0 | 0.92 | 1.0 | 0.96 |
+| tier 4 | 15 | 1 | 1 | 0.94 | 0.94 | 0.94 |
 
-| **overall** | 51 | 0 | 1 | 1.0 | 0.98 | 0.99 |
+| **overall** | 51 | 4 | 1 | 0.93 | 0.98 | 0.95 |
 
 ## Baselines (same target, all tiers, same answer key)
 
@@ -37,7 +37,7 @@ A four-tier vulnerable target: 52 documented vulnerabilities across 7 classes, p
 | sqlmap | sqli | 8 | 0 | 1 | 1.0 | 0.89 | 0.94 |
 | fuzzbucket | sqli | 9 | 0 | 0 | 1.0 | 1.0 | 1.0 |
 | dalfox | xss | 17 | 0 | 5 | 1.0 | 0.77 | 0.87 |
-| fuzzbucket | xss | 21 | 0 | 1 | 1.0 | 0.95 | 0.98 |
+| fuzzbucket | xss | 21 | 4 | 1 | 0.84 | 0.95 | 0.89 |
 | ffuf | traversal | 4 | 0 | 1 | 1.0 | 0.8 | 0.89 |
 | fuzzbucket | traversal | 5 | 0 | 0 | 1.0 | 1.0 | 1.0 |
 

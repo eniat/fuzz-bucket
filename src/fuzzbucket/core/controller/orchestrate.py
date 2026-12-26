@@ -2,9 +2,10 @@
     Run orchestration: build the context, crawl, run the fuzzing phases and
     the extra checks, then report. run() is the single entry point.
 """
+import copy
 import logging
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 from ... import __version__
 from ...adapters.auth_default import DefaultAuth
@@ -15,11 +16,7 @@ from ...adapters.fuzz_default import DefaultFuzz
 from ...adapters.prob_default import DefaultProb
 from ...adapters.repo_default import DefaultRepo
 from ...adapters.util_default import DefaultUtil
-from ...phases.dom import DomXSSPhase
-from ...phases.endpoints import EndpointsPhase
-from ...phases.forms import FormsPhase
-from ...phases.fuzzer_phases import PhaseContext
-from ...runtime import console, runstate, session_guard, throttle
+from ...runtime import console, engine, resume, runstate, session_guard, throttle
 from ...runtime.context import AppContext
 from ...runtime.logging_setup import setup_logging
 from .. import report, targeting
@@ -27,16 +24,26 @@ from ..scope import Scope, ScopeError
 from ..utility import get_cfg, reset_cfg
 from .active import run_active_oob_crawl, write_oob_correlation
 from .discovery import run_mining
+from .gates import confirm_authorisation, confirm_hosts, fields_allowed, target_allowed
+from .marker import run_marker
 from .options import (
     apply_checks,
     apply_overrides,
+    check_names,
+    check_target,
+    hosts_needing_authorisation,
+    is_local_host,
+    login_from_url,
     parse_cookies,
+    parse_duration,
     parse_headers,
     preflight_proxy,
     prompt_password,
     split_params,
     wordlist_defaults,
 )
+from .phase_runner import run_phases
+from .plan import crawler_mode, dry_run, write_notices
 from .targeted import (
     run_active_checks,
     run_inject_points,
@@ -46,6 +53,7 @@ from .targeted import (
 )
 
 log = logging.getLogger(__name__)
+
 
 def build_ctx(args) -> AppContext:
     util = DefaultUtil()
@@ -64,7 +72,7 @@ def print_summary(app_ctx, start_time):
         One line run summary so the pacing and request volume are visible
     """
     elapsed = max(0.0, time.monotonic() - start_time)
-    snap = throttle.STATS.snapshot()
+    snap = throttle.stats().snapshot()
     rps = (snap["requests"] / elapsed) if elapsed > 0 else 0.0
 
     app_ctx.util.status(
@@ -89,132 +97,18 @@ def _report_crawl(app_ctx, args, endpoints, forms):
                            "(use -v for the full list)")
 
 
-def _build_phases(args, wl_paths_params, wl_xss, wl_sqli):
-    """
-        The ordered phase list for a run (shared by crawl and targeted modes)
-    """
-    phases = []
-
-    if getattr(args, "all", False):
-        phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=False, run_sqli_b=True, wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-        phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=False, run_sqli=True, run_sqli_b=False, wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-        # Blind SQLi on crawled GET endpoints (targeted mode covers these via a
-        # synthetic form, so only wire it when crawling to avoid double probes).
-        phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=False, run_sqli=True,
-                                     run_sqli_b=getattr(args, "use_crawler", False),
-                                     wordlist_paths_params=wl_paths_params, wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-        phases.append(EndpointsPhase(run_paths=False, run_params=False, run_xss_params=True, wordlist_paths_params=wl_paths_params, wordlist_xss=wl_xss))
-        phases.append(FormsPhase(run_xss_forms=True, run_xss_stored=False, run_sqli=False, run_sqli_b=False, wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-        phases.append(DomXSSPhase())
-        phases.append(FormsPhase(run_xss_forms=False, run_xss_stored=True, run_sqli=False, run_sqli_b=False, wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-        phases.append(EndpointsPhase(run_paths=True, run_params=False, run_xss_params=False, wordlist_paths_params=wl_paths_params, wordlist_xss=wl_xss))
-        phases.append(EndpointsPhase(run_paths=False, run_params=True, run_xss_params=False, wordlist_paths_params=wl_paths_params, wordlist_xss=wl_xss))
-        return phases
-
-    # Blind SQLi on GET URL params is only needed when crawling: targeted mode
-    # already builds a synthetic form from the query string, which the Forms
-    # phase fuzzes blind, so wiring it here too would double the (slow) timing
-    # probes. In crawl mode the GET endpoints never reach the blind fuzzer
-    # otherwise, so this is the only path that time-tests them.
-    endpoint_blind = args.fuzz_sqli_b and getattr(args, "use_crawler", False)
-
-    if args.fuzz_paths or args.fuzz_params or args.xss_params or args.fuzz_sqli or endpoint_blind:
-        phases.append(EndpointsPhase(
-            run_paths=args.fuzz_paths, run_params=args.fuzz_params, run_xss_params=args.xss_params,
-            run_sqli=args.fuzz_sqli, run_sqli_b=endpoint_blind,
-            wordlist_paths_params=wl_paths_params, wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-
-    if args.xss_forms or args.xss_stored or args.fuzz_sqli or args.fuzz_sqli_b:
-        phases.append(FormsPhase(
-            run_xss_forms=args.xss_forms, run_xss_stored=args.xss_stored,
-            run_sqli=args.fuzz_sqli, run_sqli_b=args.fuzz_sqli_b,
-            wordlist_xss=wl_xss, wordlist_sqli=wl_sqli))
-
-    if args.xss_dom:
-        phases.append(DomXSSPhase())
-
-    return phases
-
-
-def run_phases(app_ctx, args, endpoints, forms, raw_forms, base, wordlists):
-    """
-        Filter forms, build the phase context and run the selected phases.
-        Shared by the crawler path and the no-crawl targeted path so both get
-        the same fuzzers, dedup, progress bar, proxy and throttle.
-    """
-    wl_paths_params, wl_xss, wl_sqli = wordlists
-
-    scope = getattr(app_ctx, "scope", None)
-    if scope is not None:
-        n_e, n_f = len(endpoints), len(forms)
-        endpoints = [e for e in endpoints if scope.fuzz_allows_endpoint(urljoin(base, e.get("url", "")), e.get("params"))]
-        forms = [f for f in forms if scope.fuzz_allows_form(f)]
-        if len(endpoints) != n_e or len(forms) != n_f:
-            app_ctx.util.status(
-                f"[*] Scope: fuzzing {len(endpoints)}/{n_e} endpoint(s) and {len(forms)}/{n_f} form(s); "
-                "the rest are out of scope or on the safety denylist (logout/delete/reset/password/...). "
-                "Use --allow to re-permit, --scope to narrow.")
-
-    # Submit buttons are sent with their own value, never fuzzed (fuzzing a
-    # button only produces noise and false positives)
-    for f in forms:
-        subs = set(f.get("submit_fields") or [])
-        if subs and not f.get("fuzz_only"):
-            keep = [x for x in f.get("form_fields", []) if x not in subs and app_ctx.util.is_fuzzable_field(x)]
-            if keep:
-                f["fuzz_only"] = keep
-
-    filtered_forms = [
-        f for f in forms
-        if any(app_ctx.util.is_fuzzable_field(field) for field in f.get("form_fields", []))
-    ]
-
-    # Warn when a selected check has nothing to test, instead of a silent clean result
-    endpoint_checks = args.fuzz_paths or args.fuzz_params or args.xss_params or args.fuzz_sqli or getattr(args, "all", False)
-    form_checks = args.xss_forms or args.xss_stored or args.fuzz_sqli or args.fuzz_sqli_b or getattr(args, "all", False)
-    if endpoint_checks and not endpoints:
-        app_ctx.util.status("[!] Endpoint checks selected but no in-scope URL parameters were found to test.")
-    if form_checks and not filtered_forms:
-        app_ctx.util.status("[!] Form checks selected but no in-scope, fuzzable forms were found to test.")
-
-    if not endpoints and not forms:
-        app_ctx.util.status("[-] No endpoints or forms to fuzz.")
-        if not (args.xss_forms or args.xss_stored or args.xss_dom or args.fuzz_sqli or getattr(args, "all", False)):
-            return []
-
-    phase_ctx = PhaseContext(
-        args=args, cfg=app_ctx.cfg, endpoints=endpoints, forms=filtered_forms,
-        raw_forms=raw_forms, base_url=base, shared={}, log=log, runtime=app_ctx,
-    )
-
-    phases = _build_phases(args, wl_paths_params, wl_xss, wl_sqli)
-    if not phases:
-        app_ctx.util.status("[-] No phases selected to run")
-        return []
-
-    all_vulnerabilities = []
-    for phase in phases:
-        try:
-            phase.prepare(phase_ctx)
-            out = phase.run(phase_ctx) or []
-        except Exception as e:
-            app_ctx.util.status(f"[!] Phase '{getattr(phase, 'name', '?')}' crashed: "
-                               f"{e.__class__.__name__}: {e} (run with --log for the traceback)")
-            runstate.problem(f"phase '{getattr(phase, 'name', '?')}' crashed ({e.__class__.__name__})")
-            log.debug("Phase failed", exc_info=True)
-            out = []
-        finally:
-            try:
-                phase.teardown(phase_ctx)
-            except Exception:
-                log.debug("Phase teardown failed", exc_info=True)
-        if out:
-            all_vulnerabilities.extend(out)
-
-    return app_ctx.util.collapse_duplicates(all_vulnerabilities)
-
-
 def run(args):
+    """
+        Entry point. Each scan runs on its own Engine (runtime/engine.py), so
+        the config, rate limiter, counters, audit log and run state belong to
+        this run alone and are gone when it ends, leaving nothing for the next
+        run in the same process to inherit. The caller's args are left alone.
+    """
+    with engine.activate():
+        return _run(copy.copy(args))
+
+
+def _run(args):
     # Fresh config per run: overrides from an earlier run in the same process
     # (benchmark harness, tests, embedding) must not leak into this one.
     reset_cfg()
@@ -222,7 +116,14 @@ def run(args):
     cfg = app_ctx.cfg
     runstate.reset()
 
-    apply_checks(args)
+    # A typo must not quietly drop a check, a header or a cookie
+    try:
+        apply_checks(args)
+        headers = parse_headers(getattr(args, "header", None))
+        cookies = parse_cookies(getattr(args, "cookie", None))
+    except ValueError as e:
+        app_ctx.util.status(f"[!] {e}. Not starting the scan.")
+        return 2
     prompt_password(args)
     wordlist_defaults(args)
 
@@ -245,28 +146,71 @@ def run(args):
 
     # A raw request file (-r) seeds the target plus its headers and cookies.
     # CLI --header/--cookie win over the file's values.
-    headers = parse_headers(getattr(args, "header", None))
-    cookies = parse_cookies(getattr(args, "cookie", None))
-    args._reqspec = None
+    request_spec = None
     if getattr(args, "request", None):
         try:
             with open(args.request, encoding="utf-8", errors="ignore") as f:
-                args._reqspec = targeting.parse_raw_request(
+                request_spec = targeting.parse_raw_request(
                     f.read(), default_scheme=("https" if getattr(args, "ssl", False) else "http"))
-            headers = {**args._reqspec.headers, **headers}
-            cookies = {**args._reqspec.cookies, **cookies}
+            headers = {**request_spec.headers, **headers}
+            cookies = {**request_spec.cookies, **cookies}
+            # A targeted run sends the file's request, so its URL is the target
+            # for the authorisation prompt, --scope, the login and the report.
+            # A URL given next to it is only used by the crawler or as a marker.
             if not args.start_url:
-                args.start_url = args._reqspec.url
+                args.start_url = request_spec.url
+            elif not (getattr(args, "use_crawler", False) or getattr(args, "openapi", None)
+                      or "FUZZ" in args.start_url):
+                if args.start_url != request_spec.url:
+                    app_ctx.util.status(f"[*] -r sets the target: {request_spec.url} (not {args.start_url})")
+                args.start_url = request_spec.url
+            engine.current().request_spec = request_spec
         except Exception as e:
             app_ctx.util.status(f"[!] Failed to read request file {args.request}: {e}")
             return 2
+
+    try:
+        check_target(args)
+        check_names(args)
+        max_seconds = parse_duration(getattr(args, "max_time", None))
+        headers = login_from_url(args, headers)
+    except ValueError as e:
+        app_ctx.util.status(f"[!] {e}. Not starting the scan.")
+        return 2
 
     # --openapi has no single start URL; label the report after the base URL
     # or the spec, so the report folder and headings still have a target.
     if not args.start_url and getattr(args, "openapi", None):
         args.start_url = getattr(args, "base_url", None) or args.openapi
+    app_ctx.scope.target_host = (urlparse(args.start_url or "").hostname or "").lower()
 
     throttle.configure(cfg, headers=headers, cookies=cookies)
+    # Hard ceilings on traffic: once either is hit, no more requests leave and
+    # the run exits 2 (it did not finish as asked). --max-time was parsed above.
+    throttle.set_budget(max_requests=getattr(args, "max_requests", None) or 0,
+                        max_seconds=max_seconds or 0.0)
+    # --dry-run lists the plan and sends nothing; the flag is a safety net so a
+    # stray request is refused rather than leaked (see throttle.send). Done
+    # before the report folder and the phases, so it writes nothing and exits 0.
+    engine.current().dry_run = bool(getattr(args, "dry_run", False))
+    if engine.current().dry_run:
+        console.configure(color=False if getattr(args, "no_color", False) else None,
+                          progress=False, banner=not getattr(args, "no_banner", False),
+                          verbose=getattr(args, "verbose", False))
+        console.print_banner(__version__)
+        try:
+            dry_run(app_ctx, args)
+        except ValueError as e:
+            app_ctx.util.status(f"[!] {e}. The scan would not start.")
+            return 2
+        return 0
+
+    # Confirm authorisation before any real traffic leaves for a public target.
+    # Loopback/private/lab hosts are taken as authorised. --yes skips it (for
+    # CI and scripted engagements); with no terminal to ask at, the run refuses
+    # rather than hang.
+    if not confirm_authorisation(app_ctx, args):
+        return 2
     # Every session follows redirects only while they stay on the same host
     # and inside --scope/--exclude/the denylist
     throttle.set_redirect_guard(throttle.scope_redirect_guard(app_ctx.scope))
@@ -291,8 +235,10 @@ def run(args):
             throttle.set_audit_log(str(out_folder / "requests.jsonl"))
             app_ctx.util.status(f"[*] Writing report to {out_folder}")
         except Exception as e:
-            app_ctx.util.status(f"[!] Could not create report folder under {args.out}: {e}")
-            out_folder = None
+            # Before any traffic: a scan whose report cannot be kept is wasted
+            app_ctx.util.status(f"[!] Could not create report folder under {args.out}: {e}. Not starting the scan.")
+            throttle.set_audit_log(None)
+            return 2
 
     if args.log:
         setup_logging(
@@ -308,7 +254,7 @@ def run(args):
         throttle.set_audit_log(None)
         return 2
 
-    _write_notices(app_ctx, args)
+    write_notices(app_ctx, args)
 
     mut = cfg.get("mutate")
     if mut:
@@ -319,6 +265,19 @@ def run(args):
             bits.append("tamper=" + ",".join(mut["tamper"]))
         app_ctx.util.status(f"[*] Payload mutation on ({'; '.join(bits)}), "
                            f"capped at {mut.get('cap')} per wordlist")
+
+    # Resume: skip requests already completed in an earlier run with this state
+    # file, so an interrupted scan does not resend everything (see runtime/resume).
+    if getattr(args, "resume", None):
+        try:
+            engine.current().resume = resume.Resume(args.resume)
+        except (OSError, ValueError) as e:
+            app_ctx.util.status(f"[!] Cannot use the --resume file {args.resume}: {e}. Not starting the scan.")
+            throttle.set_audit_log(None)
+            return 2
+        if engine.current().resume.loaded:
+            app_ctx.util.status(f"[*] Resuming from {args.resume}: {engine.current().resume.loaded} "
+                               "already-sent request(s) will be skipped")
 
     start_time = time.monotonic()
     findings = None
@@ -345,12 +304,22 @@ def run(args):
     finally:
         print_summary(app_ctx, start_time)
         throttle.set_audit_log(None)
+        if engine.current().resume is not None:
+            engine.current().resume.close()
 
     # A scan that never got a response from the target is not a clean scan
-    snap = throttle.STATS.snapshot()
+    snap = throttle.stats().snapshot()
     if not interrupted and snap["requests"] == 0 and snap["errors"] > 0:
         runstate.problem("no response was received from the target (unreachable, DNS failure, "
                          "timeouts or a broken proxy)")
+    elif not interrupted and snap["requests"] == 0 and not runstate.problems():
+        runstate.problem("no request was sent, so nothing was tested (check the target's parameters, "
+                         "-p and --checks)")
+    elif snap["errors"] >= 5 and snap["errors"] > snap["requests"]:
+        runstate.problem(f"most requests failed ({snap['errors']} network errors, {snap['requests']} answered)")
+    if snap["refused"]:
+        runstate.problem(f"{snap['refused']} request(s) were still refused by the target (429/503) after "
+                         "the retries, so they tested nothing (slow down with --max-rps)")
 
     # A lost, unrecoverable session means results are unreliable
     if session_guard.is_dead():
@@ -368,16 +337,17 @@ def run(args):
         report.print_findings_table(findings, show_tentative=getattr(args, "report_all", False))
         if out_folder is not None:
             try:
-                stats = throttle.STATS.snapshot()
+                stats = throttle.stats().snapshot()
                 if interrupted:
                     stats["interrupted"] = True
                 if problems:
                     stats["incomplete"] = problems
                 report.write_reports(out_folder, args.start_url, findings, stats=stats)
-                write_oob_correlation(args, out_folder)
+                write_oob_correlation(out_folder)
                 app_ctx.util.status(f"[+] Report written to {out_folder}")
             except Exception as e:
                 app_ctx.util.status(f"[!] Failed to write report: {e}")
+                status = status or 2
         if status == 0:
             status = report.exit_code(findings)
 
@@ -396,8 +366,12 @@ def run_targeted_spec(app_ctx, args, spec, only_params, wordlists, announce_empt
     wl_paths_params, wl_xss, wl_sqli = wordlists
 
     # One gate for every targeted check: nothing is sent to a target that
-    # --scope excludes or the safety denylist blocks.
-    if not _target_allowed(app_ctx, spec.url):
+    # --scope excludes, or that the safety denylist or --safe blocks.
+    if not target_allowed(app_ctx, spec.url) or not fields_allowed(app_ctx, spec):
+        return []
+
+    # The login already failed for good (an earlier --openapi operation)
+    if session_guard.is_dead():
         return []
 
     extra = run_inject_points(app_ctx, args, spec, wl_sqli, wl_xss)
@@ -406,6 +380,10 @@ def run_targeted_spec(app_ctx, args, spec, only_params, wordlists, announce_empt
     path_hits = run_path_param_checks(app_ctx, args, spec, path_values, wl_sqli, wl_xss)
 
     extras = extra + active + oob + path_hits
+
+    # The session is lost: the rest would only fuzz logged-out pages
+    if session_guard.is_dead():
+        return extras
 
     if spec.json_body is not None:
         main = run_json_target(app_ctx, args, spec, only_params, wl_sqli, wl_xss)
@@ -435,9 +413,12 @@ def run_openapi(app_ctx, args, wordlists):
     from .. import openapi
 
     methods = [m.strip().upper() for m in (args.openapi_methods or "GET,HEAD").split(",") if m.strip()]
+    base_url = getattr(args, "base_url", None)
+    # -H/--cookie are for the target. A spec hosted elsewhere must not get them.
+    same_host = not base_url or urlparse(base_url).hostname == urlparse(args.openapi).hostname
     try:
-        spec = openapi.load_spec(args.openapi, session=throttle.build_session())
-        targets = openapi.specs_from_openapi(spec, base_url=getattr(args, "base_url", None), methods=methods)
+        spec = openapi.load_spec(args.openapi, session=throttle.build_session(for_target=same_host))
+        targets = openapi.specs_from_openapi(spec, base_url=base_url, methods=methods, source=args.openapi)
     except openapi.OpenAPIError as e:
         app_ctx.util.status(f"[!] OpenAPI import failed: {e}")
         runstate.problem(f"OpenAPI import failed: {e}")
@@ -449,57 +430,74 @@ def run_openapi(app_ctx, args, wordlists):
                        f"({', '.join(methods)}){note}\n")
 
     only_params = split_params(getattr(args, "param", None))
+    _report_unknown_params(only_params, {
+        name for s, meta in targets
+        for name in [*s.query_values, *s.body_values, *meta["values"], *(f"path:{v}" for v in meta["values"])]})
+
+    def expected(url):
+        return openapi.host_is_expected(url, args.openapi, base_url, app_ctx.scope.names_host(url))
+
+    # The servers are only known now, so a public one the first prompt did not
+    # show is confirmed before anything is sent to it
+    asked = hosts_needing_authorisation(args)
+    servers = {(urlparse(s.url).hostname or "").lower() for s, _meta in targets if expected(s.url)}
+    if not confirm_hosts(app_ctx, args, sorted(h for h in servers if not is_local_host(h) and h not in asked)):
+        return []
+
     all_findings = []
+    before = throttle.stats().snapshot()
     for spec_obj, path_meta in targets:
+        if not expected(spec_obj.url):
+            host = urlparse(spec_obj.url).netloc
+            if runstate.once(f"openapi-host:{host}"):
+                app_ctx.util.status(f"[!] The spec sends requests to {host}, which you did not name. Nothing was "
+                                   f"sent there. If it is your target, add --base-url or --scope \"{host}\".")
+                runstate.problem(f"the spec's server {host} was not named with --base-url or --scope, "
+                                 "so its operations were not tested")
+            continue
         try:
             targeting.check_method(spec_obj)
         except ValueError as e:
             app_ctx.util.status(f"[!] Skipping {spec_obj.method} {spec_obj.url}: {e}")
+            # HEAD is in the default methods and has no body to look at anyway
+            if spec_obj.method != "HEAD":
+                runstate.problem(f"{spec_obj.method} operations without a JSON body are not supported, "
+                                 "so they were not tested")
             continue
+        # The headers and cookies the operation declares go with every check
+        throttle.set_operation(spec_obj.headers, spec_obj.cookies)
+        # The start URL can be the spec file: re-login where the operation lives
+        session_guard.login_at(spec_obj.url)
         all_findings += run_targeted_spec(app_ctx, args, spec_obj, only_params, wordlists,
                                           path_values=path_meta) or []
+    throttle.set_operation()
+    after = throttle.stats().snapshot()
+    if targets and (before["requests"], before["errors"]) == (after["requests"], after["errors"]):
+        runstate.problem("no operation had a parameter the selected checks can test, so nothing was sent")
     return all_findings
 
 
-def _target_allowed(app_ctx, url):
-    scope = getattr(app_ctx, "scope", None)
-    if scope is None or scope.allows_url(url):
-        return True
-    app_ctx.util.status(f"[!] Target {url} is out of --scope or on the safety denylist "
-                       "(logout/delete/reset/password/...); nothing was sent. "
-                       "Use --allow to re-permit it if it is in scope for this engagement.")
-    runstate.problem("the target is out of --scope or on the safety denylist, so nothing was tested")
-    return False
-
-
-def _write_notices(app_ctx, args):
+def _report_unknown_params(only_params, known):
     """
-        One-off notices about checks that change target state, so an operator
-        never mistakes a run for read-only.
+        A -p name the target does not have tests nothing: never a clean scan.
     """
-    if getattr(args, "xss_stored", False) or getattr(args, "all", False):
-        app_ctx.util.status("[*] Note: stored-XSS testing (xss-stored, part of 'all') submits payloads "
-                           "that persist in the target (comments, profiles...). Leave it out of "
-                           "--checks for a read-only scan.")
-    if getattr(args, "use_crawler", False) and not getattr(args, "safe", False):
-        app_ctx.util.status("[*] Note: the crawler submits same-site POST forms (never ones with password "
-                           "fields or denylisted names) to find pages behind them. Use --safe to stop that.")
+    missing = sorted(set(only_params or []) - set(known))
+    if missing:
+        runstate.problem(f"-p {', '.join(missing)}: the target has no such parameter")
 
 
 def _dispatch(args, app_ctx):
 
-    if args.wordlist:
-        args.wordlist = app_ctx.util.sort_wordlist(args.wordlist)
-
-    # Specific wordlists
+    # One list for every check, or a specific one each
+    wordlist = app_ctx.util.sort_wordlist(args.wordlist) if args.wordlist else None
     p_wordlist = app_ctx.util.sort_wordlist(args.pwordlist) if args.pwordlist else None
     x_wordlist = app_ctx.util.sort_wordlist(args.xwordlist) if args.xwordlist else None
     s_wordlist = app_ctx.util.sort_wordlist(args.swordlist) if args.swordlist else None
 
     # Checks if wordlist given or falls back to base
-    wordlist_paths_params = p_wordlist or args.wordlist
-    wordlist_xss = x_wordlist or args.wordlist
-    wordlist_sqli = s_wordlist or args.wordlist
+    wordlist_paths_params = p_wordlist or wordlist
+    wordlist_xss = x_wordlist or wordlist
+    wordlist_sqli = s_wordlist or wordlist
 
     # --openapi imports its own targets, so it never falls through to the
     # crawler-only or single-URL branches below.
@@ -524,8 +522,11 @@ def _dispatch(args, app_ctx):
             and not getattr(args, "inject_cookie", None)
             and not getattr(args, "all", False)):
 
+        if not target_allowed(app_ctx, args.start_url):
+            return None
+
         crawler = app_ctx.craw.create(
-            kind=args.crawler_mode,
+            kind=crawler_mode(app_ctx, args),
             max_pages=args.max_pages,
             rate_limit=args.rate_limit,
             headless= not args.no_headless,
@@ -543,10 +544,14 @@ def _dispatch(args, app_ctx):
 
     if args.use_crawler:
 
+        # The start page is requested too, so it has to be in scope itself
+        if not target_allowed(app_ctx, args.start_url):
+            return []
+
         app_ctx.util.status("\n[+] Using crawler to discover endpoints and forms...")
 
         crawler = app_ctx.craw.create(
-            kind= args.crawler_mode,
+            kind=crawler_mode(app_ctx, args),
             max_pages= args.max_pages,
             rate_limit= args.rate_limit,
             headless=not args.no_headless,
@@ -586,88 +591,19 @@ def _dispatch(args, app_ctx):
     has_fuzz = bool(args.start_url) and "FUZZ" in args.start_url
 
     if not has_fuzz:
-        spec = getattr(args, "_reqspec", None) or targeting.spec_from_args(args)
         only_params = split_params(getattr(args, "param", None))
 
         try:
+            spec = engine.current().request_spec or targeting.spec_from_args(args)
             targeting.check_method(spec)
         except ValueError as e:
             app_ctx.util.status(f"[!] {e}. Not starting the scan.")
             runstate.problem(str(e))
             return []
+        _report_unknown_params(only_params, [*spec.query_values, *spec.body_values])
 
         return run_targeted_spec(app_ctx, args, spec, only_params,
                                  (wordlist_paths_params, wordlist_xss, wordlist_sqli),
                                  announce_empty=True)
 
-    # Legacy single-URL FUZZ marker mode
-    if not _target_allowed(app_ctx, args.start_url.replace("FUZZ", "")):
-        return []
-    unsupported = [name for name, on in (
-        ("--fuzz-sqli", args.fuzz_sqli), ("--fuzz-sqli-b", args.fuzz_sqli_b),
-        ("--xss-forms", args.xss_forms), ("--xss-stored", args.xss_stored), ("--xss-dom", args.xss_dom),
-    ) if on]
-    if unsupported:
-        app_ctx.util.status(
-            f"[!] {', '.join(unsupported)} do not work with a FUZZ marker in the URL. "
-            "Drop FUZZ to aim at the params/body directly, or add --use-crawler.")
-
-    if args.xss_params:
-
-        fuzzer = app_ctx.fuzz.create(
-            "xss_param",
-            base_url=args.start_url,
-            wordlist_path=wordlist_xss,
-            session=None,
-            auth=args.auth,
-            login_username=args.username,
-            login_password=args.password,
-            login_path=args.login_path,
-            ctx=app_ctx
-        )
-
-        results = fuzzer.run()
-        return app_ctx.util.collapse_duplicates(results)
-
-    results = []
-
-    if args.fuzz_paths:
-        fuzzer = app_ctx.fuzz.create(
-            "path",
-            base_url=args.start_url,
-            wordlist_path=wordlist_paths_params,
-            session=None,
-            login_username=args.username,
-            login_password=args.password,
-            login_path=args.login_path,
-            auth=args.auth,
-            ctx = app_ctx
-        )
-
-        for p in app_ctx.util.get_parents(urlparse(args.start_url).path):
-            res = fuzzer.run(path=p) or []
-            results.extend(res)
-
-        interesting200 = getattr(fuzzer, "interesting200", None)
-        if interesting200:
-            results.extend(interesting200)
-        interesting = getattr(fuzzer, "interesting", None)
-        if interesting:
-            results.extend(interesting)
-
-    if args.fuzz_params:
-        fuzzer = app_ctx.fuzz.create(
-            "param",
-            base_url=args.start_url,
-            wordlist_path=wordlist_paths_params,
-            session=None,
-            auth=args.auth,
-            login_username=args.username,
-            login_password=args.password,
-            login_path=args.login_path,
-            ctx=app_ctx
-        )
-        res = fuzzer.run() or []
-        results.extend(res)
-
-    return app_ctx.util.collapse_duplicates(results)
+    return run_marker(app_ctx, args, wordlist_paths_params, wordlist_xss)

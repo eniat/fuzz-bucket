@@ -4,6 +4,7 @@
 """
 import io
 import json
+from types import SimpleNamespace
 
 from fuzzbucket.core import report
 from fuzzbucket.core.reporting import Finding
@@ -25,7 +26,7 @@ def test_exit_code_reflects_findings():
     assert report.exit_code([]) == 0
     assert report.exit_code([_f(type="interesting")]) == 0          # tentative only
     assert report.exit_code([_f(type="sqli_potential")]) == 1       # firm
-    assert report.exit_code([_f(type="xss_param")]) == 1            # confirmed
+    assert report.exit_code([_f(type="xss_dom")]) == 1              # confirmed
 
 
 def test_table_hides_tentative_by_default():
@@ -90,3 +91,40 @@ def test_crawler_print_lists_endpoints_and_forms(capsys, tmp_path):
     crawler_print([], [])
     out = capsys.readouterr().out
     assert "No endpoints discovered." in out and "No forms discovered." in out
+
+
+def test_markdown_report_is_not_broken_by_payloads(tmp_path):
+    f = _f(type="cmdi", param="a`b", payload="`id`\n# heading", indicator="<img src=x> [x](http://e)")
+    report.write_reports(tmp_path, "http://t/", [f])
+    lines = (tmp_path / "report.md").read_text().splitlines()
+    assert "  - payload: ``  `id`\\n# heading ``".replace("``  `", "`` `") in lines
+    assert not any(line.startswith("# heading") for line in lines)
+    text = "\n".join(lines)
+    assert "<img" not in text and "[x](http" not in text
+
+
+def test_json_log_is_valid_json():
+    import logging
+
+    from fuzzbucket.runtime.logging_setup import JsonFormatter
+    try:
+        raise ValueError('bad "value"')
+    except ValueError:
+        import sys
+        record = logging.LogRecord("fuzz", logging.WARNING, __file__, 1, 'got "%s"\nthen stopped', ("x",), sys.exc_info())
+    entry = json.loads(JsonFormatter().format(record))
+    assert entry["msg"] == 'got "x"\nthen stopped'
+    assert "ValueError" in entry["exc"]
+
+
+def test_replay_command_sends_a_body_that_starts_with_an_at_sign():
+    # curl --data would read a file of that name instead
+    req = SimpleNamespace(method="POST", url="http://t.test/a", headers={}, body="@note")
+    assert "--data-raw @note" in report._curl(req)
+
+
+def test_xss_is_only_confirmed_when_a_browser_ran_it():
+    for kind in ("xss_param", "xss_form", "xss_stored"):
+        assert report.classify_confidence(_f(type=kind)) == "firm"
+    assert report.classify_confidence(_f(type="xss_dom")) == "confirmed"
+    assert report.exit_code([_f(type="xss_param")]) == 1    # still a finding

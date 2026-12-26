@@ -1,12 +1,14 @@
 import logging
 import time
-from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
 from requests.cookies import RequestsCookieJar
 
 from ..core.base_crawler import BaseCrawler
 from ..core.utility import get_cfg
 from ..runtime import runstate
+from ..runtime.browser import add_run_cookies, open_page
+from ..runtime.throttle import note_form_page
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -26,6 +28,101 @@ def _store_form_value(values, name, value):
 class DynamicCrawler(BaseCrawler):
     name = "dynamic"
 
+    def _collect_driver_links(self, driver, domain, endpoints_map, visited, queue):
+        """
+            Record same-domain links on the rendered page as endpoints and queue
+            the in-scope, unseen ones.
+        """
+        from selenium.webdriver.common.by import By
+        for a in driver.find_elements(By.TAG_NAME, "a"):
+            href = (a.get_attribute("href") or "").strip()
+            if not href or href.startswith(("javascript:", "mailto:")):
+                continue
+
+            # Make URL absolute
+            abs_href = urljoin(driver.current_url, href)
+            abs_href_n = urldefrag(abs_href)[0]
+
+            # Stay within the same domain
+            parsed = urlparse(abs_href_n)
+            if parsed.netloc != domain:
+                continue
+
+            # Add link to queue if not visited and in scope (never logout)
+            if abs_href_n not in visited and abs_href_n not in queue and self.in_scope(abs_href_n):
+                queue.append(abs_href_n)
+
+            # Add endpoint
+            endpoint_path = parsed.path or "/"
+            if parsed.fragment:
+                endpoint_path += "#" + parsed.fragment
+            self.note_endpoint(endpoints_map, endpoint_path, parsed.query)
+
+    def _capture_driver_form(self, form, driver, domain, forms_map, form_values_map, submit_map):
+        """
+            Record one browser-rendered form: its fields, submitted values
+            (selected, checked, textarea, disabled and unchecked controls) and
+            its submit controls. A cross-domain action is skipped.
+        """
+        from selenium.webdriver.common.by import By
+        action = (form.get_attribute("action") or driver.current_url).strip()
+        method = (form.get_attribute("method") or "GET").upper()
+        abs_action = urljoin(driver.current_url, action)
+
+        pa = urlparse(abs_action)
+
+        if pa.netloc != domain:
+            return
+
+        fpath = f"{pa.scheme}://{pa.netloc}{pa.path or '/'}"
+        # A POST keeps its action's query (/do?act=save), a GET form replaces it
+        if method == "POST" and pa.query:
+            fpath += "?" + pa.query
+
+        if pa.fragment:
+            fpath += f"#{pa.fragment}"
+
+        fields = []
+        form_key = (fpath, method)
+        note_form_page(fpath, driver.current_url)
+        captured_values = form_values_map.setdefault(form_key, {})
+        # Unchecked/disabled controls stay fuzz targets with a value
+        # of their own, used only when nothing better was captured
+        fallback_values = {}
+        for tag in ("input", "textarea", "select", "button"):
+            for el in form.find_elements(By.TAG_NAME, tag):
+                identifier = self.ctx.util.extract_identifier(el)
+                if identifier:
+                    typ = (el.get_attribute("type") or ("submit" if tag == "button" else "")).lower()
+                    if tag == "input" and typ == "file":
+                        continue
+                    fields.append(identifier)
+                    if el.get_attribute("disabled") or (
+                            tag == "input" and typ in ("checkbox", "radio") and not el.get_attribute("checked")):
+                        fallback_values.setdefault(identifier, el.get_attribute("value") or "on")
+                        continue
+                    if tag in ("input", "button") and typ in ("submit", "button", "image", "reset"):
+                        submit_map.setdefault(form_key, set()).add(identifier)
+                        submit_value = el.get_attribute("value") or getattr(el, "text", "") or identifier
+                        _store_form_value(captured_values, identifier, submit_value)
+                        continue
+                    value = el.get_attribute("value")
+                    if tag == "textarea":
+                        value = getattr(el, "text", "") or value or ""
+                    elif tag == "select":
+                        try:
+                            selected = el.find_elements(By.CSS_SELECTOR, "option:checked")
+                            values = [o.get_attribute("value") or o.text for o in selected]
+                            value = values if el.get_attribute("multiple") else (values[0] if values else "")
+                        except Exception:
+                            value = value or ""
+                    if value is not None:
+                        _store_form_value(captured_values, identifier, value)
+
+        for name, value in fallback_values.items():
+            captured_values.setdefault(name, value)
+        forms_map.setdefault(form_key, set()).update(fields)
+
     def run(self, start_url, ctx = None):
         """
             Dynamic crawl uses Selenium to handle javascript content
@@ -40,6 +137,7 @@ class DynamicCrawler(BaseCrawler):
         except ImportError:
             self.ctx.util.status('[-] Selenium not installed, skipping dynamic crawl. Install with: pip install -e ".[browser]"')
             log.warning("Selenium not installed, dynamic crawl skipped")
+            runstate.problem("Selenium is not installed, so the dynamic crawl did not run")
             return [], []
 
         endpoints_map: dict[tuple[str, str], set[str]] = {}
@@ -57,6 +155,7 @@ class DynamicCrawler(BaseCrawler):
         if browser is None:
             return [], []
         driver = browser.driver
+        add_run_cookies(driver, start_url)
 
         # Selenium login
         if self.auth and self.login_username and self.login_password:
@@ -71,6 +170,7 @@ class DynamicCrawler(BaseCrawler):
             if not ok:
                 self.ctx.util.status("[!] Selenium login failed")
                 log.warning("Selenium login failed")
+                runstate.problem("the dynamic crawler could not log in, so it only saw logged-out pages")
             else:
                 # Copies cookies into Cookie Jar
                 jar = RequestsCookieJar()
@@ -98,7 +198,7 @@ class DynamicCrawler(BaseCrawler):
                     continue
 
                 visited.add(url_n)
-                driver.get(url_n)
+                open_page(driver, url_n)
 
                 try:
                     WebDriverWait(driver, cfg["crawler"]["dom_wait"]).until(expected_conditions.presence_of_element_located((By.TAG_NAME, "body")))
@@ -121,33 +221,10 @@ class DynamicCrawler(BaseCrawler):
                 cur = urlparse(cur_n)
                 cur_path = cur.path or "/"
 
-                endpoints_map.setdefault((cur_path, "GET"), set()).update(parse_qs(cur.query).keys())
+                self.note_endpoint(endpoints_map, cur_path, cur.query)
 
                 # Extract links
-                for a in driver.find_elements(By.TAG_NAME, "a"):
-                    href = (a.get_attribute("href") or "").strip()
-                    if not href or href.startswith(("javascript:", "mailto:")):
-                        continue
-
-                    # Make URL absolute
-                    abs_href = urljoin(driver.current_url, href)
-                    abs_href_n = urldefrag(abs_href)[0]
-
-                    # Stay within the same domain
-                    parsed = urlparse(abs_href_n)
-                    if parsed.netloc != domain:
-                        continue
-
-                    # Add link to queue if not visited and in scope (never logout)
-                    if abs_href_n not in visited and abs_href_n not in queue and self.in_scope(abs_href_n):
-                        queue.append(abs_href_n)
-
-                    # Add endpoint
-                    endpoint_path = parsed.path or "/"
-                    if parsed.fragment:
-                        endpoint_path += "#" + parsed.fragment
-                    params = list(parse_qs(parsed.query).keys())
-                    endpoints_map.setdefault((endpoint_path, "GET"), set()).update(params)
+                self._collect_driver_links(driver, domain, endpoints_map, visited, queue)
 
                 # Handle pages where fields are not inside <form> tags
                 free_fields = []
@@ -172,59 +249,7 @@ class DynamicCrawler(BaseCrawler):
 
                 # Collect all real <form>
                 for form in driver.find_elements(By.TAG_NAME, "form"):
-                    action = (form.get_attribute("action") or driver.current_url).strip()
-                    method = (form.get_attribute("method") or "GET").upper()
-                    abs_action = urljoin(driver.current_url, action)
-
-                    pa = urlparse(abs_action)
-
-                    if pa.netloc != domain:
-                        continue
-
-                    fpath = f"{pa.scheme}://{pa.netloc}{pa.path or '/'}"
-
-                    if pa.fragment:
-                        fpath += f"#{pa.fragment}"
-
-                    fields = []
-                    form_key = (fpath, method)
-                    captured_values = form_values_map.setdefault(form_key, {})
-                    # Unchecked/disabled controls stay fuzz targets with a value
-                    # of their own, used only when nothing better was captured
-                    fallback_values = {}
-                    for tag in ("input", "textarea", "select", "button"):
-                        for el in form.find_elements(By.TAG_NAME, tag):
-                            identifier = self.ctx.util.extract_identifier(el)
-                            if identifier:
-                                typ = (el.get_attribute("type") or ("submit" if tag == "button" else "")).lower()
-                                if tag == "input" and typ == "file":
-                                    continue
-                                fields.append(identifier)
-                                if el.get_attribute("disabled") or (
-                                        tag == "input" and typ in ("checkbox", "radio") and not el.get_attribute("checked")):
-                                    fallback_values.setdefault(identifier, el.get_attribute("value") or "on")
-                                    continue
-                                if tag in ("input", "button") and typ in ("submit", "button", "image", "reset"):
-                                    submit_map.setdefault(form_key, set()).add(identifier)
-                                    submit_value = el.get_attribute("value") or getattr(el, "text", "") or identifier
-                                    _store_form_value(captured_values, identifier, submit_value)
-                                    continue
-                                value = el.get_attribute("value")
-                                if tag == "textarea":
-                                    value = getattr(el, "text", "") or value or ""
-                                elif tag == "select":
-                                    try:
-                                        selected = el.find_elements(By.CSS_SELECTOR, "option:checked")
-                                        values = [o.get_attribute("value") or o.text for o in selected]
-                                        value = values if el.get_attribute("multiple") else (values[0] if values else "")
-                                    except Exception:
-                                        value = value or ""
-                                if value is not None:
-                                    _store_form_value(captured_values, identifier, value)
-
-                    for name, value in fallback_values.items():
-                        captured_values.setdefault(name, value)
-                    forms_map.setdefault(form_key, set()).update(fields)
+                    self._capture_driver_form(form, driver, domain, forms_map, form_values_map, submit_map)
 
                 pages_loaded += 1
 
@@ -243,7 +268,8 @@ class DynamicCrawler(BaseCrawler):
         # Convert set of tuples. Built after the finally (not inside it) so a
         # crawl error propagates instead of being swallowed by the return.
         endpoint_dicts = [
-            {"url": path, "method": method, "params": sorted(params)}
+            {"url": path, "method": method, "params": sorted(params),
+             "values": dict(self.endpoint_values.get((path, method), {}))}
             for (path, method), params in endpoints_map.items()
         ]
         forms_list = [

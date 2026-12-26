@@ -13,7 +13,7 @@ import pytest
 import requests
 
 from fuzzbucket.core.scope import Scope
-from fuzzbucket.runtime import throttle
+from fuzzbucket.runtime import runstate, throttle
 from fuzzbucket.runtime.browser_proxy import BLOCK_BODY, BrowserProxy
 
 HITS = []
@@ -202,6 +202,22 @@ def test_connect_to_out_of_scope_host_is_blocked(audit):
     assert any(e["method"] == "CONNECT" and e["status"] == "blocked" for e in _audit_lines(audit))
 
 
+def test_https_blocked_by_a_path_scope_is_a_problem(audit):
+    # Paths inside the tunnel cannot be checked, so the host stays blocked,
+    # but an empty crawl because of it must not look clean
+    scope = Scope(scope=[r"target\.example/app"])
+    scope.target_host = "target.example"
+    runstate.reset()
+    proxy = _proxy(scope)
+    try:
+        assert b"403" in _connect(proxy, "cdn.example:443")[1]
+        assert runstate.problems() == []
+        assert b"403" in _connect(proxy, "target.example:443")[1]
+        assert any("-m static" in p for p in runstate.problems())
+    finally:
+        proxy.close()
+
+
 def test_connect_failure_gives_502(audit):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -231,7 +247,7 @@ def test_connect_goes_through_upstream_proxy_when_set(echo_server, audit, monkey
             conn.sendall(b"burp:" + data)
 
     threading.Thread(target=fake_burp, daemon=True).start()
-    monkeypatch.setitem(throttle._CONFIG, "proxies",
+    monkeypatch.setitem(throttle._conf(), "proxies",
                         {"https": f"http://127.0.0.1:{up.getsockname()[1]}"})
     proxy = _proxy()
     try:

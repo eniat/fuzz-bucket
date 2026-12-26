@@ -14,6 +14,9 @@ def analyze_injection(ctx, response, *, kind, param, payload, method, token, tok
 
     if kind == "sqli":
         is_err, indicator = ctx.dete.detect_sql_error(body)
+        # The page shows that error without a payload too: not caused by it
+        if is_err and ctx.dete.detect_sql_error(base_text or "")[0]:
+            is_err, indicator = False, None
         # A 4xx without a SQL error (validation / WAF) is not SQLi
         if 400 <= status_c < 500 and not is_err:
             return None
@@ -33,14 +36,16 @@ def analyze_injection(ctx, response, *, kind, param, payload, method, token, tok
                         payload=payload, indicator="detected_sql_content", status_code=status_c,
                         count=1, payload_samples=[payload] if payload is not None else [],
                         response_snippet=body[:200])
-            f.bail = True
-            if not content_diff:
-                # status change alone: the fuzzer verifies it after the batch
-                sqli_verify.mark(f, "status_change", status_c)
+            # Neither proves SQL on its own: the fuzzer verifies it after the batch
+            sqli_verify.mark(f, "content_diff" if content_diff else "status_change", status_c)
             return f
         return None
 
     if kind == "xss":
+        # A browser does not run markup in JSON or plain text
+        ctype = (getattr(response, "headers", None) or {}).get("Content-Type", "").lower()
+        if ctype and all(t not in ctype for t in ("html", "xml", "javascript", "svg")):
+            return None
         if token_b not in (response.content or b""):
             return None
         ok, indicator = ctx.dete.detect_xss(body, token)

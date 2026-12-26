@@ -1,15 +1,20 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "fuzz-bucket"
 # Single version source: src/fuzzbucket/__init__.py (__version__)
 dynamic = ["version"]
+description = "Web vulnerability fuzzer for authorised testing"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Taine" }]
 requires-python = ">=3.10"
 
 dependencies = [
-  "requests>=2.31",
+  "requests>=2.33.0",
   "PyYAML>=6.0",
   "beautifulsoup4>=4.12",
 ]
@@ -18,14 +23,20 @@ dependencies = [
 # DOM XSS and the dynamic crawler need a real browser
 browser = [
   "selenium>=4.22",
-  "webdriver-manager>=4.0",
 ]
 dev = [
   "pytest>=8.0",
   "pytest-cov>=5.0",
   "tomli>=2.0; python_version < '3.11'",
   "ruff==0.16.9",
+  "mypy==2.5.0",
+  "types-PyYAML",
+  "types-requests",
 ]
+
+[project.urls]
+Homepage = "https://github.com/eniat/fuzz-bucket"
+Changelog = "https://github.com/eniat/fuzz-bucket/blob/main/CHANGELOG.md"
 
 [project.scripts]
 fuzzbucket = "fuzzbucket.core.cli:main"
@@ -42,6 +53,11 @@ where = ["src"]
 [tool.setuptools.package-data]
 "fuzzbucket.config" = ["*.yaml"]
 "fuzzbucket.resources.wordlists" = ["*.txt", "*.md"]
+
+[tool.mypy]
+files = ["src"]
+# Selenium is an optional extra
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

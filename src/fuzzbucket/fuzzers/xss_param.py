@@ -35,7 +35,7 @@ class ParamXSSFuzzer(AbstractFuzzer):
         self.reflective = False
         self.base_no_query = None
         self.original_query = None
-        self.prebuilt_payloads = []
+        self.prebuilt_payloads: list = []
 
         self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
 
@@ -136,7 +136,8 @@ class ParamXSSFuzzer(AbstractFuzzer):
             meta ={
                 "kind": "xss_param",
                 "payload": raw,
-                "marked": marked
+                "marked": marked,
+                "template": self.original_query
             }
 
             batch.append(("GET", full_url, {"headers": self.headers, "allow_redirects": False}, meta))

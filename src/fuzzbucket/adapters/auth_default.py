@@ -4,6 +4,7 @@ from typing import Any
 import requests
 
 from ..auth.auth import build_sessions, login, selenium_login
+from ..runtime import session_guard
 from ..runtime.ports import AuthService, UtilService
 
 
@@ -18,7 +19,10 @@ class DefaultAuth(AuthService):
                    password: str, login_path: str | None = None,
                    selectors: dict[str, str] | None = None,
                    headers: dict[str, str] | None = None) -> bool:
+        if not session_guard.may_login("http"):
+            return False
         ok = login(session, start_url, username, password, login_path, selectors, headers)
+        session_guard.note_login("http", ok)
         if not ok and self.util:
             self.util.status("[!] HTTP login failed")
         return ok
@@ -26,8 +30,11 @@ class DefaultAuth(AuthService):
     def selenium_login(self, driver: Any, base_url: str, username: str,
                        password: str, login_path: str | None = None,
                        selectors: dict[str, str] | None = None) -> bool:
+        if not session_guard.may_login("browser"):
+            return False
         ok = selenium_login(driver, base_url=base_url, username=username, password=password,
                            login_path=login_path, selectors=selectors)
+        session_guard.note_login("browser", ok)
         if not ok and self.util:
             self.util.status("[!] Selenium login failed")
         return ok
@@ -38,18 +45,22 @@ class DefaultAuth(AuthService):
                        threads_per_sess: int | None = None,
                        max_sess: int | None = None,
                        pool_headroom: float = 0.25) -> Sequence[requests.Session]:
-        pool = build_sessions(
-            auth=auth, username=username, password=password,
-            start_url=start_url, login_path=login_path,
-            desired_tasks=desired_tasks, threads_per_sess=threads_per_sess,
-            max_sess=max_sess, pool_headroom=pool_headroom
-        )
+        needs_login = bool(auth and username and password)
+        pool = []
+        if not needs_login or session_guard.may_login("http"):
+            pool = build_sessions(
+                auth=auth, username=username, password=password,
+                start_url=start_url, login_path=login_path,
+                desired_tasks=desired_tasks, threads_per_sess=threads_per_sess,
+                max_sess=max_sess, pool_headroom=pool_headroom
+            )
+            if needs_login:
+                session_guard.note_login("http", bool(pool))
         if self.util and auth and (not pool):
             self.util.status(f"[-] Failed to create any authenticated sessions for {start_url}")
             # Carrying on unauthenticated would report logged-out pages as clean
             from types import SimpleNamespace
 
-            from ..runtime import session_guard
             session_guard.mark_dead(SimpleNamespace(util=self.util),
                                     "no authenticated session could be created")
         return pool

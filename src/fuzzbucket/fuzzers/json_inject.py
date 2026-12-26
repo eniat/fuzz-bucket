@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.targeting import json_path_str, json_set
+from ..runtime import session_guard
 from ..runtime.context import AppContext
 from . import sqli_verify
 from ._inject_common import analyze_injection
@@ -50,6 +51,9 @@ class JsonInjectFuzzer(AbstractFuzzer):
             Honour any HTTP method (APIs use PUT/PATCH) and send a JSON body.
         """
         if self.bail_event and getattr(self.bail_event, "is_set", lambda: False)():
+            return None
+        # A lost session stops all further sends
+        if session_guard.is_dead():
             return None
         try:
             allow = kwargs.pop("allow_redirects", self.cfg["http"]["redirects"]["fuzz_post"])
@@ -149,6 +153,6 @@ class JsonInjectFuzzer(AbstractFuzzer):
                               {"kind": "xss", "path": dotted, "payload": raw, "marked": marked}))
 
         findings = self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
-        # A bare 5xx or status change is re-tested with a plain control value
+        # Anything but a SQL error is re-tested with a plain control value
         sqli_verify.verify_pending(findings, self._verify_send)
         return findings

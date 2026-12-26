@@ -1,0 +1,289 @@
+"""
+    What the SQLi fuzzers share: finding the targets, sending the payloads and
+    recording what came back. Forms (sql_inj), URL parameters (sql_iparam) and
+    blind SQLi (sql_iblind) each used to have their own copy of this.
+"""
+import logging
+from urllib.parse import urlparse
+
+from ..core.base_fuzzer import AbstractFuzzer
+from ..core.reporting import Finding
+from ..core.utility import query_string
+from ..runtime.context import AppContext
+from . import sqli_verify
+
+log = logging.getLogger(__name__)
+
+
+class SQLiFuzzer(AbstractFuzzer):
+    """
+        Set-up and target selection for every SQLi fuzzer
+    """
+
+    def __init__(self, base_url, wordlist_path=None, session=None, bail_event=None, cfg=None, auth=False, login_username=None, login_password=None, login_path=None, headers=None, ctx: AppContext | None = None):
+        super().__init__(base_url=base_url, session=session, headers=headers, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
+        if ctx is None:
+            raise ValueError(f"{type(self).__name__} requires an AppContext")
+        self.ctx = ctx
+
+        if self.cfg["http"]["add_referer"]:
+            self.headers["Referer"] = self.base_url
+
+        self.use_login(auth, login_username, login_password, login_path, "SQLi Fuzzer")
+
+        self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
+        self.MAX_SAMPLES_PER_GROUP = self.cfg["sqli"]["max_samples_per_group"]
+
+        self.targets: list = []
+        # Findings so far, by page, method, field and signal
+        self.found: dict = {}
+
+    def candidates(self, ctx):
+        """
+            (url, method, fields, item) of everything there is to test. Forms
+            by default.
+        """
+        forms = ctx.get("forms") if isinstance(ctx, dict) else getattr(ctx, "forms", None)
+        for form in forms or []:
+            yield form.get("url"), (form.get("method") or "POST").upper(), form.get("form_fields") or [], form
+
+    def select_targets(self, ctx):
+        """
+            The candidates with a field to fuzz, each one once
+        """
+        if not ctx:
+            return
+        parsed = urlparse(self.base_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        seen = set()
+
+        for url, method, fields, item in self.candidates(ctx):
+            # Skip invalid objects
+            if not url or not fields:
+                continue
+            if not url.startswith("http"):
+                url = f"{origin}{url}"
+
+            # -p restricts which fields are fuzzed; others still get sent
+            fuzz_only = item.get("fuzz_only")
+            if fuzz_only:
+                fuzz_targets = [f for f in fields if f in fuzz_only]
+            else:
+                fuzz_targets = [f for f in fields if self.ctx.util.is_fuzzable_field(f)]
+            if not fuzz_targets:
+                continue
+
+            tkey = (url, method, tuple(sorted(fields)))
+            if tkey in seen:
+                continue
+            seen.add(tkey)
+
+            yield {
+                "url": url,
+                "method": method,
+                "fields": fields,
+                "fuzz_targets": fuzz_targets,
+                "values": item.get("values") or {},
+            }
+
+
+class ResponseSQLiFuzzer(SQLiFuzzer):
+    """
+        SQLi that shows in the response: a SQL error, a server error or a
+        changed page
+    """
+
+    def prepare(self, ctx):
+        """
+            Get valid targets, their baselines and whether they react
+        """
+        self.targets = []
+        for targ in self.select_targets(ctx):
+            url, method, fields = targ["url"], targ["method"], targ["fields"]
+            fuzz_targets, vals = targ["fuzz_targets"], targ["values"]
+
+            # Get a baseline per fuzzed field for later comparisons
+            targ["bases"] = self.sqli_baselines(url, method, fields, fuzz_targets, vals)
+
+            # The gate is a priority hint, not a filter: a field it cannot
+            # confirm as reactive still gets a short probe set (see run()),
+            # so a wrong "not reactive" verdict can no longer guarantee a miss.
+            verdict = self.ctx.prob.probe_reactivity_verdict(self.session, url, method, fields, fuzz_targets,
+                                                             dete=self.ctx.dete, headers=self.headers, values=vals)
+            targ["reactive"] = bool(verdict.get("reactive"))
+            self.targets.append(targ)
+
+        log.info("[%s] prepared %d targets (%d reactive)", self.name, len(self.targets),
+                 sum(1 for t in self.targets if t["reactive"]))
+
+    def run(self, ctx=None):
+        """
+            Build a batch per target and execute via run_batch
+        """
+        self.prepare(ctx)
+        all_findings = []
+
+        for targ in self.targets if self.payloads else []:
+            batch = self._build_batch(targ)
+            log.info("[%s] planning %d requests for %s %s", self.name, len(batch), targ["method"], targ["url"])
+            all_findings.extend(self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"]))
+
+        # Anything but a SQL error is re-tested with a plain control value
+        # before it is reported (see sqli_verify)
+        sqli_verify.verify_pending(self.found.values(), self._verify_send)
+        return all_findings or list(self.found.values())
+
+    def _build_batch(self, targ):
+        url, method, vals = targ["url"], targ["method"], targ["values"]
+
+        # Reactive target gets the full list; an unconfirmed one gets the
+        # cheap probe set rather than being skipped outright.
+        payloads = self.payloads if targ["reactive"] else self.reduced_payloads(self.payloads)
+
+        batch = []
+        for raw in dict.fromkeys(payloads):
+            for target in targ["fuzz_targets"]:
+                # If bail on first then bail
+                if self.bail_event and self.bail_event.is_set():
+                    return batch
+                base_text, base_status = targ["bases"][target]
+                sent = self._fill(targ["fields"], vals, target, raw, base_text)
+                full_url = url
+                if method != "POST":
+                    full_url = f"{url}{'&' if '?' in url else '?'}{query_string(sent)}"
+                meta = {
+                    "url": full_url, "method": "POST" if method == "POST" else "GET", "target": target, "payload": raw,
+                    "base_text": base_text, "base_status": base_status, "fields": targ["fields"],
+                    "origin_url": url, "values": vals,
+                    "verify": (url, method, tuple(targ["fields"]), vals, base_text, base_status)
+                }
+                batch.append((meta["method"], url, self._request_args(method, sent), meta))
+        return batch
+
+    def _fill(self, fields, vals, target, value, base_text):
+        """One field set to value, the others kept at their captured value."""
+        return self.ctx.util.auto_submits(base_text, {f: (value if f == target else vals.get(f, "1")) for f in fields})
+
+    def _request_args(self, method, sent):
+        http = self.cfg["http"]
+        if method == "POST":
+            return {"data": sent, "headers": self.headers, "timeout": http["timeout_post_seconds"],
+                    "allow_redirects": http["redirects"]["fuzz_post"]}
+        return {"params": sent, "headers": self.headers, "timeout": http["timeout_get_seconds"],
+                "allow_redirects": http["redirects"]["fuzz_get"]}
+
+    def _verify_send(self, finding):
+        """
+            Build send(value) for the finding's field, every other field kept
+            as the fuzz batch sent it. Returns (send, base_status, key).
+        """
+        vctx = getattr(finding, "_verify_ctx", None)
+        if not vctx:
+            return None
+        url, method, fields, vals, base_text, base_status = vctx
+        target = finding.param
+
+        def send(value):
+            args = self._request_args(method, self._fill(fields, vals, target, value, base_text))
+            try:
+                return self.session.request("POST" if method == "POST" else "GET", url, **args)
+            except Exception:
+                log.debug("SQLi verify request failed for %s", url, exc_info=True)
+                return None
+
+        return send, base_status, (url, method, target)
+
+    def explained(self, signal, body, status_c, meta):
+        """
+            True when the target does this without a payload, so the signal
+            ("error" or "content") says nothing. Each fuzzer has its own check.
+        """
+        return False
+
+    def analyze_response(self, response, meta):
+        """
+            analyze the response for successful SQL injection or SQL errors
+        """
+        meta = meta or {}
+        body = (response.text or "")
+        status_c = getattr(response, "status_code", 0)
+        base_text = meta.get("base_text") or ""
+        base_status = meta.get("base_status", 0)
+
+        # Check for SQL Error, unless the page always shows it
+        is_err, indicator = self.ctx.dete.detect_sql_error(body)
+        if is_err and indicator and indicator.lower() in base_text.lower():
+            is_err = False
+
+        # A client error (4xx) with no SQL error text is never a SQLi hit
+        # (e.g. a WAF 403), so do not let the content diff flag it either.
+        if 400 <= status_c < 500 and not is_err:
+            return None
+
+        # A real SQL error, or a server error (5xx) the baseline did not produce.
+        if is_err or (status_c >= 500 and status_c != base_status):
+            if self.explained("error", body, status_c, meta):
+                return None
+            find, new = self._record("sqli_potential", "sql_error", indicator, body, status_c, response, meta)
+            if new and not is_err:
+                # 5xx with no SQL error text: verified in run()
+                sqli_verify.mark(find, "server_error", status_c)
+            elif is_err and sqli_verify.pending(find):
+                # a real SQL error signature turned up: no need to verify
+                sqli_verify.clear(find)
+                find.indicator = indicator
+                # and the finding shows the request that proved it
+                find.payload, find.status_code = meta.get("payload"), status_c
+                find.response_snippet = body[:200]
+                find.evidence = None
+            find.bail = False
+            return find
+
+        # Check for valid SQLi ran code
+        if not base_status:
+            return None
+        content_diff = bool(self.ctx.dete.detect_sqli_diff(base_text, body, payload=meta.get("payload")))
+        if not (content_diff or status_c != base_status) or self.explained("content", body, status_c, meta):
+            return None
+
+        find, new = self._record("sqli_inj", "detected_sql_content", None, body, status_c, response, meta)
+        # Neither proves SQL on its own: verified in run()
+        if new:
+            sqli_verify.mark(find, "content_diff" if content_diff else "status_change", status_c)
+        elif content_diff and sqli_verify.pending(find) == "status_change":
+            # The stronger of the two signals is the one to verify
+            sqli_verify.mark(find, "content_diff", status_c)
+            find.payload = meta.get("payload")
+        return find
+
+    def _record(self, kind, signal, indicator, body, status_c, response, meta):
+        """
+            The finding for this page, field and signal, and whether it is new.
+            A repeat only adds to the count and the payload samples.
+        """
+        payload = meta.get("payload")
+        fin_url = meta.get("url") or getattr(response, "url", "")
+        page_key = fin_url.split("?", 1)[0].split("#", 1)[0]
+        results_key = (page_key, meta.get("method"), meta.get("target"), signal)
+        find = self.found.get(results_key)
+        if find:
+            find.count = (find.count or 0) + 1
+            if payload is not None and len(find.payload_samples) < self.MAX_SAMPLES_PER_GROUP and payload not in find.payload_samples:
+                find.payload_samples.append(payload)
+            return find, False
+
+        find = Finding(
+            type=kind,
+            url=page_key,
+            method=meta.get("method"),
+            param=meta.get("target"),
+            payload=payload,
+            indicator=indicator or signal,
+            status_code=status_c,
+            count=1,
+            payload_samples=[payload] if payload is not None else [],
+            response_snippet=body[:200]
+        )
+        find._verify_ctx = meta.get("verify")
+        self.found[results_key] = find
+        return find, True

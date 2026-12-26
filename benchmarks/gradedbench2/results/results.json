@@ -45,11 +45,11 @@
         },
         "sqli": {
           "tp": 10,
-          "fp": 1,
+          "fp": 0,
           "fn": 1,
-          "precision": 0.91,
+          "precision": 1.0,
           "recall": 0.91,
-          "f1": 0.91
+          "f1": 0.95
         },
         "ssti": {
           "tp": 6,
@@ -61,29 +61,29 @@
         },
         "traversal": {
           "tp": 7,
-          "fp": 1,
-          "fn": 0,
-          "precision": 0.88,
-          "recall": 1.0,
-          "f1": 0.93
-        },
-        "xss": {
-          "tp": 12,
-          "fp": 3,
-          "fn": 1,
-          "precision": 0.8,
-          "recall": 0.92,
-          "f1": 0.86
-        }
-      },
-      "by_tier": {
-        "1": {
-          "tp": 6,
           "fp": 0,
           "fn": 0,
           "precision": 1.0,
           "recall": 1.0,
           "f1": 1.0
+        },
+        "xss": {
+          "tp": 12,
+          "fp": 7,
+          "fn": 1,
+          "precision": 0.63,
+          "recall": 0.92,
+          "f1": 0.75
+        }
+      },
+      "by_tier": {
+        "1": {
+          "tp": 6,
+          "fp": 1,
+          "fn": 0,
+          "precision": 0.86,
+          "recall": 1.0,
+          "f1": 0.92
         },
         "2": {
           "tp": 10,
@@ -103,20 +103,20 @@
         },
         "4": {
           "tp": 17,
-          "fp": 0,
+          "fp": 1,
           "fn": 1,
-          "precision": 1.0,
+          "precision": 0.94,
           "recall": 0.94,
-          "f1": 0.97
+          "f1": 0.94
         }
       },
       "overall": {
         "tp": 47,
-        "fp": 5,
+        "fp": 7,
         "fn": 3,
-        "precision": 0.9,
+        "precision": 0.87,
         "recall": 0.94,
-        "f1": 0.92
+        "f1": 0.9
       },
       "reported": [
         "1 /t1/fetch traversal",
@@ -124,9 +124,9 @@
         "1 /t1/lookup sqli",
         "1 /t1/out redirect",
         "1 /t1/run cmdi",
+        "1 /t1/run xss",
         "1 /t1/tmpl ssti",
         "2 /t2/account sqli",
-        "2 /t2/banner traversal",
         "2 /t2/bio xss",
         "2 /t2/doc traversal",
         "2 /t2/lang crlf",
@@ -137,16 +137,17 @@
         "2 /t2/orders sqli",
         "2 /t2/preview ssti",
         "2 /t2/resolve cmdi",
+        "2 /t2/resolve xss",
         "2 /t2/snippet xss",
         "3 /t3/calc ssti",
         "3 /t3/delay sqli",
         "3 /t3/exec cmdi",
+        "3 /t3/exec xss",
         "3 /t3/file traversal",
         "3 /t3/find sqli",
         "3 /t3/hdr crlf",
         "3 /t3/jump redirect",
         "3 /t3/msg xss",
-        "3 /t3/noise sqli",
         "3 /t3/rank sqli",
         "3 /t3/read traversal",
         "3 /t3/shell cmdi",
@@ -158,6 +159,7 @@
         "4 /t4/api/bulk sqli",
         "4 /t4/api/echo xss",
         "4 /t4/api/ping cmdi",
+        "4 /t4/api/ping xss",
         "4 /t4/api/render ssti",
         "4 /t4/api/search sqli",
         "4 /t4/api/tpl2 ssti",
@@ -226,12 +228,12 @@
     }
   },
   "seconds": {
-    "fuzzbucket": 1630,
+    "fuzzbucket": 796,
     "sqlmap": 2765,
     "dalfox": 65,
     "ffuf": 1
   },
-  "seconds_note": "wall clock per stage; sqlmap is summed per URL (run 2 URLs at a time)",
+  "seconds_note": "wall clock per stage; fuzzbucket is summed per scan (4 at a time), sqlmap per URL (2 at a time)",
   "head_to_head": {
     "sqlmap": {
       "class": "sqli",
@@ -246,11 +248,11 @@
       },
       "fuzzbucket": {
         "tp": 6,
-        "fp": 1,
+        "fp": 0,
         "fn": 1,
-        "precision": 0.86,
+        "precision": 1.0,
         "recall": 0.86,
-        "f1": 0.86
+        "f1": 0.92
       }
     },
     "dalfox": {

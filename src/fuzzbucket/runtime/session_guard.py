@@ -8,7 +8,7 @@ log = logging.getLogger(__name__)
 # out) and re-logs in, or stops the run loudly if it cannot. Without this a
 # dead session just looks like a clean result.
 
-_STATE = {
+_STATE: dict = {
     "enabled": False,
     "login_path": None,
     "start_url": None,
@@ -22,6 +22,7 @@ _STATE = {
     "relogins": 0,
     "dead": False,
     "warned_dead": False,
+    "logins": {},
 }
 
 
@@ -49,7 +50,16 @@ def configure(args):
         "relogins": 0,
         "dead": False,
         "warned_dead": False,
+        "logins": {},
     })
+
+
+def login_at(url):
+    """
+        Re-login against this URL's host from now on (--openapi targets, where
+        the start URL may be the spec itself).
+    """
+    _STATE["start_url"] = url
 
 
 def enabled():
@@ -60,11 +70,28 @@ def is_dead():
     return _STATE["dead"]
 
 
+def may_login(kind):
+    """
+        Whether another login may be sent. Once the target turned the password
+        down it is not tried again: every phase and session used to post it
+        anew, which can lock the account. A login that worked before may be
+        repeated, that is how a dropped session is restored. kind is "http" or
+        "browser", since a login page built by JavaScript only works in one.
+    """
+    return not _STATE["dead"] and _STATE["logins"].get(kind) is not False
+
+
+def note_login(kind, ok):
+    """Remember how a login went. One that worked is never undone by a later one."""
+    if _STATE["enabled"] and not _STATE["logins"].get(kind):
+        _STATE["logins"][kind] = bool(ok)
+
+
 def relogin_count():
     return _STATE["relogins"]
 
 
-def _is_login_location(target, login_path):
+def is_login_location(target, login_path):
     """
         Does `target` (a URL or Location header, possibly relative) point at
         the login path? Compares on the URL path with a boundary, not a bare
@@ -97,14 +124,14 @@ def looks_logged_out(response):
             from urllib.parse import urlparse
             login_path = urlparse(login_path).path.strip("/")
         loc = response.headers.get("Location", "") or ""
-        if 300 <= status < 400 and _is_login_location(loc, login_path):
+        if 300 <= status < 400 and is_login_location(loc, login_path):
             return True
 
         # A password field reappearing where we expected authed content
         if login_path:
             url = getattr(response, "url", "") or ""
             body = (response.text or "").lower()
-            if _is_login_location(url, login_path) and ('type="password"' in body or "type='password'" in body):
+            if is_login_location(url, login_path) and ('type="password"' in body or "type='password'" in body):
                 return True
     except Exception:
         return False

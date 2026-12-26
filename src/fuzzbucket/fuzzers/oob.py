@@ -15,9 +15,11 @@
 """
 
 import logging
+import time
 from uuid import uuid4
 
 from ..core.reporting import Finding
+from ..runtime import runstate
 
 log = logging.getLogger(__name__)
 
@@ -27,12 +29,15 @@ def mint_token(prefix="fz"):
     return prefix + uuid4().hex[:12]
 
 
+CLASSES = ("cmdi", "ssrf", "sqli")
+
+
 def oob_payloads(fqdn, classes=None):
     """
         Payloads that make a vulnerable target reach out to `fqdn`, grouped by
         class. Returns [(class, payload), ...].
     """
-    want = set(classes or ("cmdi", "ssrf", "sqli"))
+    want = set(classes or CLASSES)
     out = []
 
     if "cmdi" in want:
@@ -71,17 +76,24 @@ class HTTPOOBClient:
         JSON we can scan for known tokens). Works with a simple self-hosted
         interactsh-style sink; it does not speak interactsh's encrypted protocol.
     """
+    polls = 3           # a callback can arrive a moment after the request
+    wait_seconds = 2.0
+
     def __init__(self, url, session, timeout=10):
         self.url = url
         self.session = session
         self.timeout = timeout
 
     def poll(self):
+        """The collaborator's answer, or None when it could not be read."""
         try:
             resp = self.session.get(self.url, timeout=self.timeout)
         except Exception:
             log.debug("OOB poll failed for %s", self.url, exc_info=True)
-            return set()
+            return None
+        if resp.status_code >= 400:
+            log.debug("OOB poll of %s answered %s", self.url, resp.status_code)
+            return None
         text = resp.text or ""
         # Return the raw text; correlation scans it for each known token so we do
         # not depend on one collaborator's exact JSON shape.
@@ -100,7 +112,7 @@ def run_oob(points, host, client=None, classes=None):
         ask the client which tokens were seen.
 
         Returns (findings, correlation) where correlation is a list of dicts
-        {token, fqdn, param, class, payload} for the report, and findings holds a
+        {token, fqdn, url, method, param, class, payload} for the report, and findings holds a
         confirmed Finding per token the collaborator saw.
     """
     client = client or NullOOBClient()
@@ -115,7 +127,8 @@ def run_oob(points, host, client=None, classes=None):
             token = mint_token()
             fqdn = "%s.%s" % (token, host)
             payload = template.replace("{FQDN}", fqdn)
-            token_map[token] = {"token": token, "fqdn": fqdn, "param": point.param,
+            token_map[token] = {"token": token, "fqdn": fqdn, "url": point.url,
+                                "method": point.method, "param": point.param,
                                 "class": cls, "payload": payload}
             try:
                 point.send(payload)
@@ -123,14 +136,14 @@ def run_oob(points, host, client=None, classes=None):
                 log.debug("OOB send failed on %s", point.param, exc_info=True)
             correlation.append(token_map[token])
 
-    result = client.poll()
+    result = _poll(client, token_map)
     findings = []
     for token, rec in token_map.items():
         if _seen(result, token):
             f = Finding(
                 type="oob",
-                url=_point_url(points, rec["param"]),
-                method="",
+                url=rec["url"],
+                method=rec["method"] or "",
                 param=rec["param"],
                 payload=rec["payload"],
                 indicator="oob_callback (%s)" % rec["class"],
@@ -148,8 +161,21 @@ def run_oob(points, host, client=None, classes=None):
     return findings, correlation
 
 
-def _point_url(points, param):
-    for p in points:
-        if p.param == param:
-            return p.url
-    return ""
+def _poll(client, tokens):
+    """
+        Everything the collaborator reports, asked a few times since a callback
+        can be late. If no poll could be read, the run is not a clean one.
+    """
+    answers = []
+    polls = max(1, getattr(client, "polls", 1)) if tokens else 0
+    for i in range(polls):
+        if i:
+            time.sleep(client.wait_seconds)
+        answer = client.poll()
+        if answer is not None:
+            answers.append(str(answer))
+        if all(_seen(answers, token) for token in tokens):
+            break
+    if polls and not answers:
+        runstate.problem("the OOB collaborator (--oob-poll) could not be read, so callbacks were not checked")
+    return answers

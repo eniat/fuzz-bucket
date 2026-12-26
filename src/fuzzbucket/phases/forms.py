@@ -1,11 +1,12 @@
 import logging
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urljoin
 from uuid import uuid4
 
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
-from ..runtime import console
+from ..runtime import console, runstate, session_guard
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +152,7 @@ class FormsPhase (FuzzerPhase):
         label = "Forms [" + ",".join(modes) + "]" if modes else "Forms"
 
         ctx.runtime.util.status("\n[+] Starting threaded fuzzing on discovered Forms... \n")
-        sess_pool = []
+        sess_pool: Sequence = []
         try:
             sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
                                      desired_tasks=len(forms),
@@ -163,6 +164,9 @@ class FormsPhase (FuzzerPhase):
         except Exception:
             log.debug("Session pool build failed", exc_info=True)
 
+        # No login, already reported: fuzzing logged-out pages proves nothing
+        if session_guard.is_dead():
+            return []
 
         try:
             with ThreadPoolExecutor(max_workers=min(len(forms), cfg["concurrency"]["max_workers"])) as executor:
@@ -178,6 +182,7 @@ class FormsPhase (FuzzerPhase):
                             res = future.result()
                         except Exception:
                             log.debug("Form future failed", exc_info=True)
+                            runstate.problem("a check crashed on one form (see --log), so it was not fully tested")
                             bar.update()
                             continue
                         if res:

@@ -69,54 +69,54 @@
         },
         "xss": {
           "tp": 21,
-          "fp": 0,
+          "fp": 4,
           "fn": 1,
-          "precision": 1.0,
+          "precision": 0.84,
           "recall": 0.95,
-          "f1": 0.98
+          "f1": 0.89
         }
       },
       "by_tier": {
         "1": {
           "tp": 12,
-          "fp": 0,
+          "fp": 1,
           "fn": 0,
-          "precision": 1.0,
+          "precision": 0.92,
           "recall": 1.0,
-          "f1": 1.0
+          "f1": 0.96
         },
         "2": {
           "tp": 12,
-          "fp": 0,
+          "fp": 1,
           "fn": 0,
-          "precision": 1.0,
+          "precision": 0.92,
           "recall": 1.0,
-          "f1": 1.0
+          "f1": 0.96
         },
         "3": {
           "tp": 12,
-          "fp": 0,
+          "fp": 1,
           "fn": 0,
-          "precision": 1.0,
+          "precision": 0.92,
           "recall": 1.0,
-          "f1": 1.0
+          "f1": 0.96
         },
         "4": {
           "tp": 15,
-          "fp": 0,
+          "fp": 1,
           "fn": 1,
-          "precision": 1.0,
+          "precision": 0.94,
           "recall": 0.94,
-          "f1": 0.97
+          "f1": 0.94
         }
       },
       "overall": {
         "tp": 51,
-        "fp": 0,
+        "fp": 4,
         "fn": 1,
-        "precision": 1.0,
+        "precision": 0.93,
         "recall": 0.98,
-        "f1": 0.99
+        "f1": 0.95
       },
       "reported": [
         "1 /t1/attr xss",
@@ -127,6 +127,7 @@
         "1 /t1/item sqli",
         "1 /t1/js xss",
         "1 /t1/ping cmdi",
+        "1 /t1/ping xss",
         "1 /t1/profile xss",
         "1 /t1/render ssti",
         "1 /t1/report sqli",
@@ -139,6 +140,7 @@
         "2 /t2/item sqli",
         "2 /t2/js xss",
         "2 /t2/ping cmdi",
+        "2 /t2/ping xss",
         "2 /t2/profile xss",
         "2 /t2/render ssti",
         "2 /t2/report sqli",
@@ -151,6 +153,7 @@
         "3 /t3/item sqli",
         "3 /t3/js xss",
         "3 /t3/ping cmdi",
+        "3 /t3/ping xss",
         "3 /t3/profile xss",
         "3 /t3/render ssti",
         "3 /t3/report sqli",
@@ -166,6 +169,7 @@
         "4 /t4/js xss",
         "4 /t4/note xss",
         "4 /t4/ping cmdi",
+        "4 /t4/ping xss",
         "4 /t4/profile xss",
         "4 /t4/render ssti",
         "4 /t4/report sqli",
@@ -239,12 +243,12 @@
     }
   },
   "seconds": {
-    "fuzzbucket": 2276,
+    "fuzzbucket": 1157,
     "sqlmap": 5166,
     "dalfox": 120,
     "ffuf": 5
   },
-  "seconds_note": "wall clock per stage; sqlmap is summed per URL (run 2 URLs at a time)",
+  "seconds_note": "wall clock per stage; fuzzbucket is summed per scan (4 at a time), sqlmap per URL (2 at a time)",
   "head_to_head": {
     "sqlmap": {
       "class": "sqli",

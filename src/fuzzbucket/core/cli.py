@@ -52,7 +52,7 @@ def build_parser():
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")
     parser.add_argument("--mine", action="store_true", help="Mine extra params/endpoints from page HTML and JS, and flag DOM-XSS source->sink leads (with --use-crawler)")
     parser.add_argument("--mine-cap", type=int, default=10, metavar="N", help="Most mined params attached to any one endpoint (default 10)")
-    parser.add_argument("-m", "--crawler-mode", choices=["static", "dynamic", "both"], default="both", help="Crawling mode. Default = both")
+    parser.add_argument("-m", "--crawler-mode", choices=["static", "dynamic", "both"], default=None, help="Crawling mode. Default = both, or static when Selenium is not installed")
     parser.add_argument("-n", "--max-pages", type=int, default=50, help="Max pages to crawl")
     parser.add_argument("--no-headless", action="store_true", help="Run the browser with a visible window (dynamic crawl / DOM XSS)")
 
@@ -60,7 +60,8 @@ def build_parser():
     parser.add_argument("--scope", action="append", default=None, metavar="REGEX", help="Allowlist: only touch URLs matching this host/regex. Repeatable")
     parser.add_argument("--exclude", action="append", default=None, metavar="REGEX", help="Extra denylist on top of the built-in one (logout/delete/reset/password/...). Repeatable")
     parser.add_argument("--allow", action="append", default=None, metavar="REGEX", help="Re-permit URLs the denylist would block. Repeatable")
-    parser.add_argument("--safe", action="store_true", help="Never submit crawler-found POST forms unless --allow-ed")
+    parser.add_argument("--safe", action="store_true", help="Never send state-changing requests (crawled POST forms, or a targeted POST/PUT/PATCH/DELETE) unless --allow-ed")
+    parser.add_argument("--no-csrf-refresh", action="store_true", help="Do not refetch a fresh anti-CSRF token before each form submit")
 
     # Wordlists (optional; default to the bundled starter lists)
     parser.add_argument("-w", "--wordlist", type=str, help="Fallback payload wordlist for all checks")
@@ -87,12 +88,14 @@ def build_parser():
     parser.add_argument("--retries", type=int, default=None, help="Retries for dropped connections and 429/503 responses")
     parser.add_argument("--retry-backoff", type=float, default=None, help="Base backoff in seconds between retries, doubled each attempt")
     parser.add_argument("--timeout", type=float, default=None, help="Override GET/POST request timeout in seconds")
+    parser.add_argument("--max-requests", type=int, default=None, metavar="N", help="Stop the scan after N requests have been sent (a hard ceiling on traffic)")
+    parser.add_argument("--max-time", type=str, default=None, metavar="DURATION", help="Stop the scan after this long, e.g. 90, 30s, 15m, 2h")
     parser.add_argument("--proxy", type=str, default=None, help="Route all requests through this proxy, e.g. http://127.0.0.1:8080 (Burp/ZAP)")
     parser.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification (needed for HTTPS through Burp)")
 
     # Request shaping
     parser.add_argument("-H", "--header", action="append", default=None, metavar="K:V", help="Extra header on every request. Repeatable")
-    parser.add_argument("--cookie", action="append", default=None, metavar="K=V", help="Extra cookie on every request. Repeatable")
+    parser.add_argument("--cookie", action="append", default=None, metavar="K=V", help="Extra cookie on every request. Repeatable, or 'a=1; b=2'")
     parser.add_argument("--user-agent", type=str, default=None, help="Override the User-Agent sent on every request")
 
     # Auth
@@ -112,6 +115,9 @@ def build_parser():
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose: show per-thread progress and the full crawl dump")
     parser.add_argument("--no-color", action="store_true", help="Disable coloured output")
     parser.add_argument("--no-progress", action="store_true", help="Disable the live progress bar")
+    parser.add_argument("--resume", nargs="?", const="fuzzbucket-resume.jsonl", default=None, metavar="FILE", help="Skip requests already completed in an earlier run recorded in FILE (default fuzzbucket-resume.jsonl), and record this run's to it")
+    parser.add_argument("-y", "--yes", action="store_true", help="Skip the authorisation prompt for a public target (confirm you are authorised; for CI/scripted runs)")
+    parser.add_argument("--dry-run", action="store_true", help="List what would be tested and send no requests")
     parser.add_argument("--no-banner", action="store_true", help="Do not print the banner")
 
     # Logging

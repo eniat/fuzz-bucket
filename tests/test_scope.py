@@ -107,3 +107,24 @@ def test_allow_repermits_denylisted_field_only_inside_scope():
     out_of_scope = {"url": "http://t/admin/account", "method": "POST", "form_fields": ["new_password"]}
     assert s.fuzz_allows_form(in_scope)
     assert not s.fuzz_allows_form(out_of_scope)
+
+
+def test_denylist_judges_the_path_not_the_host():
+    s = Scope()
+    assert s.allows_url("http://reset.example.test/search?q=1")
+    assert s.allows_url("http://setup.lan/")
+    assert not s.allows_url("http://reset.example.test/reset")
+
+
+def test_denylist_covers_more_state_changing_verbs():
+    s = Scope()
+    for path in ("/transfer", "/orders/3/cancel", "/cache/purge", "/disk/wipe", "/pay", "/db/drop_table",
+                 "/remove_user?id=2", "/removeUser", "/admin/shutdown.php"):
+        assert not s.allows_url("http://t" + path), path
+    for path in ("/payments", "/payload", "/cancellation-policy", "/dropdown", "/transferred", "/search?type=transfer"):
+        assert s.allows_url("http://t" + path), path
+
+
+def test_ordinary_button_names_do_not_block_a_form():
+    form = {"url": "http://t/search", "method": "POST", "form_fields": ["q", "cancel"]}
+    assert Scope().fuzz_allows_form(form)

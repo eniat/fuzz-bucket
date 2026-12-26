@@ -481,6 +481,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, self._latin1(v))
         self.end_headers()
         self.wfile.write(data)
+        return True     # answered: _dispatch must not send a second response
 
     def _send_raw_header(self, header_name, value, strip_crlf=False):
         if strip_crlf:
@@ -494,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send("<html>err</html>")
         self.close_connection = True
+        return True
 
     # -- request helpers ----------------------------------------------------
 

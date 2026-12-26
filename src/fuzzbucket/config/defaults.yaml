@@ -5,6 +5,7 @@ http:
   verify_tls: true                    # set false with --insecure for HTTPS through Burp
   timeout_get_seconds: 5
   timeout_post_seconds: 5
+  timeout_page_seconds: 15            # browser page load; Chrome's own default is 5 minutes
   crawl_get: 5
   crawl_post: 5
   redirects:
@@ -38,8 +39,7 @@ crawler:
   max_pages_default: 50
   rate_limit_default: 0.2
   headless_default: true
-  option_capacity: 80
-  # Identifier fragments that are UI-framework noise rather than real inputs.
+  # Identifier prefixes that are UI-framework noise rather than real inputs.
   # Kept to generic Angular/Material component prefixes so genuine fields on an
   # unknown target are not dropped during discovery.
   junk_keywords:
@@ -51,7 +51,6 @@ crawler:
   dom_wait: 0.5
 
 fuzz:
-  max_depth_default: 3
   similarity_skip_threshold: 0.90
   baseline_404_path: "/thisshouldnotexist143903458903527903452"
   excluded_extensions: [".php", ".js", ".css", ".png", ".jpg", ".json"]
@@ -71,6 +70,7 @@ fuzz:
 
 path_traversal:
   max_samples_per_group: 3
+  # Contents of a known file: the traversal worked
   indicators:
     - "root:x:0:0"
     - "daemon:x"
@@ -82,6 +82,10 @@ path_traversal:
     - "[mci extensions]"
     - "; for 16-bit app support"
     - "multi(0)disk(0)rdisk(0)"
+    - "linux version"
+  # Error texts and source fragments: the path reached a file call, or the page
+  # just talks about files. Reported as tentative leads only.
+  error_indicators:
     - "illegal file type"
     - "enoent"
     - "eacces"
@@ -92,7 +96,6 @@ path_traversal:
     - "cannot open file"
     - "permission denied"
     - "failed opening required"
-    - "linux version"
     - "include("
     - "require("
     - "c:\\windows\\system32"
@@ -110,9 +113,6 @@ xss:
     - "\";sessionStorage.setItem(\"y\",\"{CANARY}\")//"
     - "</script><script>window.__XSS_CANARY__=\"{CANARY}\"</script>"
   dom_delay_seconds: 0.25
-  regex:
-    attr: "\\bon\\w+\\s*=\\s*(['\\\"]).*?({token}).*?\\1"
-    jsurl: "(?:href|src)\\s*=\\s*(['\\\"])\\s*javascript:.*?({token}).*?\\1"
   max_samples_per_group: 3
 
 sqli:
@@ -207,7 +207,6 @@ paths:
 
 auth:
   login_path: "/login"
-  post_cookie_clear_wait: 2
 
   selenium_wait_seconds:
     short: 2
@@ -225,5 +224,9 @@ auth:
 
 logging:
   format: "%(asctime)s | %(levelname)-7s | %(name)s | %(message)s"
-  json_format: '{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s","file":"%(filename)s","line":%(lineno)d}'
   date_format: "%Y-%m-%d %H:%M:%S"
+csrf:
+  # Refetch a form before each payload and replace any captured anti-CSRF
+  # token/nonce with the current one, so single-use tokens do not reject every
+  # submit after the first. Only acts on forms that carry a token field.
+  refresh: true

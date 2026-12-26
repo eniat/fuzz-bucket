@@ -2,6 +2,7 @@ import logging
 import re
 from difflib import SequenceMatcher
 from html import escape, unescape
+from html.parser import HTMLParser
 from urllib.parse import unquote_plus
 
 from ..core.utility import get_cfg
@@ -19,6 +20,49 @@ SCRIPT_BLOCK = re.compile(r"<script[^>]*>(.*?)</script>", re.I | re.S)
 # lists) is read through get_cfg() at call time rather than snapshotted here at
 # import. These keys are not CLI-overridable today, so a snapshot works, but
 # the moment one became overridable the override would silently not apply.
+
+class _LiveAttributes(HTMLParser):
+    """
+        Finds the token in an attribute that runs script: an on* handler, or a
+        javascript: link. Read tag by tag as a browser does, so an escaped tag
+        shown as text, or the token in the attribute next to a handler, is not
+        taken for one.
+    """
+    # The browser shows what is inside these as text
+    TEXT_ONLY = ("textarea", "title")
+
+    def __init__(self, token):
+        super().__init__(convert_charrefs=True)
+        self.token = token
+        self.found = False
+        self.inside = None
+
+    def handle_starttag(self, tag, attrs):
+        if self.inside or self.found:
+            return
+        for name, value in attrs:
+            value = (value or "").strip().lower()
+            runs = (name.startswith("on") and len(name) > 2) or (
+                name in ("href", "src", "xlink:href") and value.startswith("javascript:"))
+            if runs and self.token in value:
+                self.found = True
+        if tag in self.TEXT_ONLY:
+            self.inside = tag
+
+    def handle_startendtag(self, tag, attrs):
+        # <title/> still opens the element in HTML
+        self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag == self.inside:
+            self.inside = None
+
+
+def _in_live_attribute(raw, token):
+    parser = _LiveAttributes(token)
+    parser.feed(raw)
+    return parser.found
+
 
 def detect_xss(body, token):
     """
@@ -52,13 +96,8 @@ def detect_xss(body, token):
                 log.debug("XSS detected: script_ctx (token=%s) [RAW canary in script]", token)
                 return True, "script_ctx"
 
-    attr_tpl = cfg["xss"]["regex"]["attr"]
-    jsurl_tpl = cfg["xss"]["regex"]["jsurl"]
-
-    attr_re = re.compile(attr_tpl.format(token=re.escape(token)), re.I | re.S)
-    jsurl_re = re.compile(jsurl_tpl.format(token=re.escape(token)), re.I | re.S)
     # Check if xss is in dangerous contexts
-    if attr_re.search(raw_low) or jsurl_re.search(raw_low):
+    if _in_live_attribute(raw, token):
         log.debug("XSS detected: attr_ctx (token=%s) [RAW attribute/jsurl]", token)
         return True, "attr_ctx"
 
@@ -91,6 +130,21 @@ def detect_sqli_blind(base_ms, test_ms, threshold_ms=None, factor=None):
         log.debug("SQLi blind: base=%.1fms test=%.1fms factor=%.2f thr=%dms", base_ms, test_ms, factor, threshold_ms)
     return ok
 
+def _outcome_words(text):
+    """
+        (success, failure) keywords on a page. Failure phrases are taken out
+        first and words are matched whole, so "not found" and "invalid" do not
+        count as "found" and "valid".
+    """
+    failed = False
+    for phrase in cfg["sqli"]["boolean_failure_keywords"]:
+        text, hits = re.subn(r"(?<![a-z])" + re.escape(phrase) + r"(?![a-z])", " ", text)
+        failed = failed or hits > 0
+    worked = any(re.search(r"(?<![a-z])" + re.escape(word) + r"(?:s|es|ed|ful|fully)?(?![a-z])", text)
+                 for word in cfg["sqli"]["boolean_success_keywords"])
+    return worked, failed
+
+
 def detect_sqli_diff(base_html, html, is_not_sqli_blind=True, true= None, false=None, payload=None):
     """
         Detect SQLi content by comparing the basehtml with the html after and assessing differences/
@@ -106,12 +160,8 @@ def detect_sqli_diff(base_html, html, is_not_sqli_blind=True, true= None, false=
         if (false and false.lower() in h) or (false and false.lower() in b):
             return False
 
-        success_keywords = cfg["sqli"]["boolean_success_keywords"]
-        failure_keywords = cfg["sqli"]["boolean_failure_keywords"]
-        has_succ_b = any(s in b for s in success_keywords)
-        has_fail_b = any(f in b for f in failure_keywords)
-        has_succ_h = any(s in h for s in success_keywords)
-        has_fail_h = any(f in h for f in failure_keywords)
+        has_succ_b, has_fail_b = _outcome_words(b)
+        has_succ_h, has_fail_h = _outcome_words(h)
 
         # True page shows success whilst other shows fail or opposite
         if (has_succ_b and has_fail_h) or (has_fail_b and has_succ_h):
@@ -155,12 +205,17 @@ def detect_sqli_diff(base_html, html, is_not_sqli_blind=True, true= None, false=
 
     return False
 
-def detect_path_traversal(response, baseline=None, similarity_skip_threshold=cfg["fuzz"]["similarity_skip_threshold"]):
+def detect_path_traversal(response, baseline=None, similarity_skip_threshold=None):
     """
-        Detect success based on response
+        Detect success based on response. "vulnerable" needs the contents of a
+        known file; an error text that only shows the path reached a file call
+        is "suspicious".
     """
     # Below set in config/defaults.yaml
-    indicators = cfg["path_traversal"]["indicators"]
+    indicators = [(i, "vulnerable") for i in cfg["path_traversal"]["indicators"]]
+    indicators += [(i, "suspicious") for i in cfg["path_traversal"]["error_indicators"]]
+    if similarity_skip_threshold is None:
+        similarity_skip_threshold = cfg["fuzz"]["similarity_skip_threshold"]
     content = response.text.lower()
     status = response.status_code
     baseline_content = (baseline or {}).get("content", "") or ""
@@ -169,7 +224,7 @@ def detect_path_traversal(response, baseline=None, similarity_skip_threshold=cfg
     # Check for indicators in response, but ignore any that already appear on the
     # baseline page (e.g. a site that always shows a stack trace or PHP source),
     # so only payload-induced indicators count.
-    for indicator in indicators:
+    for indicator, verdict in indicators:
         # A plain \b...\b fails for indicators that start/end with a non-word
         # character ("[extensions]", "[boot loader]"): there is no word boundary
         # between a newline and "[", so win.ini / boot.ini markers never matched.
@@ -183,7 +238,7 @@ def detect_path_traversal(response, baseline=None, similarity_skip_threshold=cfg
                 log.debug("Path traversal indicator %s ignored (present in baseline)", indicator)
                 continue
             log.debug("Path traversal indicator matched: %s", indicator)
-            return "vulnerable", indicator
+            return verdict, indicator
 
     # if status is 200 baseline check
     if status == 200:

@@ -1,54 +1,64 @@
-import threading
+"""
+    Run-wide bookkeeping, held on the active Engine (see engine.py):
 
-# Run-wide bookkeeping shared by every phase:
-# - problems: reasons the scan did not run as asked (target unreachable, a
-#   browser that would not start, a lost session...). Any problem makes the run
-#   exit 2 so CI never reads an incomplete scan as clean.
-# - findings: every finding as soon as it is produced, so an interrupted run
-#   (Ctrl-C) can still report what it found so far.
+    - problems: reasons the scan did not run as asked (target unreachable, a
+      browser that would not start, a lost session...). Any problem makes the
+      run exit 2 so CI never reads an incomplete scan as clean.
+    - findings: every finding as soon as it is produced, so an interrupted run
+      (Ctrl-C) can still report what it found so far.
+    - notes: keys for one-off notices (once()).
 
-_LOCK = threading.Lock()
-_STATE = {"problems": [], "findings": [], "notes": set()}
+    The functions keep their old names and signatures; they now read and write
+    the active engine's state instead of a module global, so a new run starts
+    clean without each caller remembering to reset.
+"""
+from . import engine
 
 
 def reset():
-    with _LOCK:
-        _STATE["problems"] = []
-        _STATE["findings"] = []
-        _STATE["notes"] = set()
+    e = engine.current()
+    with e.lock:
+        e.problems = []
+        e.findings = []
+        e.notes = set()
 
 
 def problem(msg):
-    with _LOCK:
-        if msg not in _STATE["problems"]:
-            _STATE["problems"].append(msg)
+    e = engine.current()
+    with e.lock:
+        if msg not in e.problems:
+            e.problems.append(msg)
 
 
 def problems():
-    with _LOCK:
-        return list(_STATE["problems"])
+    e = engine.current()
+    with e.lock:
+        return list(e.problems)
 
 
 def add_findings(items):
     if not items:
         return
-    with _LOCK:
+    e = engine.current()
+    with e.lock:
         for f in items:
-            if f is not None and not any(f is g for g in _STATE["findings"]):
-                _STATE["findings"].append(f)
+            if f is not None and not any(f is g for g in e.findings):
+                e.findings.append(f)
 
 
 def findings():
-    with _LOCK:
-        return list(_STATE["findings"])
+    e = engine.current()
+    with e.lock:
+        return list(e.findings)
 
 
 def once(key):
     """
         True the first time a key is seen in this run (for one-off notices).
     """
-    with _LOCK:
-        if key in _STATE["notes"]:
+    e = engine.current()
+    with e.lock:
+        if key in e.notes:
             return False
-        _STATE["notes"].add(key)
+        e.notes.add(key)
         return True

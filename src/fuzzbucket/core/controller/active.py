@@ -5,7 +5,7 @@
 import logging
 from urllib.parse import parse_qs, urljoin, urlparse
 
-from ...runtime import runstate
+from ...runtime import engine, runstate, session_guard, throttle
 from .options import split_params
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,71 @@ def active_selected(args):
     if getattr(args, "fuzz_crlf", False) or all_on:
         sel.add("crlf")
     return sel
+
+
+def open_session(app_ctx, args, url):
+    """
+        A throttled session for one target (JSON body, header/cookie, active,
+        OOB and path-parameter checks), logged in on the target's own host when
+        the run uses --auth. Returns None when it cannot be logged in: the run
+        is then marked dead (exit 2), because checking logged-out pages would
+        read as a clean scan.
+    """
+    # The login already failed for good: do not keep trying the same password
+    if session_guard.is_dead():
+        return None
+
+    session = throttle.build_session()
+    username, password = getattr(args, "username", None), getattr(args, "password", None)
+    if not (getattr(args, "auth", False) and username and password):
+        return session
+
+    ok = False
+    try:
+        ok = app_ctx.auth.http_login(session, url, username, password,
+                                     getattr(args, "login_path", None))
+    except Exception:
+        log.debug("active check login raised", exc_info=True)
+    if ok:
+        return session
+
+    session.close()
+    session_guard.mark_dead(app_ctx, "the targeted checks could not log in")
+    return None
+
+
+def guard_points(app_ctx, session, points):
+    """
+        Give every injection point the same session-drop handling the fuzzers
+        have: a logged-out response is never analysed. The session is logged
+        back in and the payload resent once, or the run stops. A point that is
+        still refused after that was not tested, so the run is not clean.
+    """
+    def guarded(point):
+        send, answered = point.send, []
+
+        def guarded_send(value, allow_redirects=True):
+            if session_guard.is_dead():
+                return None
+            resp = send(value, allow_redirects=allow_redirects)
+            if not (session_guard.enabled() and session_guard.looks_logged_out(resp)):
+                answered.append(resp is not None)
+                return resp
+            if not session_guard.recover(session, app_ctx):
+                return None
+            resp = send(value, allow_redirects=allow_redirects)
+            if not session_guard.looks_logged_out(resp):
+                answered.append(resp is not None)
+                return resp
+            if not any(answered):
+                runstate.problem(f"{point.method} {point.url.split('?', 1)[0]} still looked logged out "
+                                 "after logging in, so the active checks could not test it")
+            return None
+        return guarded_send
+
+    for point in points:
+        point.send = guarded(point)
+    return points
 
 
 def run_active_on_points(app_ctx, selected, points):
@@ -50,17 +115,15 @@ def run_active_on_points(app_ctx, selected, points):
 def run_oob_on_points(app_ctx, args, points):
     """Fire OOB callbacks over a list of injection points and correlate hits."""
     from ...fuzzers import oob
-    from ...runtime import throttle
     classes = split_params(getattr(args, "oob_classes", None))
     poll_url = getattr(args, "oob_poll", None)
-    client = oob.HTTPOOBClient(poll_url, throttle.build_session()) if poll_url else oob.NullOOBClient()
+    client = oob.HTTPOOBClient(poll_url, throttle.build_session(for_target=False)) if poll_url else oob.NullOOBClient()
     host = args.oob_host
     app_ctx.util.status(f"[+] OOB checks on {len(points)} parameter(s), callbacks to *.{host}"
                        + (f" (polling {poll_url})" if poll_url else " (no poll endpoint; check your collaborator)"))
     findings, correlation = oob.run_oob(points, host, client=client, classes=classes)
     runstate.add_findings(findings)
-    existing = getattr(args, "_oob_correlation", None) or []
-    args._oob_correlation = existing + correlation
+    engine.current().oob_correlation += correlation
     if not findings:
         app_ctx.util.status(f"[*] OOB: sent {len(correlation)} callback payload(s); "
                            "no confirmed hits (check your collaborator for the tokens).")
@@ -78,8 +141,6 @@ def run_active_oob_crawl(app_ctx, args, endpoints, base, forms=None):
     if not selected and not oob_host:
         return []
 
-    from ...runtime import throttle
-
     scope = getattr(app_ctx, "scope", None)
     eps = [e for e in endpoints
            if (scope is None or scope.fuzz_allows_endpoint(urljoin(base, e.get("url", "")), e.get("params")))]
@@ -90,13 +151,18 @@ def run_active_oob_crawl(app_ctx, args, endpoints, base, forms=None):
                   if (f.get("method") or "GET").upper() == "POST"
                   and (scope is None or scope.fuzz_allows_form(f))]
 
-    session = throttle.build_session()
+    if not eps and not post_forms:
+        return []
+    session = open_session(app_ctx, args, base)
+    if session is None:
+        return []
     out = []
     try:
         points = _crawl_injection_points(app_ctx, eps, session, base)
         points += _form_injection_points(app_ctx, post_forms, session, base)
         if not points:
             return []
+        guard_points(app_ctx, session, points)
         if selected:
             app_ctx.util.status(f"[+] Active checks ({', '.join(sorted(selected))}) on "
                                f"{len(points)} crawled injection point(s)")
@@ -142,7 +208,8 @@ def _crawl_injection_points(app_ctx, endpoints, session, base=""):
             continue
         url = urljoin(base, url)  # crawled URLs may be site-relative
         parsed = urlparse(url)
-        base_vals = {k: (v[0] if v else "1") for k, v in parse_qs(parsed.query).items()}
+        base_vals = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
+        base_vals.update(ep.get("values") or {})
         for p in params:
             base_vals.setdefault(p, "1")
         send_url = parsed._replace(query="", fragment="").geturl()
@@ -203,12 +270,12 @@ def _form_injection_points(app_ctx, forms, session, base=""):
     return points
 
 
-def write_oob_correlation(args, out_folder):
+def write_oob_correlation(out_folder):
     """
         Write the OOB token->injection-point map to the report folder so the
         operator can match collaborator hits to the exact payload by hand.
     """
-    corr = getattr(args, "_oob_correlation", None)
+    corr = engine.current().oob_correlation
     if not corr:
         return
     import json

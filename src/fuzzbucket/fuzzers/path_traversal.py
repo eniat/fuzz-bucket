@@ -3,6 +3,8 @@ import threading
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
 
+import requests
+
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
 from ..runtime.context import AppContext
@@ -15,23 +17,22 @@ class TraversalPathFuzzer(AbstractFuzzer):
     """
     name: str = "path"
 
-    def __init__(self, base_url, wordlist_path=None, max_depth=None, login_username=None, login_password=None,login_path=None, session=None, auth=None, bail_event=None,cfg=None, ctx: AppContext | None = None):
+    def __init__(self, base_url, wordlist_path=None, login_username=None, login_password=None,login_path=None, session=None, auth=None, bail_event=None,cfg=None, ctx: AppContext | None = None):
 
         super().__init__(base_url=base_url, session=session, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
         self.ctx = ctx
         if self.ctx is None:
             raise ValueError("Path Fuzzer requires an AppContext")
 
-        self.max_depth =  max_depth if max_depth is not None else self.cfg["fuzz"]["max_depth_default"]
         self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
 
         # results storage
-        self.visited_paths = set()
-        self.visited_fuzz_paths = set()
-        self.vulnerable_paths = {}
+        self.visited_paths: set = set()
+        self.visited_fuzz_paths: set = set()
+        self.vulnerable_paths: dict = {}
         self.lock = threading.Lock()
-        self.interesting200 = []
-        self.interesting = []
+        self.interesting200: list = []
+        self.interesting: list = []
 
         self.headers = {"User-Agent": self.cfg["http"]["user_agent"]}
         if self.cfg["http"]["add_referer"]:
@@ -47,7 +48,7 @@ class TraversalPathFuzzer(AbstractFuzzer):
         if self.baseline is None:
             self.baseline = self.ctx.base.get_baseline(self.session, self.base_url, self.headers)
 
-    def  run(self, ctx=None, path=None, curr_depth=0):
+    def run(self, ctx=None, path=None):
         """
             Fuzz the URL path using the payload
         """
@@ -55,7 +56,6 @@ class TraversalPathFuzzer(AbstractFuzzer):
         if path is None:
             p = urlparse(self.base_url).path
             path = p if p else "/"
-            curr_depth = 0
 
         if self.baseline is None:
             self.prepare(None)
@@ -78,9 +78,6 @@ class TraversalPathFuzzer(AbstractFuzzer):
 
         # If bail on first then bail
         if self.bail_event and self.bail_event.is_set():
-            return []
-
-        if curr_depth > self.max_depth:
             return []
 
         parsed = urlparse(self.base_url)
@@ -115,6 +112,7 @@ class TraversalPathFuzzer(AbstractFuzzer):
                 return []
 
         batch = []
+        same = 0        # entries that would only repeat a request
 
         for payload in self.payloads:
             # If bail on first then bail
@@ -124,45 +122,30 @@ class TraversalPathFuzzer(AbstractFuzzer):
             for base_path in bases:
                 full_path = base_path + payload
 
-                normalized_payload_path = PurePosixPath(full_path).as_posix().rstrip("/") or "/"
+                target_url = f"{base}/{full_path.lstrip('/')}"
+
+                # Compared as it goes out: requests resolves a plain ../ before
+                # sending, so many entries end up as the very same request
+                try:
+                    sent_url = requests.Request("GET", target_url).prepare().url
+                except (requests.RequestException, ValueError):
+                    sent_url = target_url
 
                 with self.lock:
-                    if normalized_payload_path in self.visited_paths:
+                    if sent_url in self.visited_paths:
+                        same += 1
                         continue
-                    self.visited_paths.add(normalized_payload_path)
+                    self.visited_paths.add(sent_url)
 
-                target_url = f"{base}/{full_path.lstrip('/')}"
-                meta = {"payload": payload, "depth": curr_depth, "kind": "path"}
+                meta = {"payload": payload, "kind": "path", "fuzzed_path": base_path}
                 batch.append(("GET", target_url, {"headers": self.headers}, meta))
 
+        if same:
+            self.ctx.util.status(f"[*] Path fuzzing {path}: {same} wordlist entries become a request that is already "
+                                 f"sent (a plain ../ is resolved first), so {len(batch)} were tested")
+
         # Execute via base helper
-        findings = self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
-        results = list(findings)
-
-        # Pick up interesting_200 and recurse
-        interesting_results = []
-        for find in findings:
-            if getattr(find, "type", None) == "interesting_200":
-                url = find.url
-                parse = urlparse(url)
-                interesting_results.append((parse.path or "/", (curr_depth + 1)))
-
-        if self.bail_event and self.bail_event.is_set():
-            return results
-
-        for (interesting_path, next_depth) in interesting_results:
-            normalized = PurePosixPath(interesting_path).as_posix().rstrip("/") or "/"
-
-            with self.lock:
-                if normalized in self.visited_fuzz_paths:
-                    continue
-
-                self.visited_fuzz_paths.add(normalized)
-            child = self.run(None, interesting_path, next_depth)
-            if child:
-                results.extend(child)
-
-        return results
+        return self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
 
 
     def analyze_response(self, response, meta):
@@ -178,7 +161,7 @@ class TraversalPathFuzzer(AbstractFuzzer):
         if result_type == "skip_similar":
             return None
 
-        # If an interesting_200 then add to results and recurse
+        # If an interesting_200 then add to results
         if result_type == "interesting_200":
             result = Finding(
                 type="interesting_200",
@@ -210,7 +193,7 @@ class TraversalPathFuzzer(AbstractFuzzer):
             return res
 
         # If vulnerability hit add to results
-        if result_type == "vulnerable":
+        if result_type in ("vulnerable", "suspicious"):
             # First timer
             res_type = "path"
             res = Finding(
@@ -221,7 +204,10 @@ class TraversalPathFuzzer(AbstractFuzzer):
                 status_code=status_c,
                 indicator=indicator
             )
-            res.bail = True
+            res.bail = result_type == "vulnerable"
+            res.fuzzed_path = meta.get("fuzzed_path")
+            if result_type == "suspicious":
+                res.confidence = "tentative"
             with self.lock:
                 key = (response.url.split("?", 1)[0], indicator, res_type)
                 self.vulnerable_paths[key] = res

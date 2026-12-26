@@ -1,8 +1,10 @@
 import logging
 import threading
+from collections.abc import Sequence
 from uuid import uuid4
 
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
+from ..runtime import runstate, session_guard
 
 log = logging.getLogger(__name__)
 
@@ -35,7 +37,7 @@ class DomXSSPhase(FuzzerPhase):
             return []
 
         ctx.runtime.util.status("\n[+] Running Dom XSS on discovered forms/endpoints...\n")
-        dom_sess_pool = []
+        dom_sess_pool: Sequence = []
         dom_sess = None
         try:
             dom_sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
@@ -47,6 +49,10 @@ class DomXSSPhase(FuzzerPhase):
             dom_sess = dom_sess_pool[0] if dom_sess_pool else None
         except Exception:
             log.debug("Session pool build failed", exc_info=True)
+
+        # No login, already reported: fuzzing logged-out pages proves nothing
+        if session_guard.is_dead():
+            return []
 
         try:
             bail = threading.Event() if args.bail_on_hit else None
@@ -69,6 +75,7 @@ class DomXSSPhase(FuzzerPhase):
 
         except Exception:
             log.debug("DOM phase failed", exc_info=True)
+            runstate.problem("the DOM XSS check crashed (see --log)")
             return []
 
         finally:

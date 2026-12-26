@@ -8,6 +8,8 @@ import re
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlparse
 
+import pytest
+
 from fuzzbucket.core import probes
 from fuzzbucket.fuzzers import detection
 from fuzzbucket.fuzzers.xss_dom import _STORAGE_PROOF_JS, DomXSSFuzzer
@@ -79,7 +81,7 @@ def test_storage_canary_does_not_leak_to_later_pages(monkeypatch):
 def test_each_test_gets_its_own_canary(monkeypatch):
     fz = DomXSSFuzzer(base_url="http://bench.local/", ctx=SimpleNamespace())
     fz.prepare({"endpoints": [{"url": "/a", "params": ["q"]}, {"url": "/b", "params": ["q"]}]})
-    toks = [c[4] for c in fz.candidates]
+    toks = [tok for c in fz.candidates for _label, tok in c[2]]
     assert len(toks) == len(set(toks))
 
 
@@ -91,3 +93,10 @@ def test_app_saving_raw_param_to_storage_is_not_dom_xss(monkeypatch):
 def test_real_storage_write_still_confirmed(monkeypatch):
     found = _run(monkeypatch, ["/vuln"], _FakeDriver())
     assert found and all(urlparse(f.url).path == "/vuln" for f in found)
+
+
+@pytest.mark.parametrize("indicator,tier", [("dom_global_flag", "confirmed"), ("dom_element_ctx", "firm")])
+def test_dom_xss_is_confirmed_only_when_a_script_ran(monkeypatch, indicator, tier):
+    monkeypatch.setattr(DomXSSFuzzer, "_fired", lambda self, driver, tok: indicator)
+    found = _run(monkeypatch, ["/vuln"], _FakeDriver())
+    assert found and {f.confidence for f in found} == {tier}

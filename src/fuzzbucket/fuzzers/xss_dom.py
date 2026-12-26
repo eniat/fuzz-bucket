@@ -8,6 +8,8 @@ from requests.cookies import RequestsCookieJar
 
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..runtime import runstate
+from ..runtime.browser import open_page
 from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
@@ -30,6 +32,32 @@ def _new_token():
     return f"XSSCanary-{uuid4().hex[:8]}"
 
 
+def _candidate(url, params, raw):
+    """
+        One page load that tests both sources: the payload in every query
+        parameter and in the #fragment, each with its own canary.
+        Returns (url, raw payload, [(label, canary), ...]).
+    """
+    in_query, in_fragment = _new_token(), _new_token()
+    query = "&".join(f"{p}={quote(raw.replace('{CANARY}', in_query), safe='')}" for p in params)
+    fragment = quote(raw.replace("{CANARY}", in_fragment), safe="")
+    sep = "&" if "?" in url else "?"
+    return (f"{url.split('#', 1)[0]}{sep}{query}#{fragment}", raw,
+            [(",".join(params), in_query), ("#fragment", in_fragment)])
+
+
+def _cookie_domain(domain, host):
+    """
+        The domain to give Chrome for a session cookie: "" for one that belongs
+        to this host alone, None for a cookie of another host.
+    """
+    domain, host = (domain or "").lstrip(".").lower(), (host or "").lower()
+    # http.cookiejar stores a name without a dot as localhost.local
+    if domain in ("", host, f"{host}.local"):
+        return ""
+    return domain if host.endswith("." + domain) else None
+
+
 class DomXSSFuzzer(AbstractFuzzer):
     """
         Submits payload via query then loads and checks JS for payload
@@ -46,16 +74,18 @@ class DomXSSFuzzer(AbstractFuzzer):
             self.headers["Referer"] = self.base_url
 
         self.pre_payloads = list(self.cfg["xss"]["dom_payloads"] or [])
-        self.payloads = []
+        self.payloads: list = []
         self.token = token or f"XSSCanary-{uuid4().hex[:8]}"
         self.token_low = self.token.lower()
 
-        self.candidates = []
+        self.candidates: list = []
 
 
         self.headless = headless
 
-        self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
+        # A session from the pool is already logged in
+        self.use_login(auth and session is None, login_username, login_password, login_path, "XSSFuzzer")
+        self.auth = auth
 
 
     def prepare(self, ctx):
@@ -105,14 +135,7 @@ class DomXSSFuzzer(AbstractFuzzer):
             # token stored by one vulnerable page would "confirm" every later
             # page on the same origin.
             for raw in (self.pre_payloads or []):
-                tok = _new_token()
-                marked = raw.replace("{CANARY}", tok)
-                parts = [f"{field}={quote(marked, safe='')}" for field in fields]
-                separator = "&" if "?" in url else "?"
-                cand.append((f"{url}{separator}{'&'.join(parts)}", raw, marked, ",".join(fields), tok))
-                tok = _new_token()
-                marked = raw.replace("{CANARY}", tok)
-                cand.append((f"{url}#{quote(marked, safe='')}", raw, marked, "#fragment", tok))
+                cand.append(_candidate(url, fields, raw))
 
         for ep in (endpoints or []):
             # Build URLs from endpoints
@@ -131,19 +154,12 @@ class DomXSSFuzzer(AbstractFuzzer):
             full_url = raw_url if raw_url.startswith("http") else f"{origin}{raw_url}"
 
             for raw in (self.pre_payloads or []):
-                tok = _new_token()
-                marked = raw.replace("{CANARY}", tok)
-                parts = [f"{p}={quote(marked, safe='')}" for p in params]
-                sep = "&" if "?" in full_url else "?"
-                cand.append((f"{full_url}{sep}{'&'.join(parts)}", raw, marked, ",".join(params), tok))
-                tok = _new_token()
-                marked = raw.replace("{CANARY}", tok)
-                cand.append((f"{full_url}#{quote(marked, safe='')}", raw, marked, "#fragment", tok))
+                cand.append(_candidate(full_url, params, raw))
 
         dedup = {}
-        for (u, raw, marked, label, tok) in cand:
+        for (u, raw, canaries) in cand:
             page_key = u.split("?", 1)[0].split("#", 1)[0]
-            dedup.setdefault((page_key, raw), (u, raw, marked, label, tok))
+            dedup.setdefault((page_key, raw, canaries[0][0]), (u, raw, canaries))
         self.candidates = list(dedup.values())
 
 
@@ -161,7 +177,6 @@ class DomXSSFuzzer(AbstractFuzzer):
             return []
 
         findings = {}
-        seen = set()
         page_rep = set() if self.bail_event is not None else None
 
         # Chrome is routed through the filtering proxy (scope, denylist, rate
@@ -175,7 +190,7 @@ class DomXSSFuzzer(AbstractFuzzer):
         try:
             try:
                 # Extra to match cookies from initial session
-                driver.get(origin)
+                open_page(driver, origin)
 
                 if getattr(self, "session", None):
                     for c in self.session.cookies:
@@ -184,14 +199,17 @@ class DomXSSFuzzer(AbstractFuzzer):
                         if not name or not value:
                             continue
 
-                        domain = (getattr(c, "domain", "") or "").lstrip(".")
+                        domain = _cookie_domain(getattr(c, "domain", ""), parsed.hostname)
                         path = getattr(c, "path", "/") or "/"
 
                         # only push cookies that match the current origin
-                        if domain and not parsed.netloc.endswith(domain):
+                        if domain is None:
                             continue
 
-                        ck = {"name": name, "value": value, "path": path, "domain": domain}
+                        ck = {"name": name, "value": value, "path": path}
+                        # --cookie/-r cookies have no domain: Chrome then uses the current page's
+                        if domain:
+                            ck["domain"] = domain
                         exp = getattr(c, "expires", None)
 
                         if exp is not None:
@@ -203,7 +221,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                         try:
                             driver.add_cookie(ck)
                         except Exception:
-                            log.debug("driver.add_cookie failed: %s", ck, exc_info=True)
+                            log.debug("driver.add_cookie failed for %s", name, exc_info=True)
             except Exception:
                 log.debug("Preloading origin & cookie copy failed", exc_info=True)
 
@@ -221,6 +239,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                 ):
                     self.ctx.util.status("[!] Selenium login failed")
                     log.warning("Selenium login failed during domXSS")
+                    runstate.problem("the browser could not log in, so DOM XSS was not tested")
                     return []
 
                 try:
@@ -240,7 +259,7 @@ class DomXSSFuzzer(AbstractFuzzer):
                 except Exception:
                     log.debug("Copying cookies from driver back to session failed during collection", exc_info=True)
 
-            for fin_url, raw, _marked, label, tok in candidates:
+            for fin_url, raw, canaries in candidates:
                 # If bail on first then bail
                 if self.bail_event and self.bail_event.is_set():
                     break
@@ -250,48 +269,20 @@ class DomXSSFuzzer(AbstractFuzzer):
                 if page_rep is not None and page_key in page_rep:
                     continue
 
-                if (page_key, raw) in seen:
-                    # Skip already tested pages
-                    continue
-                seen.add((page_key, raw))
-
                 try:
-                    driver.get(fin_url)
+                    open_page(driver, fin_url)
                     # time set in config/defaults
                     time.sleep(self.cfg["xss"]["dom_delay_seconds"])
 
-                    # Check for DOM XSS, against this test's own canary only
-                    flag = self.ctx.prob.probe_dom(driver, tok.lower())
-
-                    # Add specific indicators
-                    indicator = None
-                    if flag.get("gflag"):
-                        indicator = "dom_global_flag"
-                    elif flag.get("el"):
-                        indicator = "dom_element_ctx"
-                    elif flag.get("ls") or flag.get("ss"):
-                        indicator = "dom_storage"
-
-                    # dom_storage only counts when our payload's own key holds
-                    # exactly this canary (an app saving the raw parameter to
-                    # storage holds the whole payload, not the bare token). The
-                    # old page_source check could not tell: Chrome serialises
-                    # escaped text with its quotes restored, so a safely
-                    # encoded reflection still looked like an event handler.
-                    if indicator == "dom_storage":
-                        try:
-                            proven = bool(driver.execute_script(_STORAGE_PROOF_JS, tok.lower()))
-                        except Exception:
-                            log.debug("storage proof check failed", exc_info=True)
-                            proven = False
-                        if not proven:
-                            indicator = None
+                    # The canary that fired says which part of the URL did it
+                    fired = ((label, self._fired(driver, tok)) for label, tok in canaries)
+                    label, indicator = next((hit for hit in fired if hit[1]), (None, None))
 
                     if not indicator:
                         continue
 
                     # record result
-                    results_key = (page_key, indicator)
+                    results_key = (page_key, indicator, label)
 
                     if results_key not in findings:
 
@@ -305,7 +296,9 @@ class DomXSSFuzzer(AbstractFuzzer):
                             status_code=200,
                             count=1,
                             payload_samples=[raw],
-                            response_snippet=(driver.page_source or "")[:200]
+                            response_snippet=(driver.page_source or "")[:200],
+                            # The element is in the page, but no script ran
+                            confidence="firm" if indicator == "dom_element_ctx" else "confirmed"
                         )
                         findings[results_key].evidence = {
                             "request": {"method": "GET", "url": fin_url, "headers": {}, "body": None},
@@ -337,6 +330,32 @@ class DomXSSFuzzer(AbstractFuzzer):
             browser.close()
 
         return list(findings.values())
+
+
+    def _fired(self, driver, tok):
+        """
+            The indicator when this canary's payload ran on the open page
+        """
+        # Check for DOM XSS, against this test's own canary only
+        flag = self.ctx.prob.probe_dom(driver, tok.lower())
+
+        if flag.get("gflag"):
+            return "dom_global_flag"
+        if flag.get("el"):
+            return "dom_element_ctx"
+        if not (flag.get("ls") or flag.get("ss")):
+            return None
+
+        # dom_storage only counts when our payload's own key holds exactly
+        # this canary (an app saving the raw parameter to storage holds the
+        # whole payload, not the bare token). The old page_source check could
+        # not tell: Chrome serialises escaped text with its quotes restored,
+        # so a safely encoded reflection still looked like an event handler.
+        try:
+            return "dom_storage" if driver.execute_script(_STORAGE_PROOF_JS, tok.lower()) else None
+        except Exception:
+            log.debug("storage proof check failed", exc_info=True)
+            return None
 
 
     def analyze_response(self, response, meta):

@@ -16,7 +16,7 @@ class PhaseContext:
     base_url: str
     shared: dict[str, Any]
     log: logging.Logger
-    runtime: AppContext | None = None
+    runtime: AppContext
 
 class FuzzerPhase(ABC):
     """

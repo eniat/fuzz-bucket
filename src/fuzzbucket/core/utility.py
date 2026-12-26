@@ -2,6 +2,7 @@ import copy
 import logging
 import posixpath
 import re
+from collections.abc import MutableMapping
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urlparse
@@ -10,6 +11,7 @@ import yaml
 from bs4 import BeautifulSoup
 
 from ..core.reporting import Finding
+from ..runtime import engine
 
 log = logging.getLogger(__name__)
 
@@ -23,17 +25,54 @@ def _load_defaults():
         return yaml.safe_load(f)
 
 
-_LIVE_CFG = {}
+def _engine_cfg():
+    """
+        The active run's config dict, seeded from defaults the first time it is
+        touched (see runtime/engine.py). Each run gets its own, so one run's
+        CLI overrides never bleed into the next.
+    """
+    eng = engine.current()
+    if eng.cfg is None:
+        eng.cfg = copy.deepcopy(_load_defaults())
+    return eng.cfg
+
+
+class _CfgProxy(MutableMapping):
+    """
+        Stands in for the live config. Modules bind `cfg = get_cfg()` at import
+        time, so get_cfg() must return one stable object; this proxy forwards
+        every access to the active engine's config, so the same bound name sees
+        the current run's config rather than a process-wide singleton.
+    """
+
+    def __getitem__(self, key):
+        return _engine_cfg()[key]
+
+    def __setitem__(self, key, value):
+        _engine_cfg()[key] = value
+
+    def __delitem__(self, key):
+        del _engine_cfg()[key]
+
+    def __iter__(self):
+        return iter(_engine_cfg())
+
+    def __len__(self):
+        return len(_engine_cfg())
+
+    def __repr__(self):
+        return repr(_engine_cfg())
+
+
+_PROXY = _CfgProxy()
 
 
 def get_cfg():
     """
-        The live config for the current run. One dict object for the life of
-        the process, so modules that bind it at import time keep seeing it.
+        The live config for the current run. One stable proxy object, so
+        modules that bind it at import time keep seeing the active run's config.
     """
-    if not _LIVE_CFG:
-        _LIVE_CFG.update(copy.deepcopy(_load_defaults()))
-    return _LIVE_CFG
+    return _PROXY
 
 
 def reset_cfg():
@@ -42,9 +81,10 @@ def reset_cfg():
         run() calls this first so CLI overrides never carry over to the next
         run in the same process.
     """
-    _LIVE_CFG.clear()
-    _LIVE_CFG.update(copy.deepcopy(_load_defaults()))
-    return _LIVE_CFG
+    live = _engine_cfg()
+    live.clear()
+    live.update(copy.deepcopy(_load_defaults()))
+    return _PROXY
 
 
 # Module-level handle to the live config. It is the one persistent dict that
@@ -98,7 +138,7 @@ def load_wordlist(path):
     """
         Load payload from wordlist
     """
-    # Check if list is passed via LLM
+    # Check if list is passed
     if isinstance(path, list):
         return _mutate(path)
 
@@ -112,6 +152,80 @@ def load_wordlist(path):
     # Fill the timing placeholder for every check, not only blind SQLi
     words = [expand_time_token(w) if "__TIME__" in w else w for w in words]
     return _mutate(words)
+
+def _finding_group(item, raw_url, sensitive_files, file_extensions):
+    """
+        The normalised identity of one finding for de-duplication: returns
+        (type, indicator, param, method, page_url, key). Findings that share a
+        key (class, host, grouped path, method, param) are merged into one.
+    """
+    typ = (getattr(item, "type", "") or "").lower()
+    indicator = (getattr(item, "indicator", "") or "N/A").strip()
+    param = getattr(item, "param", None)
+
+    try:
+        # Consistent normalization
+        parsed = urlparse(raw_url)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.netloc or "").lower()
+        path = unquote(parsed.path or "/")
+        path = posixpath.normpath(path)
+
+        if not path.startswith("/"):
+            path = "/" + path
+
+        if path != "/" and path.endswith("/"):
+            path = path.rstrip("/")
+    except Exception:
+
+        scheme, host, path = "", "", (raw_url or "/")
+
+    # Work out a group path
+    try:
+        base_c = (path.rsplit("/", 1)[-1] if path else "").lower()
+        query_l = (parsed.query or "").lower()
+
+        files = (base_c.endswith(file_extensions) or base_c in sensitive_files)
+        query = None
+
+        if not files and query_l:
+            for name in sensitive_files:
+                if name in query_l:
+                    query = name
+                    break
+
+        # A path finding has its payload in the URL, so one hole gives many
+        # variants: group those by the file they reached
+        if typ == "path":
+            # but only within the directory (or page) that was fuzzed, since
+            # another directory reading the same file is another hole
+            fuzzed = getattr(item, "fuzzed_path", None)
+            if files:
+                group_path = "/" + base_c
+            elif query:
+                group_path = f"{path} -> {query}"
+            else:
+                group_path = path
+            if fuzzed and unquote(parsed.path or "").startswith(unquote(fuzzed)):
+                group_path = f"{fuzzed} -> {group_path}"
+        else:
+            group_path = path
+    except Exception:
+        group_path = path
+
+    # Where it was found, never the group's name: /view.php is not the URL
+    # of a finding on /app/view.php. A path finding keeps its payload as sent.
+    page_url = raw_url if typ == "path" else f"{scheme}://{host}{path}"
+
+    method = (getattr(item, "method", "GET") or "GET").upper()
+    # One finding per (class, page, method, param): several contexts or
+    # payloads that hit the same param are merged into its indicator
+    # A GET form built from a URL's query and the URL param itself are the
+    # same reflected XSS, so they share a key
+    key_type = "xss_reflected" if (typ in ("xss_param", "xss_form") and method == "GET") else typ
+    key = (key_type, host, group_path, method, param)
+    return typ, indicator, param, method, page_url, key
+
 
 def collapse_duplicates (items: list[Finding]) -> list[Finding]:
     """
@@ -135,63 +249,8 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
         if not raw_url:
             continue
 
-        typ = (getattr(item, "type", "") or "").lower()
-        indicator = (getattr(item, "indicator", "") or "N/A").strip()
-        param = getattr(item, "param", None)
-
-        try:
-            # Consistent normalization
-            parsed = urlparse(raw_url)
-            scheme = (parsed.scheme or "").lower()
-            host = (parsed.netloc or "").lower()
-            path = unquote(parsed.path or "/")
-            path = posixpath.normpath(path)
-
-            if not path.startswith("/"):
-                path = "/" + path
-
-            if path != "/" and path.endswith("/"):
-                path = path.rstrip("/")
-        except Exception:
-
-            scheme, host, path = "", "", (raw_url or "/")
-
-        # Work out a group path
-        try:
-            base_c = (path.rsplit("/", 1)[-1] if path else "").lower()
-            query_l = (parsed.query or "").lower()
-
-            files = (base_c.endswith(file_extensions) or base_c in sensitive_files)
-            query = None
-
-            if not files and query_l:
-                for name in sensitive_files:
-                    if name in query_l:
-                        query = name
-                        break
-
-            # As more variants for path/param due to payload similarity tighter group
-            if ("path" in typ) or ("param" in typ):
-                if files:
-                    group_path = "/" + base_c
-                elif query:
-                    group_path = "/" + query
-                else:
-                    group_path = path
-            else:
-                group_path = path
-        except Exception:
-            group_path = path
-
-        page_url = f"{scheme}://{host}{group_path}"
-
-        method = (getattr(item, "method", "GET") or "GET").upper()
-        # One finding per (class, page, method, param): several contexts or
-        # payloads that hit the same param are merged into its indicator
-        # A GET form built from a URL's query and the URL param itself are the
-        # same reflected XSS, so they share a key
-        key_type = "xss_reflected" if (typ in ("xss_param", "xss_form") and method == "GET") else typ
-        key = (key_type, host, group_path, method, param)
+        typ, indicator, param, method, page_url, key = _finding_group(
+            item, raw_url, sensitive_files, file_extensions)
 
         if key not in groups:
             rep = Finding(
@@ -218,9 +277,14 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
             rep.indicator = indicator if rep.indicator in ("", "N/A", None) else f"{rep.indicator}, {indicator}"
         _rank = {"confirmed": 3, "firm": 2, "tentative": 1}
         item_conf = getattr(item, "confidence", None)
-        if item_conf and _rank.get(item_conf, 0) > _rank.get(rep.confidence, 0):
+        if item_conf and _rank.get(item_conf, 0) > _rank.get(rep.confidence or "", 0):
             rep.confidence = item_conf
-        # Keep the first captured evidence for the group
+            # The proof goes with the confidence it earned, or the report shows
+            # "confirmed" next to a payload that did not confirm anything
+            rep.payload = getattr(item, "payload", None) or rep.payload
+            rep.evidence = getattr(item, "evidence", None) or rep.evidence
+            rep.response_snippet = (getattr(item, "response_snippet", "") or rep.response_snippet or "")[:200]
+        # Else keep the first captured evidence for the group
         if getattr(rep, "evidence", None) is None and getattr(item, "evidence", None) is not None:
             rep.evidence = item.evidence
 
@@ -515,7 +579,7 @@ def extract_identifier(el):
     junk_keywords = cfg["crawler"]["junk_keywords"]
 
     for junk in junk_keywords:
-        if junk in normalized:
+        if normalized.startswith(junk):
             log.debug("Dropping identifier %r as UI noise (matched %r)", raw, junk)
             return None
 
@@ -525,8 +589,10 @@ def status (msg, *args):
     """
         To avoid duplicates when console logging is on
     """
+    from ..runtime import console
+
     # Prepare message
-    text = (msg % args) if args else msg
+    text = console.plain((msg % args) if args else msg, colour=True)
 
     root_logger = logging.getLogger()
     is_configured = getattr(root_logger, "_uf_configured", False)
@@ -546,5 +612,32 @@ def status (msg, *args):
     # If not then print to console so user can see (routed through the console
     # layer so it prints cleanly above an active progress bar)
     if not is_configured or not has_console:
-        from ..runtime import console
         console.emit(text)
+
+
+# A hidden form field that carries a per-request anti-CSRF token or nonce: a
+# crawl captures one value, but single-use tokens change on every submit, so a
+# captured one is refreshed before each payload (see base_fuzzer.send_request).
+_TOKEN_FIELD = re.compile(r"csrf|xsrf|_?token|nonce|authenticity|verification|viewstate|__eventvalidation", re.I)
+
+
+def token_fields(names):
+    """Which of these field names look like an anti-CSRF token / nonce."""
+    return [n for n in (names or []) if n and _TOKEN_FIELD.search(n)]
+
+
+def fresh_tokens_from_html(html, field_names):
+    """
+        The current value of each named hidden field on the page, so a submit
+        carries a fresh token instead of the one captured during the crawl.
+    """
+    out = {}
+    try:
+        soup = BeautifulSoup(html or "", "html.parser")
+    except Exception:
+        return out
+    for name in field_names:
+        el = soup.find(["input", "textarea"], attrs={"name": name})
+        if el is not None and el.get("value") is not None:
+            out[name] = el.get("value")
+    return out

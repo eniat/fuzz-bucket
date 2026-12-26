@@ -191,6 +191,15 @@ def detect_ssti(point, baseline_text="", rng=None):
 _REDIRECT_SENTINEL = "fuzzbucket-redirect.example"
 
 
+# A meta refresh or a JavaScript navigation whose own target is the sentinel.
+# The value merely being on a page that also has a window.location is not one.
+_TO_SENTINEL = r"(?:https?:)?\\?/\\?/" + re.escape(_REDIRECT_SENTINEL)
+_BODY_REDIRECT = re.compile(
+    r"<meta\b(?=[^>]*http-equiv\s*=\s*['\"]?refresh)[^>]*url\s*=\s*['\"]?\s*" + _TO_SENTINEL
+    + r"|\blocation(?:\.href)?\s*=\s*['\"`]" + _TO_SENTINEL
+    + r"|\blocation\.(?:replace|assign)\(\s*['\"`]" + _TO_SENTINEL, re.I)
+
+
 def _redirect_host(location):
     if not location:
         return ""
@@ -232,10 +241,9 @@ def detect_open_redirect(point, rng=None):
                             extra={"location": loc, "status": status})
         # Body-based redirect (meta refresh / JS assignment) is weaker.
         body = _body(resp)
-        if body and _REDIRECT_SENTINEL in body:
-            if re.search(r"(?i)(http-equiv=['\"]?refresh|location\.(href|replace|assign)|window\.location)", body):
-                return _finding("open_redirect", point, t, "body_redirect", resp,
-                                "firm", extra={"sentinel": _REDIRECT_SENTINEL})
+        if body and _BODY_REDIRECT.search(body):
+            return _finding("open_redirect", point, t, "body_redirect", resp,
+                            "firm", extra={"sentinel": _REDIRECT_SENTINEL})
     return None
 
 

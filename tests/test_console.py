@@ -43,9 +43,9 @@ def test_art_banner_has_logo_tagline_and_version():
     from fuzzbucket.runtime import art
     console._BANNER = True
     console._COLOR = False
-    out = console._art_banner("0.3.0")
+    out = console._art_banner("0.2.5")
     assert "A U T O M A T E D   W E B" in out           # the spaced tagline
-    assert "v0.3.0" in out
+    assert "v0.2.5" in out
     assert any("⠀" <= ch <= "⣿" for ch in out)          # the braille logo
     assert len(art.BANNER) == len(art.BANNER_COLOURS)
     assert all(len(line) <= art.BANNER_WIDTH for line in out.splitlines())

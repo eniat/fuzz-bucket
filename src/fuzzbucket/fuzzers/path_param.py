@@ -25,7 +25,7 @@ class ParamPathFuzzer(AbstractFuzzer):
         self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
 
         # results storage
-        self.vulnerable_paths = {}
+        self.vulnerable_paths: dict = {}
         self.lock = threading.Lock()
 
         self.headers = {"User-Agent": self.cfg["http"]["user_agent"]}
@@ -39,7 +39,13 @@ class ParamPathFuzzer(AbstractFuzzer):
 
     def prepare(self, ctx):
         if self.baseline is None:
-            self.baseline = self.ctx.base.get_baseline(self.session, self.base_url, self.headers)
+            self.baseline = self.ctx.base.get_baseline(self.session, self.base_url, self.headers) or {}
+            # The page itself with a harmless value too: whatever it always
+            # shows is not something a payload read
+            normal = self.send_request("GET", self.base_url.replace("FUZZ", "1"), headers=self.headers)
+            if normal is not None:
+                self.baseline = {**self.baseline,
+                                 "content": (self.baseline.get("content") or "") + "\n" + (normal.text or "")}
 
 
     def run(self, ctx=None):
@@ -72,7 +78,7 @@ class ParamPathFuzzer(AbstractFuzzer):
 
             full_url = f"{base_no_query}?{fuzzed_query}"
 
-            meta = {"payload": raw, "kind": "params"}
+            meta = {"payload": raw, "kind": "params", "template": original_query}
             batch.append(("GET", full_url, {"headers": self.headers}, meta))
 
         # Execute via base helper
@@ -87,7 +93,7 @@ class ParamPathFuzzer(AbstractFuzzer):
         """
         result_type, indicator = self.ctx.dete.detect_path_traversal(response, self.baseline)
 
-        if result_type != "vulnerable":
+        if result_type not in ("vulnerable", "suspicious"):
             return None
 
         meta = meta or {}
@@ -103,8 +109,10 @@ class ParamPathFuzzer(AbstractFuzzer):
             status_code=response.status_code,
             indicator=indicator
         )
+        if result_type == "suspicious":
+            res.confidence = "tentative"
         with self.lock:
             key = (response.url.split("?", 1)[0], indicator, "param", self.param)
             self.vulnerable_paths[key] = res
-        res.bail = True
+        res.bail = result_type == "vulnerable"
         return res

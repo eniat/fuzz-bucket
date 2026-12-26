@@ -5,9 +5,15 @@
 import logging
 from urllib.parse import urlparse
 
-from ...runtime import runstate
+from ...runtime import runstate, session_guard
 from .. import targeting
-from .active import active_selected, run_active_on_points, run_oob_on_points
+from .active import (
+    active_selected,
+    guard_points,
+    open_session,
+    run_active_on_points,
+    run_oob_on_points,
+)
 from .options import split_params
 
 log = logging.getLogger(__name__)
@@ -24,6 +30,17 @@ def run_json_target(app_ctx, args, spec, only_params, wordlist_sqli, wordlist_xs
         checks.add("sqli")
     if args.xss_params or args.xss_forms or getattr(args, "all", False):
         checks.add("xss")
+
+    # Checks with no JSON version: never let them pass for tested
+    missing = [token for token, attr in (("sqli-blind", "fuzz_sqli_b"), ("xss-stored", "xss_stored"),
+                                         ("xss-dom", "xss_dom"), ("traversal", "fuzz_paths"),
+                                         ("traversal-params", "fuzz_params"))
+               if getattr(args, attr, False) or getattr(args, "all", False)]
+    if missing and runstate.once("json-checks"):
+        app_ctx.util.status(f"[!] JSON body target: {', '.join(missing)} cannot test a JSON body and did not run on it.")
+        # Named outright they were asked for, --checks all takes what applies
+        if not getattr(args, "all", False):
+            runstate.problem(f"{', '.join(missing)} cannot test a JSON body, so nothing was checked for it there")
     if not checks:
         app_ctx.util.status("[-] JSON body target: choose --checks sqli and/or xss.")
         return []
@@ -34,6 +51,14 @@ def run_json_target(app_ctx, args, spec, only_params, wordlist_sqli, wordlist_xs
         leaves = [p for p in leaves if targeting.json_path_str(p) in keep]
     if not leaves:
         app_ctx.util.status("[-] No JSON leaves to target.")
+        if not only_params:
+            runstate.problem("the JSON body has no value to fuzz, so it was not tested")
+        return []
+
+    # Logged in before the baseline: a baseline of the login page would make
+    # every logged-in answer look like a SQL injection.
+    session = open_session(app_ctx, args, spec.url)
+    if session is None:
         return []
 
     app_ctx.util.status(f"[+] Targeting JSON body of {spec.method} {spec.url} ({len(leaves)} leaf value(s))\n")
@@ -48,9 +73,13 @@ def run_json_target(app_ctx, args, spec, only_params, wordlist_sqli, wordlist_xs
         sqli_wordlist=wordlist_sqli,
         xss_wordlist=wordlist_xss,
         token=f"XSSCanary-{uuid4().hex[:8]}",
+        session=session,
         ctx=app_ctx,
     )
-    results = fuzzer.run() or []
+    try:
+        results = fuzzer.run() or []
+    finally:
+        session.close()
     return app_ctx.util.collapse_duplicates(results)
 
 
@@ -75,6 +104,10 @@ def run_inject_points(app_ctx, args, spec, wordlist_sqli, wordlist_xss):
         app_ctx.util.status("[-] --inject-header/--inject-cookie need --checks sqli and/or xss.")
         return []
 
+    session = open_session(app_ctx, args, spec.url)
+    if session is None:
+        return []
+
     params = dict(spec.query_values) or None
     data = None if spec.json_body is not None else (dict(spec.body_values) or None)
 
@@ -92,14 +125,19 @@ def run_inject_points(app_ctx, args, spec, wordlist_sqli, wordlist_xss):
         json_body=spec.json_body,
         inject_headers=inject_headers,
         inject_cookies=inject_cookies,
-        base_cookies=spec.cookies,
+        base_cookies=_request_cookies(spec, session),
         checks=checks,
         sqli_wordlist=wordlist_sqli,
         xss_wordlist=wordlist_xss,
         token=f"XSSCanary-{uuid4().hex[:8]}",
+        session=session,
         ctx=app_ctx,
     )
-    return app_ctx.util.collapse_duplicates(fuzzer.run() or [])
+    try:
+        results = fuzzer.run() or []
+    finally:
+        session.close()
+    return app_ctx.util.collapse_duplicates(results)
 
 
 def run_active_checks(app_ctx, args, spec, only_params):
@@ -112,7 +150,7 @@ def run_active_checks(app_ctx, args, spec, only_params):
     if not selected:
         return []
 
-    points, session = _targeted_injection_points(app_ctx, spec, only_params)
+    points, session = _targeted_injection_points(app_ctx, args, spec, only_params)
     if not points:
         return []
 
@@ -128,36 +166,46 @@ def run_active_checks(app_ctx, args, spec, only_params):
     return app_ctx.util.collapse_duplicates(findings)
 
 
-def _targeted_injection_points(app_ctx, spec, only_params):
+def _request_cookies(spec, session):
+    """
+        The request's own cookies, minus any the session already holds. Those
+        include every -r cookie, and after a login the target's fresh value:
+        sending the captured one next to it would log the request out again.
+    """
+    held = {c.name for c in session.cookies}
+    return {k: v for k, v in spec.cookies.items() if k not in held} or None
+
+
+def _targeted_injection_points(app_ctx, args, spec, only_params):
     """
         Build an InjectionPoint per query/body parameter of a targeted request,
-        on a fresh throttled session (returned so the caller can close it). Each
-        point sets one value and sends the rest of the request intact.
+        on a fresh session, logged in under --auth (returned so the caller can
+        close it). Each point sets one value and sends the rest of the request
+        intact. No points come back if the login failed.
     """
     from copy import deepcopy
 
     from ...fuzzers.active_checks import InjectionPoint
-    from ...runtime import throttle
     from ..targeting import json_leaf_paths, json_path_str, json_set
 
     cfg = app_ctx.cfg
     only = set(only_params or [])
-    # A JSON body's injection points are its scalar leaves (user.name,
-    # items.0.q), not form fields; a query/form request uses its query and
-    # body fields. -p narrows either by name.
+    # Query fields, plus the body: a JSON body's injection points are its scalar
+    # leaves (user.name, items.0.q), not form fields. -p narrows any by name.
     json_leaves = []
-    query_fields = []
     body_fields = []
+    query_fields = [f for f in spec.query_values.keys() if not only or f in only]
     if spec.json_body is not None:
         json_leaves = [p for p in json_leaf_paths(spec.json_body)
                       if not only or json_path_str(p) in only]
     else:
-        query_fields = [f for f in spec.query_values.keys() if not only or f in only]
         body_fields = [f for f in spec.body_values.keys() if not only or f in only]
     if not (json_leaves or query_fields or body_fields):
         return [], None
 
-    session = throttle.build_session()
+    session = open_session(app_ctx, args, spec.url)
+    if session is None:
+        return [], None
     method = (spec.method or "GET").upper()
     # Query params are passed separately, so strip any query already on the URL
     # or requests would send both and the server keeps the untouched copy.
@@ -166,13 +214,13 @@ def _targeted_injection_points(app_ctx, spec, only_params):
     def make_send(field, is_query):
         def send(value, allow_redirects=True):
             params = dict(spec.query_values)
-            data = dict(spec.body_values)
+            data = {} if spec.json_body is not None else dict(spec.body_values)
             if is_query:
                 params[field] = value
             else:
                 data[field] = value
             kw = {
-                "cookies": dict(spec.cookies) or None,
+                "cookies": _request_cookies(spec, session),
                 "timeout": cfg["http"]["timeout_get_seconds"],
                 "allow_redirects": allow_redirects,
             }
@@ -180,6 +228,8 @@ def _targeted_injection_points(app_ctx, spec, only_params):
                 kw["params"] = params
             if data:
                 kw["data"] = data
+            if spec.json_body is not None:
+                kw["json"] = spec.json_body
             try:
                 return session.request(method, send_url, **kw)
             except Exception:
@@ -194,8 +244,8 @@ def _targeted_injection_points(app_ctx, spec, only_params):
             json_set(body, path, value)
             try:
                 return session.request(
-                    method, send_url, json=body,
-                    cookies=dict(spec.cookies) or None,
+                    method, send_url, json=body, params=spec.query_values or None,
+                    cookies=_request_cookies(spec, session),
                     timeout=cfg["http"]["timeout_post_seconds"],
                     allow_redirects=allow_redirects)
             except Exception:
@@ -210,7 +260,7 @@ def _targeted_injection_points(app_ctx, spec, only_params):
                for f in query_fields]
     points += [InjectionPoint(send=make_send(f, False), param=f, method=method, url=spec.url)
                for f in body_fields]
-    return points, session
+    return guard_points(app_ctx, session, points), session
 
 
 def run_oob_checks(app_ctx, args, spec, only_params):
@@ -223,8 +273,10 @@ def run_oob_checks(app_ctx, args, spec, only_params):
     if not host:
         return []
 
-    points, session = _targeted_injection_points(app_ctx, spec, only_params)
+    points, session = _targeted_injection_points(app_ctx, args, spec, only_params)
     if not points:
+        if session_guard.is_dead():     # the login failed, already reported
+            return []
         app_ctx.util.status("[-] --oob-host needs a target with query/body params.")
         return []
 
@@ -243,7 +295,8 @@ def _path_injection_points(spec, path_meta, session, cfg):
         Build an InjectionPoint per OpenAPI path parameter. For the target
         parameter the segment carries the payload (URL-encoded for the path);
         the other path parameters keep their valid value, so the route still
-        resolves. Query, headers, cookies and any JSON body are sent intact.
+        resolves. Query, cookies and any JSON body are sent intact (the
+        operation's headers are on the session).
     """
     from urllib.parse import quote, urljoin
 
@@ -257,8 +310,6 @@ def _path_injection_points(spec, path_meta, session, cfg):
 
     method = (spec.method or "GET").upper()
     query = dict(spec.query_values) or None
-    headers = dict(spec.headers) or None
-    cookies = dict(spec.cookies) or None
     body = spec.json_body
 
     def make_send(target):
@@ -271,8 +322,7 @@ def _path_injection_points(spec, path_meta, session, cfg):
             kw = {"timeout": cfg["http"]["timeout_get_seconds"], "allow_redirects": allow_redirects}
             if query:
                 kw["params"] = query
-            if headers:
-                kw["headers"] = headers
+            cookies = _request_cookies(spec, session)
             if cookies:
                 kw["cookies"] = cookies
             if body is not None:
@@ -285,7 +335,7 @@ def _path_injection_points(spec, path_meta, session, cfg):
         return send
 
     points = []
-    for name in values:
+    for name in path_meta.get("fuzz", values):
         url = urljoin(base + "/", template.lstrip("/"))
         points.append(InjectionPoint(send=make_send(name), param=f"path:{name}",
                                      method=method, url=url))
@@ -306,23 +356,25 @@ def run_path_param_checks(app_ctx, args, spec, path_meta, wl_sqli, wl_xss):
 
     from ...fuzzers import sqli_verify
     from ...fuzzers._inject_common import analyze_injection
-    from ...runtime import throttle
 
     only = set(split_params(getattr(args, "param", None)) or [])
     if only:
         path_meta = dict(path_meta)
-        path_meta["values"] = {k: v for k, v in path_meta["values"].items()
-                               if k in only or f"path:{k}" in only}
-        if not path_meta["values"]:
+        # Only the named ones are fuzzed, the others keep their valid value
+        path_meta["fuzz"] = [k for k in path_meta["values"] if k in only or f"path:{k}" in only]
+        if not path_meta["fuzz"]:
             return []
 
     cfg = app_ctx.cfg
-    session = throttle.build_session()
+    session = open_session(app_ctx, args, spec.url)
+    if session is None:
+        return []
     findings = []
     try:
         points = _path_injection_points(spec, path_meta, session, cfg)
         if not points:
             return []
+        guard_points(app_ctx, session, points)
 
         selected = active_selected(args)
         if selected:
@@ -363,7 +415,7 @@ def run_path_param_checks(app_ctx, args, spec, path_meta, wl_sqli, wl_xss):
                                           base_text=base_text, base_status=base_status, base_url=point.url)
                     if f:
                         pending.append(f)
-            # A bare 5xx or status change is re-tested with a plain control value
+            # Anything but a SQL error is re-tested with a plain control value
             sqli_verify.verify_pending(
                 pending, lambda _f, p=point, bs=base_status: (p.send, bs, p.param))
             findings += pending

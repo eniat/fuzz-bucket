@@ -53,26 +53,39 @@ def _run(tmp_path, argv):
     return controller.run(build_parser().parse_args(argv))
 
 
-def test_second_run_does_not_inherit_first_runs_overrides(tmp_path):
+def test_second_run_does_not_inherit_first_runs_overrides(tmp_path, monkeypatch):
     defaults = utility._load_defaults()
-    # Nothing listens on port 1, so each run stops at the preflight, after
-    # the overrides have been applied.
+    from fuzzbucket.core.controller import orchestrate
+
+    # Each run gets its own engine, so its config is gone once run() returns
+    # (stronger than before: overrides are not even visible afterwards). Snapshot
+    # the config mid-run, at the preflight, then abort so no network is touched.
+    seen = []
+
+    def capture(app_ctx, args):
+        cfg = utility.get_cfg()
+        seen.append({"timeout": cfg["http"]["timeout_get_seconds"],
+                     "verify": cfg["http"]["verify_tls"],
+                     "ua": cfg["http"]["user_agent"],
+                     "fuzz_all": cfg["fuzz"].get("fuzz_all_fields"),
+                     "mutate": "mutate" in cfg})
+        return False
+    monkeypatch.setattr(orchestrate, "preflight_proxy", capture)
+
     _run(tmp_path, ["http://127.0.0.1:1/?id=1", "--checks", "sqli", "--timeout", "3",
                     "--insecure", "--user-agent", "first-run", "--fuzz-all-fields",
                     "--tamper", "randomcase"])
-    cfg = utility.get_cfg()
-    assert cfg["http"]["timeout_get_seconds"] == 3
-    assert cfg["http"]["verify_tls"] is False
-    assert cfg["fuzz"]["fuzz_all_fields"] is True
-    assert "mutate" in cfg
-
     _run(tmp_path, ["http://127.0.0.1:1/?id=1", "--checks", "sqli"])
-    cfg = utility.get_cfg()
-    assert cfg["http"]["timeout_get_seconds"] == defaults["http"]["timeout_get_seconds"]
-    assert cfg["http"]["verify_tls"] == defaults["http"].get("verify_tls", True)
-    assert cfg["http"]["user_agent"] != "first-run"
-    assert cfg["fuzz"].get("fuzz_all_fields") == defaults["fuzz"].get("fuzz_all_fields")
-    assert "mutate" not in cfg
+
+    first, second = seen
+    assert (first["timeout"], first["verify"], first["ua"], first["fuzz_all"], first["mutate"]) \
+        == (3, False, "first-run", True, True)
+    # The second run starts from the defaults, inheriting nothing from the first
+    assert second["timeout"] == defaults["http"]["timeout_get_seconds"]
+    assert second["verify"] == defaults["http"].get("verify_tls", True)
+    assert second["ua"] != "first-run"
+    assert second["fuzz_all"] == defaults["fuzz"].get("fuzz_all_fields")
+    assert second["mutate"] is False
 
 
 def test_reset_cfg_keeps_the_same_object():
@@ -169,3 +182,12 @@ def test_use_login_skipped_without_credentials():
     cls("http://t/", auth=True, login_username="u", ctx=ctx)
     cls("http://t/", auth=False, login_username="u", login_password="p", ctx=ctx)
     assert calls == []
+
+
+def test_a_run_leaves_the_callers_args_alone(tmp_path):
+    request = tmp_path / "r.txt"
+    request.write_text("GET /a?id=1 HTTP/1.1\nHost: t.test\n\n")
+    args = build_parser().parse_args(["-r", str(request), "--checks", "all", "--dry-run", "--max-time", "5s"])
+    before = dict(vars(args))
+    assert controller.run(args) == 0
+    assert vars(args) == before

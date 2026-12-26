@@ -134,3 +134,17 @@ def test_parse_raw_request_captures_values():
            "username=admin&password=secret&csrf=abc123")
     spec = targeting.parse_raw_request(raw)
     assert spec.body_values == {"username": "admin", "password": "secret", "csrf": "abc123"}
+
+
+def test_blank_values_are_still_parameters():
+    from types import SimpleNamespace
+    spec = targeting.spec_from_args(SimpleNamespace(start_url="http://t/s?q=&page=2", data="name=&x=1", method=None))
+    assert spec.query_values == {"q": "", "page": "2"}
+    assert spec.body_values == {"name": "", "x": "1"}
+
+
+def test_body_request_keeps_its_query_string():
+    spec = targeting.parse_raw_request("POST /save?tenant=3 HTTP/1.1\nHost: t\n"
+                                       "Content-Type: application/x-www-form-urlencoded\n\nname=a")
+    _endpoints, forms, _base = targeting.build_targets(spec)
+    assert forms[0]["url"] == "http://t/save?tenant=3"

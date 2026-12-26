@@ -6,7 +6,153 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-26
+
+Hard limits, a dry run, an authorisation prompt, anti-CSRF token refresh and
+resume, a per-run engine in place of module-level state, and fixes from two
+further reviews for scope, logins, secrets in reports and results that were
+wrong or quietly incomplete.
+
+### Added
+- Hard ceilings on a run: `--max-requests N` and `--max-time DURATION` (e.g.
+  `30s`, `15m`, `2h`). Once either is reached no more requests leave and the
+  run exits `2`. Enforced in one place (the request adapter), so it caps the
+  crawler, the fuzzers and the browser alike, retries and HTTPS tunnels
+  included.
+- `--dry-run` lists what would be tested (mode, injection points, checks,
+  scope, budget) and sends nothing. A guard in the adapter refuses any request
+  while it is on, so it is safe to point at anything.
+- An authorisation prompt before the first request to a public target: confirm
+  the host is in scope, or pass `-y`/`--yes` for CI and scripted runs.
+  Loopback, private (RFC1918) and `.local`/`.test`/`.internal` hosts are taken
+  as authorised, but not names that only look local (`10.example.com`) or the
+  cloud metadata addresses. A public server named by an OpenAPI spec is
+  confirmed too. With no terminal and no `--yes` the run refuses rather than
+  hang.
+- Anti-CSRF token refresh. A form carrying a `csrf`/`xsrf`/`_token`/`nonce`
+  (and similar) field has its page refetched before each submit and the token
+  replaced with the current one, so single-use tokens no longer reject every
+  payload after the first. On by default for forms that have such a field;
+  `--no-csrf-refresh` turns it off.
+- `--resume FILE` records each completed request and skips those already done
+  on a later run, so an interrupted scan does not resend everything. Keyed on
+  the raw payload, the injection point and the rest of the request, not the
+  per-run canary, so it matches across runs. A logged-out or rate-limited
+  answer is not recorded as done.
+
+### Changed
+- `--scope` patterns are stricter. One for a path only counts on the target
+  host, and one for another host has to match its whole name, so
+  `target.example` no longer lets in `target.example.evil.test` or a subdomain.
+- `--safe` also blocks a targeted POST, PUT, PATCH or DELETE, not only crawled
+  POST forms.
+- With `-r`, the request file sets the target. A different URL next to it no
+  longer decides which host the authorisation prompt and the report name.
+- An `--out` folder or `--resume` file that cannot be used stops the run before
+  any traffic, and a report that cannot be written is exit `2`.
+- XSS in an attribute is found by reading the tags. The `xss.regex` settings are
+  gone.
+- The crawler submits a form once with the option a browser would send, not once
+  per `<select>` option. The `crawler.option_capacity` setting is gone.
+- The denylist matches the path and query, not the host name, so
+  `reset.example.com` can be tested. It now also covers `remove` and `drop`,
+  and in the path `purge`, `wipe`, `erase`, `truncate`, `cancel`, `revoke`,
+  `terminate`, `shutdown`, `reboot`, `transfer` and `pay`, as whole words. One
+  `--allow` no longer switches off the whole denylist inside Chrome.
+- An OpenAPI spec cannot pick the host: operations on a host that is not the
+  spec's own, `--base-url` or in `--scope` are skipped with exit `2`.
+- A `--scope` that names a path blocks the HTTPS target in the browser and says
+  so, instead of ending as an empty crawl.
+- `-p` together with `--use-crawler` is refused. It never had an effect there.
+- `--crawler-mode` defaults to `static` when Selenium is not installed.
+- A URL with a `FUZZ` marker runs every selected check that supports it.
+- FuzzBucket says so when it runs as root, where Chrome has no sandbox.
+- XSS is only confirmed when Chrome ran the script (`xss-dom`). XSS read from the
+  response alone is firm, so it is a warning in SARIF. The exit code is the same.
+- One `--cookie` can hold several cookies (`--cookie "a=1; b=2"`).
+- `requests` 2.33.0 or newer is required: older ones have known vulnerabilities.
+- CI also runs a type check (mypy) and a dependency audit, with read-only
+  permissions and actions pinned to a commit.
+- The graded benchmarks were run again and the README tables updated: set 1 F1
+  0.95, set 2 F1 0.90. No true positive was lost.
+- `webdriver-manager` is no longer a dependency (it was not used), and the
+  package has a description, licence and project links.
+- All per-run mutable state (rate limiter, counters, throttle settings, request
+  audit log, run problems/findings, and the merged config) now lives on a
+  single per-run Engine that is activated for the scan and discarded after, in
+  place of the module-level singletons in `throttle`, `runstate` and `utility`.
+  A run starts clean and leaves nothing behind for the next run in the same
+  process, and the request adapter is handed its limiter and counters rather
+  than reaching for globals. (One run at a time per process still holds; two
+  scans at once want two processes.)
+- The two longest functions the review flagged, and both crawler `run()`s, are
+  split into named helpers (`StaticCrawler`/`DynamicCrawler` link and form
+  helpers, `BlindSQLiFuzzer._build_bool_batch`/`_run_timing`,
+  `collapse_duplicates._finding_group`). Behaviour is unchanged; the suite
+  covers them.
+- `controller/orchestrate.py` is split up (`gates`, `plan`, `phase_runner`,
+  `marker`), and a run no longer changes the arguments it was given.
+- The three SQLi fuzzers share one base (`fuzzers/sqli_common.py`) instead of
+  each having a copy. The payloads are the same.
+- The README screenshot is a real 0.2.5 run against the bundled benchmark target.
+
 ### Fixed
+- Scope: the `--proxy` check sent a request to the target before the scope was
+  checked. `--mine` fetched the site root outside `--scope`. Percent-encoding
+  (`/%6cogout`) got past the denylist.
+- The denylist and `--safe` were not applied to every targeted check: header,
+  cookie, JSON and active checks could still send the request.
+- A wrong password was posted once per session, phase and check, which can lock
+  the account. It is now sent once (the browser's login counts separately).
+- A POST was sent again on `429`/`503`.
+- Secrets: `-H` headers went to third-party HTTP hosts through the browser.
+  Reports and `requests.jsonl` kept secrets in URLs, request and response
+  bodies and custom headers. The debug log kept cookie values.
+- False positives: text that only looks like an event handler, or a value next
+  to one, was reported as XSS.
+- Results: a SQL error the page always shows, and markup echoed in JSON or plain
+  text, were reported as findings. The same file read through two directories or
+  pages was merged into one finding. A merged finding could show a payload that
+  did not earn its confidence. An out-of-band hit could be credited to another
+  page with the same parameter name.
+- Coverage: picking `traversal` with other checks tested one page per directory
+  for all of them. `-p` dropped the other path values of an OpenAPI operation.
+  Captured values with `&` or `#` were cut short in GET forms. The collaborator
+  was polled once and a failed poll was ignored. Checks that cannot test a JSON
+  body, and traversal entries that become the same request, were skipped without
+  a word.
+- A login answered with an error status could pass as a success.
+- A SQL error found after a plain server error kept the first payload.
+- OpenAPI: only the first `allOf` part was used, and an example on the parameter
+  itself was ignored.
+- Browser: session cookies were lost for a target with a port, and IPv6 targets
+  could not be tunnelled.
+- Browser: `-H` headers were not sent over HTTPS, and `--cookie` cookies were not
+  sent in the dynamic crawl, so pages behind that login were not seen. Both now
+  go to the target only. If the headers cannot be sent the run exits `2`.
+- The replay `curl` command in a report read a file when the body started with
+  `@`. It now sends the body as it is.
+- Control characters from the target reached the terminal.
+- The rate limiter did not speed up again on `403` and `404` answers.
+- `--cookie` and `-r` cookies are now sent on every request. The session pool
+  cleared them, so the SQLi, XSS, traversal and DOM XSS phases ran logged out.
+  With `--auth` as well, a cookie the target sets replaces a supplied one of
+  the same name instead of both being sent.
+- A wrong password is no longer read as a login when the app answers it with a
+  redirect. The redirect is followed (inside scope) and judged by where it
+  lands: back at the login page, a 401, or a page still showing the login form
+  is a failed login. The run then exits `2` instead of reporting a logged-out
+  scan as clean, and a static crawl that cannot log in exits `2` too.
+- `--auth` now logs in for the active checks (`cmdi`, `ssti`, `redirect`,
+  `crlf`), OOB and OpenAPI path parameters. They ran logged out, so a bug
+  behind a login was missed and a wrong password exited `0`. A login that fails
+  now stops the run with exit `2` before any payload is sent, a dropped session
+  is logged back in, and a page still refused after that exits `2`. A stale
+  `-r` cookie no longer travels next to the fresh session cookie.
+- SQLi baselines keep the captured value of every field except the one being
+  fuzzed, for the content, double-check and timing baselines. They used to
+  send `1` for all of them, so `?page=product&id=5` was compared with a
+  different page and `id` was reported as confirmed SQLi.
 - Crawled HTML forms now retain submitted control values, including hidden
   fields, selected options, checked checkboxes/radio buttons, textareas and
   submit controls. The static and Selenium crawlers preserve these values,
@@ -25,7 +171,8 @@ use [semantic versioning](https://semver.org/).
   ambiguous.
 - Redirects are scope-checked for every request, not just the static
   crawler. All sessions now follow a redirect hop only if it stays on the host
-  that sent it and passes `--scope`, `--exclude` and the built-in denylist;
+  and port that sent it (plain HTTP to HTTPS on the default ports is fine, never
+  the reverse) and passes `--scope`, `--exclude` and the built-in denylist;
   otherwise the 3xx itself is returned. This covers baselines, reactivity and
   XSS probes, stored XSS submit and revisit, form revisits, `--mine` fetches,
   login and the active checks.
@@ -35,6 +182,57 @@ use [semantic versioning](https://semver.org/).
 - `Retry-After` parsing now supports both delta-seconds and HTTP-date values.
 - OpenAPI server variables are expanded using their declared defaults, and
   operation-level/path-level servers take precedence over the root server.
+- Every targeted check logs in with `--auth`: JSON bodies, `--inject-header`,
+  `--inject-cookie` and `FUZZ` runs took their baseline logged out, so any
+  member page read as confirmed SQLi. A page that is still refused after a
+  good login exits `2`.
+- The login picks the form that has the password field (not a search box or a
+  register form), only posts credentials to the target's own host and never
+  from HTTPS to HTTP. The browser login is judged by the page it lands on, so
+  a wrong password that redirects to `/login?error=1` is a failed login.
+- The browser login (dynamic crawl, DOM XSS) finds the form fields and the
+  submit button itself, like the HTTP login does. It only worked on apps whose
+  button is named `Login`.
+- The set 2 benchmark target answers a tier 4 request once. It sent a second
+  response after each one, which corrupted reused connections.
+- `-H`, `--cookie` and login credentials are no longer sent to the `--oob-poll`
+  collaborator or to a spec hosted somewhere else than `--base-url`.
+- A `user:pass@` in the target URL no longer ends up in the console, the audit
+  log and every report. It is sent as an `Authorization` header instead.
+- Runs that tested nothing, or less than asked, no longer exit `0`: no request
+  sent, no `http(s)://` in the target, a misspelled `--checks`, `--tamper`,
+  `--oob-classes` or `-p` name, a malformed `-H`, `--cookie` or JSON `--data`,
+  a target on the denylist or outside `--scope`, a check that crashed, most
+  requests failed, requests still refused with `429` or `503` after the
+  retries, and a dynamic crawl without
+  Selenium.
+- Content-based SQLi needs a control. A changed page is only confirmed when a
+  true and a false condition give different answers, so not-found pages, block
+  pages and pages that change on their own are no longer reported as confirmed.
+- A boolean-blind hit is asked again, in the other order, and is tentative when
+  it does not repeat. Its keywords are matched as whole words ("not found" is
+  not "found").
+- Stored XSS is also looked for on the page a submit redirects to, and the
+  `xss` check reports a payload that turns out to be stored instead of dropping
+  it. DOM XSS tests the `#fragment` again, in the same page load as the query.
+- A page that never finishes loading no longer holds the browser for 5 minutes
+  per payload. Page loads give up after `http.timeout_page_seconds` (15).
+- Open redirects in a page body count only when the redirect itself points at
+  the payload. Path traversal error texts ("permission denied") are tentative.
+- Findings keep the URL they were found on. Same-named files in different
+  folders used to be merged under a shortened URL.
+- Crawled query strings keep their values (`?id=5&lang=en`), blank parameters
+  (`?q=`) are tested, and POST forms keep the query string of their action. The
+  same form is submitted once per crawl, and failed pages count towards
+  `--max-pages`.
+- A POST is only resent after a network error when it never reached the server.
+  A `Retry-After` above `rate.penalty_cap_seconds` is not waited out any more:
+  the request is given up and the run exits `2`.
+- OpenAPI: relative `servers` resolve against the spec's URL, and header and
+  cookie parameters go with every check of their operation.
+- `--log-json` writes valid JSON, and the default log file is `fuzzbucket.log`.
+- Payloads can no longer break the layout of `report.md` or put HTML in it.
+- The README's install line for the `browser` extra works with current pip.
 
 ### Validation notes
 - The Selenium browser extra is optional. Its normal test module is skipped
@@ -45,7 +243,6 @@ use [semantic versioning](https://semver.org/).
   `--exclude` rules are not guaranteed for browser-originated HTTPS requests.
   Use static crawling or targeted requests when strict path-level enforcement
   is required.
-
 
 ## [0.2.4] - 2026-12-15
 

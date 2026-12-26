@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sys
 import threading
@@ -25,6 +26,19 @@ CODES = {
     "cyan": "\x1b[36m",
     "grey": "\x1b[90m",
 }
+
+
+# Control characters, our own colour codes aside (others could hide text)
+_CONTROL = re.compile("(" + "|".join(re.escape(code) for code in CODES.values()) + r")|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def plain(text, colour=False):
+    """
+        Text that is safe to print. URLs, parameter names and errors come from
+        the target, which could otherwise move the cursor, retitle the window
+        or rewrite what is on the screen. colour=True keeps our colours.
+    """
+    return _CONTROL.sub(lambda m: m.group(1) if colour and m.group(1) else "?", str(text))
 
 
 def _auto_color(stream):
@@ -58,7 +72,7 @@ def verbose(text):
         Print only when -v/--verbose is on (routed above any active bar).
     """
     if _VERBOSE:
-        emit(text)
+        emit(plain(text, colour=True))
 
 
 def color_enabled():

@@ -153,7 +153,7 @@ def parse_raw_request(text, default_scheme="http"):
         elif k.lower() not in _DROP_HEADERS:
             clean_headers[k] = v
 
-    query_pairs = parse_qs(urlparse(url).query)
+    query_pairs = parse_qs(urlparse(url).query, keep_blank_values=True)
     query_params = list(query_pairs.keys())
     query_values = {k: (v[0] if v else "") for k, v in query_pairs.items()}
 
@@ -177,7 +177,7 @@ def parse_raw_request(text, default_scheme="http"):
             log.warning("Body looked like JSON but did not parse; treating as form data")
             json_body = None
     if json_body is None and body and ("application/x-www-form-urlencoded" in ctype or ("=" in body and "{" not in body)):
-        body_pairs = parse_qs(body)
+        body_pairs = parse_qs(body, keep_blank_values=True)
         body_params = list(body_pairs.keys())
         body_values = {k: (v[0] if v else "") for k, v in body_pairs.items()}
 
@@ -201,7 +201,7 @@ def spec_from_args(args):
     """
     url = args.start_url or ""
     parsed = urlparse(url)
-    query_pairs = parse_qs(parsed.query)
+    query_pairs = parse_qs(parsed.query, keep_blank_values=True)
     query_params = list(query_pairs.keys())
     query_values = {k: (v[0] if v else "") for k, v in query_pairs.items()}
 
@@ -215,10 +215,10 @@ def spec_from_args(args):
             paths = json_leaf_paths(json_body)
             body_params = [json_path_str(p) for p in paths]
             body_values = {json_path_str(p): json_get(json_body, p) for p in paths}
-        except Exception:
-            json_body = None
+        except ValueError as e:
+            raise ValueError(f"--data looks like JSON but does not parse: {e}") from e
     if json_body is None and data:
-        body_pairs = parse_qs(data)
+        body_pairs = parse_qs(data, keep_blank_values=True)
         body_params = list(body_pairs.keys())
         body_values = {k: (v[0] if v else "") for k, v in body_pairs.items()}
 
@@ -271,9 +271,11 @@ def build_targets(spec, only_params=None):
         form_fields, values = body_params, dict(spec.body_values)
     else:
         form_fields, values = query_params, dict(spec.query_values)
+    # A body request keeps its query string (/api?tenant=3 with a form body)
+    form_url = f"{clean_url}?{parsed.query}" if body_params and parsed.query else clean_url
     forms = []
     if form_fields:
-        forms.append({"url": clean_url, "method": spec.method, "form_fields": sorted(form_fields),
+        forms.append({"url": form_url, "method": spec.method, "form_fields": sorted(form_fields),
                       "values": values, "fuzz_only": fuzz_only})
 
     return endpoints, forms, base

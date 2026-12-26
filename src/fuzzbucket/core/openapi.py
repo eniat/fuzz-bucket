@@ -8,6 +8,7 @@
     spec full of DELETE/POST operations does not fire destructive calls unless
     the operator opts in with --openapi-methods.
 """
+import ipaddress
 import json
 import logging
 from urllib.parse import urljoin, urlparse
@@ -100,7 +101,13 @@ def _example_for(spec, schema, _depth=0):
             return schema[key]
     if schema.get("enum"):
         return schema["enum"][0]
-    for key in ("allOf", "oneOf", "anyOf"):
+    if schema.get("allOf"):
+        # Every part applies at once, the schema's own properties included
+        own = {"properties": schema["properties"]} if schema.get("properties") else None
+        parts = [_example_for(spec, part, _depth + 1) for part in [*schema["allOf"], *([own] if own else [])]]
+        objects = [part for part in parts if isinstance(part, dict)]
+        return {k: v for part in objects for k, v in part.items()} if objects else parts[0]
+    for key in ("oneOf", "anyOf"):
         if schema.get(key):
             return _example_for(spec, schema[key][0], _depth + 1)
 
@@ -132,13 +139,26 @@ def _example_for(spec, schema, _depth=0):
     return "test"
 
 
-def _server_base(spec, base_url, servers=None):
+def _server_base(spec, base_url, servers=None, source=""):
     """
         Where requests go. --base-url wins; otherwise use the first applicable
-        OpenAPI server, expanding its declared default variable values.
+        OpenAPI server, expanding its declared default variable values. A
+        relative server ("/v1", or none at all) means the host that served the
+        spec, so it needs a spec read from a URL.
     """
     if base_url:
         return base_url.rstrip("/")
+    url = _declared_server(spec, servers)
+    if urlparse(url).scheme in ("http", "https"):
+        return url
+    if urlparse(source).scheme in ("http", "https"):
+        return urljoin(source, url or "/").rstrip("/")
+    if url:
+        raise OpenAPIError(f"the spec's server URL {url!r} is relative; pass --base-url")
+    return ""
+
+
+def _declared_server(spec, servers=None):
     servers = spec.get("servers") if servers is None else servers
     servers = servers or []
     if servers and isinstance(servers[0], dict) and servers[0].get("url"):
@@ -154,7 +174,25 @@ def _server_base(spec, base_url, servers=None):
     if host:
         scheme = (spec.get("schemes") or ["https"])[0]
         return f"{scheme}://{host}{spec.get('basePath', '').rstrip('/')}"
-    return ""
+    return str(spec.get("basePath") or "")
+
+
+def host_is_expected(url, source="", base_url=None, scope_set=False):
+    """
+        Whether an operation may be sent to the host the spec names. The spec
+        is somebody's file, so it must not pick a host the operator never
+        mentioned: --base-url, a --scope (checked separately), the host the
+        spec came from and this machine count as mentioned.
+    """
+    host = (urlparse(url).hostname or "").lower()
+    if base_url or scope_set or host == "localhost":
+        return True
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        pass        # a name, such as 127.0.0.1.example.com
+    return bool(host) and host == (urlparse(source).hostname or "").lower()
 
 
 def _is_openapi3(spec):
@@ -175,6 +213,13 @@ def _collect_params(spec, raw_params):
         loc = p.get("in")
         # OpenAPI 3 puts the type under schema; Swagger 2 inlines it
         val = _example_for(spec, p.get("schema") or p)
+        # An example on the parameter itself wins over its schema
+        examples = [_resolve(spec, e) for e in (p.get("examples") or {}).values()] if isinstance(
+            p.get("examples"), dict) else []
+        if "example" in p:
+            val = p["example"]
+        elif examples and isinstance(examples[0], dict) and "value" in examples[0]:
+            val = examples[0]["value"]
         if loc == "query":
             query[name] = val
         elif loc == "header":
@@ -216,7 +261,7 @@ def _fill_path(template, path_values):
     return url
 
 
-def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
+def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS, source=""):
     """
         Turn a parsed spec into a list of (RequestSpec, path_meta) targets.
         path_meta = {"base", "template", "values"} describes the path
@@ -229,7 +274,7 @@ def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
     if not isinstance(paths, dict) or not paths:
         raise OpenAPIError("spec has no paths")
 
-    base = _server_base(spec, base_url)
+    base = _server_base(spec, base_url, source=source)
     if not base and not base_url:
         raise OpenAPIError("no server URL in the spec; pass --base-url")
 
@@ -249,6 +294,7 @@ def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS):
             operation_base = _server_base(
                 spec, base_url,
                 operation.get("servers") or item.get("servers") or spec.get("servers"),
+                source=source,
             )
             if not operation_base:
                 operation_base = base

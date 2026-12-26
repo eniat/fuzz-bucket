@@ -6,6 +6,7 @@ from uuid import uuid4
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
 from ..runtime.context import AppContext
+from ..runtime.throttle import redirect_allowed
 
 log = logging.getLogger(__name__)
 
@@ -30,8 +31,8 @@ class StoredXSSFuzzer(AbstractFuzzer):
 
 
         self.prepared = False
-        self.prebuilt_payloads = []
-        self.reported = set()
+        self.prebuilt_payloads: list = []
+        self.reported: set = set()
 
         self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
 
@@ -177,11 +178,12 @@ class StoredXSSFuzzer(AbstractFuzzer):
                     # If bail on first then bail
                     if self.bail_event and self.bail_event.is_set():
                         break
-                    params = dict(base_p)
+                    # A captured value can hold & or #, which would cut it short
+                    params = {k: quote(str(v), safe="") for k, v in base_p.items()}
                     for f in fuzz_fields:
                         params[f] = enc
 
-                    log_params = [f"{k}={v}" for k, v in params.items()]
+                    log_params = [f"{quote(str(k), safe='')}={v}" for k, v in params.items()]
                     full_url = f"{url}{separator}{'&'.join(log_params)}"
 
                     meta = {"phase": "submit", "kind": "xss_stored_submit",
@@ -208,9 +210,27 @@ class StoredXSSFuzzer(AbstractFuzzer):
         if 300 <= response.status_code < 400 and loc:
             target = urljoin(response.url, loc)
 
-        # revisit without payload to check if stored
-        revisit = (meta or {}).get("origin_url") or target
-        revisit = revisit.split("?", 1)[0]
+        # The payload can show up on the form's own page or on the page the
+        # submit redirected to (/guestbook/add -> /guestbook), so look at both
+        pages = [(meta or {}).get("origin_url") or target]
+        if redirect_allowed(response.url, target):
+            pages.append(target)
+        for revisit in dict.fromkeys(self._without_payload(p) for p in pages):
+            finding = self._stored_on(revisit, response, meta)
+            if finding:
+                return finding
+        return None
+
+
+    def _without_payload(self, url):
+        """The page as a visitor opens it: a query that carries the payload is dropped."""
+        return url.split("?", 1)[0] if self.token in unquote_plus(url) else url
+
+
+    def _stored_on(self, revisit, response, meta):
+        """
+            Open one page without the payload and look for it there
+        """
         try:
             res = self.session.get(revisit, headers=self.headers, timeout=self.cfg["http"]["timeout_get_seconds"], allow_redirects=True)
         except Exception:

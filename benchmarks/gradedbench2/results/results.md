@@ -9,29 +9,29 @@ A second, independently-shaped four-tier target: 50 documented vulnerabilities a
 | cmdi | 5 | 0 | 1 | 1.0 | 0.83 | 0.91 |
 | crlf | 3 | 0 | 0 | 1.0 | 1.0 | 1.0 |
 | redirect | 4 | 0 | 0 | 1.0 | 1.0 | 1.0 |
-| sqli | 10 | 1 | 1 | 0.91 | 0.91 | 0.91 |
+| sqli | 10 | 0 | 1 | 1.0 | 0.91 | 0.95 |
 | ssti | 6 | 0 | 0 | 1.0 | 1.0 | 1.0 |
-| traversal | 7 | 1 | 0 | 0.88 | 1.0 | 0.93 |
-| xss | 12 | 3 | 1 | 0.8 | 0.92 | 0.86 |
+| traversal | 7 | 0 | 0 | 1.0 | 1.0 | 1.0 |
+| xss | 12 | 7 | 1 | 0.63 | 0.92 | 0.75 |
 
 ## FuzzBucket by tier
 
 | Tier | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|
-| tier 1 | 6 | 0 | 0 | 1.0 | 1.0 | 1.0 |
+| tier 1 | 6 | 1 | 0 | 0.86 | 1.0 | 0.92 |
 | tier 2 | 10 | 3 | 0 | 0.77 | 1.0 | 0.87 |
 | tier 3 | 14 | 2 | 2 | 0.88 | 0.88 | 0.88 |
-| tier 4 | 17 | 0 | 1 | 1.0 | 0.94 | 0.97 |
+| tier 4 | 17 | 1 | 1 | 0.94 | 0.94 | 0.94 |
 
-| overall | 47 | 5 | 3 | 0.9 | 0.94 | 0.92 |
+| overall | 47 | 7 | 3 | 0.87 | 0.94 | 0.9 |
 
 ## Baselines (same target, same answer key)
 
 | Tool | Class | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|---|
 | sqlmap | sqli | 5 | 0 | 6 | 1.0 | 0.45 | 0.62 |
-| fuzzbucket | sqli | 10 | 1 | 1 | 0.91 | 0.91 | 0.91 |
+| fuzzbucket | sqli | 10 | 0 | 1 | 1.0 | 0.91 | 0.95 |
 | dalfox | xss | 6 | 0 | 7 | 1.0 | 0.46 | 0.63 |
-| fuzzbucket | xss | 12 | 3 | 1 | 0.8 | 0.92 | 0.86 |
+| fuzzbucket | xss | 12 | 7 | 1 | 0.63 | 0.92 | 0.75 |
 | ffuf | traversal | 4 | 0 | 3 | 1.0 | 0.57 | 0.73 |
-| fuzzbucket | traversal | 7 | 1 | 0 | 0.88 | 1.0 | 0.93 |
+| fuzzbucket | traversal | 7 | 0 | 0 | 1.0 | 1.0 | 1.0 |

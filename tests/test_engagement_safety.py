@@ -316,4 +316,4 @@ def test_session_redirect_guard_stops_at_the_blocked_hop(app):
     finally:
         throttle.configure({})
     # configure() starts every run without a policy
-    assert throttle._CONFIG["redirect_guard"] is None
+    assert throttle._conf()["redirect_guard"] is None

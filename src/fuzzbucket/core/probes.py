@@ -1,6 +1,7 @@
 import logging
 import re
 from html import unescape
+from typing import Any
 
 from ..core.utility import get_cfg, query_string
 from ..runtime.ports import DeteService
@@ -56,7 +57,7 @@ def _send_get(session, url, fields, fuzz_field, inject, headers, values):
     return res.text or "", res.status_code
 
 
-def reactivity_verdict(session, url, method, fields, fuzz_field, dete: "DeteService", headers, values=None):
+def reactivity_verdict(session, url, method, fields, fuzz_field, dete: DeteService | None, headers, values=None):
     """
         Decide whether a parameter is worth the full SQLi payload list.
 
@@ -67,7 +68,7 @@ def reactivity_verdict(session, url, method, fields, fuzz_field, dete: "DeteServ
         on its own between identical requests, so the content diff is not
         trusted. Timing is deliberately never part of this verdict.
     """
-    verdict = {"reactive": False, "signal": None, "dynamic": False}
+    verdict: dict[str, Any] = {"reactive": False, "signal": None, "dynamic": False}
     try:
         if not fields or not fuzz_field:
             return verdict
@@ -150,7 +151,7 @@ def reactivity_verdict(session, url, method, fields, fuzz_field, dete: "DeteServ
         return verdict
 
 
-def probe_reactivity(session, url, method, fields, fuzz_field, dete: "DeteService", headers, values=None):
+def probe_reactivity(session, url, method, fields, fuzz_field, dete: DeteService | None, headers, values=None):
     """
         Backwards-compatible boolean wrapper around reactivity_verdict.
     """

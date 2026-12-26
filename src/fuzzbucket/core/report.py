@@ -1,17 +1,18 @@
 import html as _html
 import json
+import re
 import shlex
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
-from ..runtime import console
+from ..runtime import console, engine
 
 # Confidence tiers for findings.
-CONFIRMED_TYPES = {"xss_param", "xss_form", "xss_stored", "xss_dom",
-                   "sqli_inj", "sqli_blind", "path", "param",
+CONFIRMED_TYPES = {"xss_dom", "sqli_inj", "sqli_blind", "path", "param",
                    "cmdi", "cmdi_time", "ssti", "open_redirect", "crlf", "oob"}
-FIRM_TYPES = {"sqli_potential"}
+# These read the response only: a CSP can still stop the script. xss_dom ran it.
+FIRM_TYPES = {"sqli_potential", "xss_param", "xss_form", "xss_stored"}
 
 _CONF_STYLE = {
     "confirmed": ("red", "bold"),
@@ -34,6 +35,14 @@ def classify_confidence(finding):
 # reports are shared with clients and teammates.
 SENSITIVE_HEADERS = {"authorization", "proxy-authorization", "cookie", "set-cookie",
                      "x-api-key", "x-auth-token", "x-csrf-token", "x-xsrf-token"}
+# -H / -r headers with nothing secret in them, kept so a replay still works
+_PLAIN_HEADERS = {"accept", "accept-language", "accept-encoding", "cache-control", "connection", "content-type",
+                  "origin", "pragma", "referer", "upgrade-insecure-requests", "user-agent", "x-requested-with"}
+# Field, parameter and header names that hold a credential
+_SECRET_NAME = re.compile(
+    r"passw|passphrase|(?:^|[_\-.])(?:pwd|pass|auth|sid|jwt|key|sig|signature)(?:$|[_\-.])|secret|token|credential|"
+    r"session|api[_\-]?key|access[_\-]?key|private[_\-]?key|authorization", re.I)
+_JSON_PAIR = re.compile(r"""("([^"\\]{1,80})"\s*:\s*)("(?:[^"\\]|\\.)*"?|-?\d[\d.eE+\-]*)""")
 REDACTED = "<redacted>"
 _REDACT = {"on": True}
 
@@ -46,14 +55,48 @@ def _redact_headers(headers):
     out = dict(headers or {})
     if not _REDACT["on"]:
         return out
+    # Whatever the operator passed with -H is treated as a credential
+    given = {k.lower() for k in engine.current().throttle_config.get("headers") or {}} - _PLAIN_HEADERS
     for k in list(out):
-        if k.lower() in SENSITIVE_HEADERS:
+        if k.lower() in SENSITIVE_HEADERS or k.lower() in given or _SECRET_NAME.search(k):
             out[k] = REDACTED
+        elif k.lower() in ("location", "referer"):
+            out[k] = redact_url(out[k])
     return out
 
 
+def _redact_pairs(text):
+    """name=value&... with the value of every secret name left out."""
+    out = []
+    for pair in text.split("&"):
+        name, sep, _value = pair.partition("=")
+        out.append(f"{name}={REDACTED}" if sep and _SECRET_NAME.search(name) else pair)
+    return "&".join(out)
+
+
+def redact_url(url):
+    """The URL with secret query values left out (?api_key=<redacted>)."""
+    if not _REDACT["on"] or "?" not in str(url or ""):
+        return url
+    try:
+        parts = urlsplit(url)
+        return urlunsplit(parts._replace(query=_redact_pairs(parts.query)))
+    except ValueError:
+        return url
+
+
+def redact_body(text):
+    """A request or response body with secret form and JSON values left out."""
+    if not _REDACT["on"] or not text:
+        return text
+    if re.match(r"[^\s<>{}=&]{1,200}=", text):
+        return _redact_pairs(text)
+    return _JSON_PAIR.sub(lambda m: m.group(1) + f'"{REDACTED}"' if _SECRET_NAME.search(m.group(2)) else m.group(0),
+                          text)
+
+
 def _curl(req):
-    parts = ["curl", "-i", "-X", (req.method or "GET"), shlex.quote(req.url or "")]
+    parts = ["curl", "-i", "-X", (req.method or "GET"), shlex.quote(redact_url(req.url) or "")]
     for k, v in _redact_headers(req.headers).items():
         if k.lower() == "content-length":
             continue
@@ -62,7 +105,8 @@ def _curl(req):
     if isinstance(body, bytes):
         body = body.decode("utf-8", "replace")
     if body:
-        parts += ["--data", shlex.quote(body)]
+        # --data would read a body that starts with @ from a file
+        parts += ["--data-raw", shlex.quote(redact_body(body))]
     return " ".join(parts)
 
 
@@ -70,8 +114,8 @@ def _request_dict(req):
     body = req.body
     if isinstance(body, bytes):
         body = body.decode("utf-8", "replace")
-    return {"method": req.method, "url": req.url,
-            "headers": _redact_headers(req.headers), "body": body}
+    return {"method": req.method, "url": redact_url(req.url),
+            "headers": _redact_headers(req.headers), "body": redact_body(body)}
 
 
 def build_evidence(response, body_cap=4000, setup=None):
@@ -88,7 +132,7 @@ def build_evidence(response, body_cap=4000, setup=None):
             "response": {
                 "status": response.status_code,
                 "headers": _redact_headers(response.headers),
-                "body": (response.text or "")[:body_cap],
+                "body": redact_body((response.text or "")[:body_cap]),
             },
             "curl": _curl(req),
         }
@@ -131,8 +175,8 @@ def print_findings_table(findings, show_tentative=False, stream=None):
     stream.write(f"  {'CONF':<9} {'TYPE':<16} {'METHOD':<6} {'PARAM':<14} URL\n")
     for conf, f in rows:
         tag = console.colorize(f"{conf:<9}", *_CONF_STYLE.get(conf, ("white",)))
-        param = (f.param or "-")[:14]
-        stream.write(f"  {tag} {(f.type or ''):<16} {(f.method or ''):<6} {param:<14} {f.url}\n")
+        param = console.plain(f.param or "-").replace("\n", "?")[:14]
+        stream.write(f"  {tag} {(f.type or ''):<16} {(f.method or ''):<6} {param:<14} {console.plain(f.url)}\n")
     if tentative and not show_tentative:
         stream.write(f"  ({tentative} tentative lead(s) hidden; --report-all to show, full detail in the report)\n")
 
@@ -159,12 +203,31 @@ def output_dir(out_base, target_url):
     """
         A timestamped folder named after the target host.
     """
-    host = urlparse(target_url or "").netloc or "target"
-    host = host.replace(":", "_")
+    parts = urlparse(target_url or "")
+    host = re.sub(r"[^\w.\-]", "_", parts.hostname or "target")
+    if parts.port:
+        host += f"_{parts.port}"
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     folder = Path(out_base) / f"{host}_{ts}"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+def _code(text):
+    """
+        A Markdown code span that payloads cannot end: one backtick more than
+        the longest run inside, on one line.
+    """
+    text = str(text).replace("\r", "\\r").replace("\n", "\\n")
+    ticks = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}"
+
+
+def _plain(text):
+    """Target-controlled text outside a code span: no HTML, links or line breaks."""
+    text = _html.escape(" ".join(str(text).split()), quote=False)
+    return re.sub(r"([\\`*_\[\]|])", r"\\\1", text)
 
 
 def write_reports(folder, target_url, findings, stats=None):
@@ -172,6 +235,9 @@ def write_reports(folder, target_url, findings, stats=None):
         Write findings.json, report.md, report.html and findings.sarif into folder.
     """
     folder = Path(folder)
+    target_url = redact_url(target_url)
+    for f in (findings or []):
+        f.url, f.response_snippet = redact_url(f.url), redact_body(f.response_snippet)
     counts = _summary_counts(findings)
     generated = datetime.now(timezone.utc).isoformat()
 
@@ -202,7 +268,7 @@ def _markdown(target, generated, findings, counts, stats):
     if (stats or {}).get("interrupted"):
         lines += ["**Interrupted: partial results only.**", ""]
     for why in (stats or {}).get("incomplete") or []:
-        lines.append(f"**Scan incomplete:** {why}  ")
+        lines.append(f"**Scan incomplete:** {_plain(why)}  ")
     if (stats or {}).get("incomplete"):
         lines.append("")
     for conf in ("confirmed", "firm", "tentative"):
@@ -211,14 +277,14 @@ def _markdown(target, generated, findings, counts, stats):
             continue
         lines.append(f"## {conf.capitalize()} ({len(group)})")
         for f in group:
-            lines.append(f"- **{f.type}** {f.method} `{f.url}`" + (f" param `{f.param}`" if f.param else ""))
+            lines.append(f"- **{f.type}** {f.method} {_code(f.url)}" + (f" param {_code(f.param)}" if f.param else ""))
             if f.payload:
-                lines.append(f"  - payload: `{f.payload}`")
+                lines.append(f"  - payload: {_code(f.payload)}")
             if f.indicator:
-                lines.append(f"  - indicator: {f.indicator}")
+                lines.append(f"  - indicator: {_plain(f.indicator)}")
             ev = getattr(f, "evidence", None)
             if ev and ev.get("curl"):
-                lines.append(f"  - replay: `{ev['curl']}`")
+                lines.append(f"  - replay: {_code(ev['curl'])}")
         lines.append("")
     return "\n".join(lines)
 

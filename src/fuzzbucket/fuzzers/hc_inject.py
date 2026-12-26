@@ -106,7 +106,7 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
         if not (self.sqli_payloads or self.xss_payloads):
             return []
 
-        base = self._send()
+        base = self._send(cookies=dict(self.base_cookies))
         if base is not None:
             self.base_text, self.base_status = (base.text or ""), base.status_code
 
@@ -177,7 +177,7 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
                     add_point(where, name, marked, "xss", marked)
 
         findings = self.run_batch(batch, concurrency=self.cfg["concurrency"]["max_workers"])
-        # A bare 5xx or status change is re-tested with a plain control value
+        # Anything but a SQL error is re-tested with a plain control value
         sqli_verify.verify_pending(findings, self._verify_send)
         return findings
 

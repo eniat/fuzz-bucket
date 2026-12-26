@@ -28,14 +28,18 @@ class BothCrawler:
 
         # merge retreived endpoints
         e_map: dict[tuple[str,str], set[str]] = {}
+        ev_map: dict[tuple[str, str], dict] = {}
 
         for src in (s_end, d_end):
             for end in src:
                 key = (end["url"], end["method"])
 
                 e_map.setdefault(key, set()).update(end.get("params", []))
+                ev_map[key] = {**(end.get("values") or {}), **ev_map.get(key, {})}
 
-        endpoints = [{"url": url, "method": meth, "params": sorted(list(params))}for (url, meth), params in e_map.items()]
+        endpoints = [{"url": url, "method": meth, "params": sorted(list(params)),
+                      "values": ev_map[(url, meth)]}
+                     for (url, meth), params in e_map.items()]
 
         # merge retrieved forms
         f_map: dict[tuple[str, str], set[str]] = {}

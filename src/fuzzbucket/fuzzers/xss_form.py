@@ -30,7 +30,7 @@ class FormXSSFuzzer(AbstractFuzzer):
 
 
         self.prepared = False
-        self.prebuilt_payloads = []
+        self.prebuilt_payloads: list = []
 
         p = urlparse(self.base_url)
         self.origin = f"{p.scheme}://{p.netloc}"
@@ -193,11 +193,12 @@ class FormXSSFuzzer(AbstractFuzzer):
                     # If bail on first then bail
                     if self.bail_event and self.bail_event.is_set():
                         break
-                    params = dict(base_p)
+                    # A captured value can hold & or #, which would cut it short
+                    params = {k: quote(str(v), safe="") for k, v in base_p.items()}
                     for f in fuzz_field:
                         params[f] = enc
 
-                    log_params = [f"{k}={v}" for k, v in params.items()]
+                    log_params = [f"{quote(str(k), safe='')}={v}" for k, v in params.items()]
                     full_url = f"{url}{separator}{'&'.join(log_params)}"
 
                     meta = {
@@ -258,13 +259,15 @@ class FormXSSFuzzer(AbstractFuzzer):
         if 300 <= response.status_code < 400 and loc:
             target = urljoin(response.url, loc)
 
-        # revisit without payload to check if stored
+        # revisit without payload to check if stored. Still a finding, but of
+        # the stored kind: it used to be dropped, so --checks xss alone said
+        # nothing about it
+        stored = False
         revisit = (meta or {}).get("origin_url") or target
         revisit = revisit.split("?", 1)[0]
         try:
             res = self.session.get(revisit, headers=self.headers, timeout=self.cfg["http"]["timeout_get_seconds"],allow_redirects=True)
-            if self.token_b in (res.content or b""):
-                return None
+            stored = self.token_b in (res.content or b"") and self.ctx.dete.detect_xss(res.text or "", self.token)[0]
         except Exception:
             log.debug("Revisit check failed for %s", revisit, exc_info=True)
             pass
@@ -272,7 +275,7 @@ class FormXSSFuzzer(AbstractFuzzer):
         payload = (meta or {}).get("payload")
         method = (meta or {}).get("method")
         finding = Finding(
-            type="xss_form",
+            type="xss_stored" if stored else "xss_form",
             url=(meta or {}).get("origin_url") or response.url.split("?", 1)[0],
             method=method,
             param=",".join((meta or {}).get("fields") or []) or None,
@@ -281,5 +284,13 @@ class FormXSSFuzzer(AbstractFuzzer):
             status_code=response.status_code,
             response_snippet=body[:200],
         )
+        # A stored one is replayed as the submit, then the page that shows it
+        if stored:
+            try:
+                from ..core.report import build_evidence
+                submit = response.history[0] if getattr(response, "history", None) else response
+                finding.evidence = build_evidence(res, setup=submit)
+            except Exception:
+                log.debug("stored evidence capture failed", exc_info=True)
         finding.bail = True
         return finding

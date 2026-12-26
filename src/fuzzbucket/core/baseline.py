@@ -52,7 +52,16 @@ def get_baseline(session, base_url, headers):
         log.debug("get_baseline request failed for %s", test_url, exc_info=True)
         return {"content": ""}
 
-def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilService"):
+def baseline_values(fields, values=None, target=None):
+    """
+        The field values a baseline sends: the fuzz request with a plain "1" in
+        place of the payload. Every other field keeps its captured value, so
+        the only difference between the two requests is the payload.
+    """
+    vals = values or {}
+    return {f: ("1" if f == target else vals.get(f, "1")) for f in fields}
+
+def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilService", values=None, target=None):
     """
         Get baseline to compare if SQLi worked. Uses the same redirect policy
         and timeout as the fuzz requests it is compared with, so a normal
@@ -60,7 +69,7 @@ def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilServic
     """
     try:
         if method == "POST":
-            base_data = {f: "1" for f in fields}
+            base_data = baseline_values(fields, values, target)
 
             res = session.post(
                 endpoint,
@@ -82,7 +91,7 @@ def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilServic
 
             html = res.text or ""
 
-            params = {f: "1" for f in fields}
+            params = baseline_values(fields, values, target)
             params = util.auto_submits(html, params)
 
             res = session.get(
@@ -101,7 +110,7 @@ def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilServic
         log.debug("sqli_baseline failed for %s %s", method, endpoint, exc_info=True)
         return "",0
 
-def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilService", probes):
+def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilService", probes, values=None, target=None):
     """
         Get time baseline for blind SQLi timing
     """
@@ -118,7 +127,7 @@ def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilSe
 
             html = res.text or ""
 
-            base_data = {f: "1" for f in fields}
+            base_data = baseline_values(fields, values, target)
             base_data = util.auto_submits(html, base_data)
 
             for _ in range(max(1, int(probes))):
@@ -142,7 +151,7 @@ def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilSe
 
             html = res.text or ""
 
-            params = {f: "1" for f in fields}
+            params = baseline_values(fields, values, target)
             params = util.auto_submits(html, params)
 
             for _ in range(max(1, int(probes))):

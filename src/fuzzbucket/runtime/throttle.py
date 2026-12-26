@@ -6,6 +6,9 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import NewConnectionError
+
+from . import engine, runstate
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +89,7 @@ class Stats:
         self.throttled = 0
         self.errors = 0
         self.timeouts = 0
+        self.refused = 0        # still 429/503 after the retries: never tested
 
     def add_request(self, n=1):
         with self.lock:
@@ -107,6 +111,10 @@ class Stats:
         with self.lock:
             self.timeouts += n
 
+    def add_refused(self, n=1):
+        with self.lock:
+            self.refused += n
+
     def snapshot(self):
         with self.lock:
             return {
@@ -115,22 +123,106 @@ class Stats:
                 "throttled": self.throttled,
                 "errors": self.errors,
                 "timeouts": self.timeouts,
+                "refused": self.refused,
             }
 
 
-# Run wide singletons. configure() rebuilds them from the merged config.
-LIMITER = RateLimiter()
-STATS = Stats()
+def limiter():
+    """
+        The active run's rate limiter. configure() builds one per run; outside
+        a run the engine's default is used.
+    """
+    cur = engine.current()
+    if cur.limiter is None:
+        cur.limiter = RateLimiter()
+    return cur.limiter
 
-# Optional JSONL audit log of every request (time, method, URL, status).
-_AUDIT = {"fh": None, "lock": threading.Lock()}
+
+def stats():
+    """The active run's counters (see limiter())."""
+    cur = engine.current()
+    if cur.stats is None:
+        cur.stats = Stats()
+    return cur.stats
+
+
+class BudgetExceeded(requests.exceptions.RequestException):
+    """
+        Raised by the adapter once --max-requests or --max-time is reached, so
+        every further request stops before it leaves and the scan winds down.
+    """
+
+
+class Budget:
+    """
+        A hard ceiling on a run: a request count, a wall-clock time, or both.
+        Once either is hit no more requests are sent. Shared across threads.
+    """
+
+    def __init__(self, max_requests=0, max_seconds=0.0):
+        self.max_requests = max(0, int(max_requests or 0))
+        self.max_seconds = max(0.0, float(max_seconds or 0.0))
+        self.start = time.monotonic()
+        self.sent = 0
+        self.reason = None
+        self.lock = threading.Lock()
+
+    def out_of_time(self):
+        """Whether --max-time has passed (for a tunnel that is already open)."""
+        return bool(self.max_seconds) and (time.monotonic() - self.start) >= self.max_seconds
+
+    def take(self):
+        """
+            Reserve one request. Returns None if it may go, or a reason string
+            once a limit is reached (the same reason from then on).
+        """
+        with self.lock:
+            if self.reason:
+                return self.reason
+            if self.max_seconds and (time.monotonic() - self.start) >= self.max_seconds:
+                self.reason = f"the --max-time limit of {int(self.max_seconds)}s was reached"
+            elif self.max_requests and self.sent >= self.max_requests:
+                self.reason = f"the --max-requests limit of {self.max_requests} was reached"
+            else:
+                self.sent += 1
+            return self.reason
+
+
+def set_budget(max_requests=0, max_seconds=0.0):
+    """
+        Install a hard request/time ceiling for the active run, or clear it with
+        no limits. Returns the Budget (or None).
+    """
+    cur = engine.current()
+    cur.budget = Budget(max_requests, max_seconds) if (max_requests or max_seconds) else None
+    return cur.budget
+
+
+def budget():
+    return engine.current().budget
+
+
+def take_budget():
+    """
+        Reserve one request against the run's hard limits. Returns None if it
+        may go, or the reason once a limit is reached (recorded once, exit 2).
+    """
+    cap = engine.current().budget
+    reason = cap.take() if cap is not None else None
+    if reason and runstate.once("budget-stop"):
+        runstate.problem(reason + ", so the scan was stopped early and some checks did not run")
+    return reason
 
 
 def _audit_write(method, url, status, ms):
-    fh = _AUDIT["fh"]
+    audit = engine.current().audit
+    fh = audit["fh"]
     if fh is None:
         return
     import json as _json
+
+    from ..core.report import redact_url
+    url = redact_url(url)
     now = time.time()
     line = _json.dumps({
         "ts": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now)) + ".%03d" % int((now % 1) * 1000),
@@ -140,7 +232,8 @@ def _audit_write(method, url, status, ms):
         "status": status,
         "ms": round(ms, 1),
     })
-    with _AUDIT["lock"]:
+    audit = engine.current().audit
+    with audit["lock"]:
         try:
             fh.write(line + "\n")
             fh.flush()
@@ -152,30 +245,24 @@ def set_audit_log(path):
     """
         Start (or stop, with None) a JSONL audit log of every request.
     """
-    with _AUDIT["lock"]:
-        if _AUDIT["fh"] is not None:
+    audit = engine.current().audit
+    with audit["lock"]:
+        if audit["fh"] is not None:
             try:
-                _AUDIT["fh"].close()
+                audit["fh"].close()
             except Exception:
                 pass
-            _AUDIT["fh"] = None
+            audit["fh"] = None
         if path:
             try:
-                _AUDIT["fh"] = open(path, "a", encoding="utf-8")
+                audit["fh"] = open(path, "a", encoding="utf-8")
             except Exception:
-                _AUDIT["fh"] = None
+                audit["fh"] = None
 
-_CONFIG = {
-    "redirect_guard": None,
-    "retries": 0,
-    "backoff": 0.3,
-    "honor_retry_after": True,
-    "pool_size": 10,
-    "headers": {},
-    "cookies": {},
-    "proxies": None,
-    "verify": True,
-}
+
+def _conf():
+    """The active run's throttle settings (see engine.py)."""
+    return engine.current().throttle_config
 
 
 def _retry_after_seconds(response):
@@ -196,6 +283,19 @@ def _retry_after_seconds(response):
         return max(0.0, retry_at.timestamp() - time.time())
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _safe_to_resend(request, error):
+    """
+        Whether a dropped connection may be retried. A GET always, a POST only
+        if it never left: the target may have acted on it already.
+    """
+    if (request.method or "").upper() in ("GET", "HEAD", "OPTIONS"):
+        return True
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return True
+    cause = error.args[0] if error.args else None
+    return isinstance(getattr(cause, "reason", cause), NewConnectionError)
 
 
 def net_elapsed_ms(response):
@@ -223,18 +323,35 @@ class ThrottledHTTPAdapter(HTTPAdapter):
     """
 
     def __init__(self, *args, limiter=None, stats=None, retries=0, backoff=0.3, honor_retry_after=True, **kwargs):
-        self.limiter = limiter if limiter is not None else LIMITER
-        self.stats = stats if stats is not None else STATS
+        self.limiter = limiter if limiter is not None else globals()["limiter"]()
+        self.stats = stats if stats is not None else globals()["stats"]()
         self.retries = max(0, int(retries))
         self.backoff = max(0.0, float(backoff))
         self.honor_retry_after = bool(honor_retry_after)
         super().__init__(*args, **kwargs)
 
     def send(self, request, **kwargs):
+        cur = engine.current()
+        # --dry-run must never touch the network. The controller lists the plan
+        # and returns before any fuzzing, so this is a safety net: if a code
+        # path still tries to send, stop it loudly rather than leak a request.
+        if cur.dry_run:
+            raise BudgetExceeded("--dry-run: no request was sent")
+
         host = urlparse(request.url).netloc
         attempt = 0
 
+        # A 429/503 can come after the app acted on a POST, so only a request
+        # that changes nothing is sent again
+        resendable = (request.method or "").upper() in ("GET", "HEAD", "OPTIONS")
+
         while True:
+            # Hard ceiling first: once --max-requests / --max-time is reached,
+            # nothing leaves. Every send counts, retries included.
+            reason = take_budget()
+            if reason:
+                raise BudgetExceeded(reason)
+
             # Space out before every real network hit, retries included
             self.limiter.acquire(host)
 
@@ -243,7 +360,7 @@ class ThrottledHTTPAdapter(HTTPAdapter):
                 response = super().send(request, **kwargs)
             except requests.exceptions.ConnectionError as e:
                 # Covers connect timeouts too, but not read timeouts
-                if attempt < self.retries:
+                if attempt < self.retries and _safe_to_resend(request, e):
                     attempt += 1
                     self.stats.add_retry()
                     time.sleep(self.backoff * (2 ** (attempt - 1)))
@@ -273,8 +390,17 @@ class ThrottledHTTPAdapter(HTTPAdapter):
             self.stats.add_request()
             _audit_write(request.method, request.url, response.status_code, net_ms)
 
-            if response.status_code in BACKOFF_STATUSES and attempt < self.retries:
+            if response.status_code in BACKOFF_STATUSES and attempt < self.retries and resendable:
                 retry_after = _retry_after_seconds(response) if self.honor_retry_after else None
+                # A target can ask for an hour. Do not hang that long, and do
+                # not push on sooner than asked either: give this request up.
+                if retry_after is not None and retry_after > self.limiter.penalty_cap:
+                    runstate.problem(f"{host} asked for a {int(retry_after)}s pause (Retry-After), longer than the "
+                                     f"{int(self.limiter.penalty_cap)}s this tool waits, so some requests were not tested")
+                    self.limiter.penalise(host, retry_after)
+                    self.stats.add_throttled()
+                    self.stats.add_refused()
+                    return response
                 wait = retry_after if retry_after is not None else self.backoff * (2 ** attempt)
                 self.limiter.penalise(host, retry_after if retry_after is not None else wait)
                 self.stats.add_throttled()
@@ -283,7 +409,15 @@ class ThrottledHTTPAdapter(HTTPAdapter):
                     time.sleep(wait)
                 continue
 
-            if response.status_code < 400:
+            if response.status_code in BACKOFF_STATUSES:
+                # Out of retries, or a POST: the target still wants a slower pace
+                if not resendable:
+                    asked = _retry_after_seconds(response) if self.honor_retry_after else None
+                    self.limiter.penalise(host, asked if asked is not None else self.backoff)
+                    self.stats.add_throttled()
+                self.stats.add_refused()
+            # A 403 or 404 is a normal answer too: the target is keeping up
+            if response.status_code < 500 and response.status_code != 429:
                 self.limiter.relax(host)
             return response
 
@@ -302,7 +436,8 @@ def configure(cfg, headers=None, cookies=None):
 
         headers/cookies are applied to every session built with build_session.
     """
-    global LIMITER, STATS
+    cur = engine.current()
+    conf = cur.throttle_config
 
     rate = (cfg or {}).get("rate", {}) or {}
 
@@ -313,25 +448,27 @@ def configure(cfg, headers=None, cookies=None):
 
     penalty_cap = float(rate.get("penalty_cap_seconds", 30.0) or 30.0)
 
-    LIMITER = RateLimiter(min_interval=interval, penalty_cap=penalty_cap)
-    STATS = Stats()
+    cur.limiter = RateLimiter(min_interval=interval, penalty_cap=penalty_cap)
+    cur.stats = Stats()
 
     # A new run starts with no redirect policy until the controller sets one
-    _CONFIG["redirect_guard"] = None
-    _CONFIG["retries"] = max(0, int(rate.get("retries", 0) or 0))
-    _CONFIG["backoff"] = max(0.0, float(rate.get("retry_backoff_seconds", 0.3) or 0.3))
-    _CONFIG["honor_retry_after"] = bool(rate.get("honor_retry_after", True))
-    _CONFIG["headers"] = dict(headers or {})
-    _CONFIG["user_agent"] = ((cfg or {}).get("http", {}) or {}).get("user_agent")
-    _CONFIG["cookies"] = dict(cookies or {})
+    conf["redirect_guard"] = None
+    conf["form_pages"] = {}
+    conf["retries"] = max(0, int(rate.get("retries", 0) or 0))
+    conf["backoff"] = max(0.0, float(rate.get("retry_backoff_seconds", 0.3) or 0.3))
+    conf["honor_retry_after"] = bool(rate.get("honor_retry_after", True))
+    conf["headers"] = dict(headers or {})
+    conf["user_agent"] = ((cfg or {}).get("http", {}) or {}).get("user_agent")
+    conf["cookies"] = dict(cookies or {})
+    conf["operation"] = ({}, {})
 
     http = (cfg or {}).get("http", {}) or {}
     proxy = http.get("proxy")
-    _CONFIG["proxies"] = {"http": proxy, "https": proxy} if proxy else None
-    _CONFIG["verify"] = bool(http.get("verify_tls", True))
+    conf["proxies"] = {"http": proxy, "https": proxy} if proxy else None
+    conf["verify"] = bool(http.get("verify_tls", True))
 
     # Quieten the noisy per-request warning when the user opts out of TLS checks
-    if not _CONFIG["verify"]:
+    if not conf["verify"]:
         try:
             import urllib3
             urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -339,14 +476,43 @@ def configure(cfg, headers=None, cookies=None):
             pass
 
     try:
-        _CONFIG["pool_size"] = int(cfg["concurrency"]["max_workers"])
+        conf["pool_size"] = int(cfg["concurrency"]["max_workers"])
     except Exception:
         pass
 
     log.debug("throttle configured: interval=%.3fs retries=%d backoff=%.2fs",
-              interval, _CONFIG["retries"], _CONFIG["backoff"])
+              interval, conf["retries"], conf["backoff"])
 
-    return LIMITER
+    return cur.limiter
+
+
+def set_operation(headers=None, cookies=None):
+    """
+        Headers and cookies one --openapi operation declares, sent by every
+        session built from now on. The run's own -H/--cookie values win over
+        the spec's example values.
+    """
+    _conf()["operation"] = (dict(headers or {}), dict(cookies or {}))
+
+
+def target_headers():
+    """The headers every request to the target carries: -H and the spec's."""
+    conf = _conf()
+    return {**conf["operation"][0], **conf["headers"]}
+
+
+def target_cookies():
+    """The cookies the run was given: --cookie, -r and the spec's."""
+    conf = _conf()
+    return {**conf["operation"][1], **conf["cookies"]}
+
+
+def note_form_page(action_url, page_url):
+    """
+        Remember the page a form was found on. That page holds a fresh CSRF
+        token; the form's action often only answers POST.
+    """
+    _conf().setdefault("form_pages", {}).setdefault(action_url.split("#", 1)[0], page_url)
 
 
 def scope_redirect_guard(scope):
@@ -355,11 +521,22 @@ def scope_redirect_guard(scope):
         host that sent it and the destination passes the scope gate (--scope,
         --exclude and the built-in denylist). Each hop is checked against the
         one before it, so a chain can never leave the host it started on.
+        Another port is another service, and https to http would send the
+        session in clear, so of those only plain http:80 to https:443 is fine.
     """
+    def origin(url):
+        parts = urlparse(url or "")
+        scheme = parts.scheme.lower()
+        return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
+
     def allow(source_url, target_url):
-        src = (urlparse(source_url or "").hostname or "").lower()
-        dst = (urlparse(target_url or "").hostname or "").lower()
-        if not dst or dst != src:
+        try:
+            src, dst = origin(source_url), origin(target_url)
+        except ValueError:
+            return False        # not a valid port
+        if not dst[1] or dst[1] != src[1]:
+            return False
+        if dst != src and (src[0], src[2], dst[0], dst[2]) != ("http", 80, "https", 443):
             return False
         return scope.allows_url(target_url) if scope is not None else True
     return allow
@@ -372,7 +549,7 @@ def set_redirect_guard(guard):
         any session built here would follow; False stops at that hop and the
         caller gets the 3xx response itself.
     """
-    _CONFIG["redirect_guard"] = guard
+    _conf()["redirect_guard"] = guard
 
 
 def redirect_allowed(source_url, target_url):
@@ -380,7 +557,7 @@ def redirect_allowed(source_url, target_url):
         Whether the run's redirect policy lets a hop from source_url go to
         target_url. With no policy installed every hop is allowed.
     """
-    guard = _CONFIG.get("redirect_guard")
+    guard = _conf().get("redirect_guard")
     return True if guard is None else bool(guard(source_url, target_url))
 
 
@@ -400,15 +577,52 @@ class ScopedSession(requests.Session):
                 return None
         return target
 
+    def request(self, method, url, **kwargs):
+        # Before a form POST, swap any captured anti-CSRF token in the body for
+        # a fresh one read from the page. A token captured once during the crawl
+        # is rejected by apps that mint a new (often single-use) token per view,
+        # so every probe and payload after the first would miss the bug. Only a
+        # body that actually carries a token field pays for the extra fetch.
+        if (method or "").upper() == "POST" and isinstance(kwargs.get("data"), dict):
+            self._refresh_csrf_tokens(url, kwargs["data"], kwargs.get("headers"))
+        return super().request(method, url, **kwargs)
 
-def build_session(pool_size=None, block=False):
+    def _refresh_csrf_tokens(self, url, data, headers):
+        from ..core.utility import fresh_tokens_from_html, get_cfg, token_fields
+        if not get_cfg().get("csrf", {}).get("refresh", True):
+            return
+        fields = token_fields(data.keys())
+        if not fields:
+            return
+        # The page the form was found on first, else the action itself
+        source = (_conf().get("form_pages") or {}).get(url.split("#", 1)[0])
+        for page_url in dict.fromkeys(u for u in (source, url) if u):
+            try:
+                timeout = get_cfg()["http"]["timeout_get_seconds"]
+                page = super().request("GET", page_url, headers=headers, timeout=timeout, allow_redirects=True)
+            except Exception:
+                log.debug("CSRF token refresh fetch failed for %s", page_url, exc_info=True)
+                continue
+            fresh = fresh_tokens_from_html(getattr(page, "text", "") or "", fields)
+            if fresh:
+                data.update(fresh)
+                log.debug("Refreshed CSRF field(s) %s from %s", list(fresh), page_url)
+                return
+
+
+def build_session(pool_size=None, block=False, for_target=True):
     """
         Create a requests Session with the throttled adapter mounted.
 
         Replaces the duplicated adapter setup in the fuzzers, crawlers and
         the session pool so every session shares the run wide limiter.
+
+        for_target=False leaves out the run's -H headers and cookies, for hosts
+        that are not the target (OOB collaborator, a spec hosted elsewhere) and
+        must never see its credentials.
     """
-    size = int(pool_size or _CONFIG.get("pool_size", 10) or 10)
+    conf = _conf()
+    size = int(pool_size or conf.get("pool_size", 10) or 10)
     size = max(1, size)
 
     session = ScopedSession()
@@ -417,33 +631,37 @@ def build_session(pool_size=None, block=False):
         pool_maxsize=size,
         max_retries=0,
         pool_block=block,
-        limiter=LIMITER,
-        stats=STATS,
-        retries=_CONFIG["retries"],
-        backoff=_CONFIG["backoff"],
-        honor_retry_after=_CONFIG["honor_retry_after"],
+        limiter=limiter(),
+        stats=stats(),
+        retries=conf["retries"],
+        backoff=conf["backoff"],
+        honor_retry_after=conf["honor_retry_after"],
     )
     session.mount("http://", adapter)
     session.mount("https://", adapter)
     session.trust_env = False
 
     # Route through a proxy (e.g. Burp) and honour the TLS verify setting
-    if _CONFIG.get("proxies"):
-        session.proxies.update(_CONFIG["proxies"])
-    session.verify = _CONFIG.get("verify", True)
+    if conf.get("proxies"):
+        session.proxies.update(conf["proxies"])
+    session.verify = conf.get("verify", True)
 
     # Every request identifies the scanner the same way (active checks, OOB,
     # the browser proxy...), unless a fuzzer or -H sets its own
-    if _CONFIG.get("user_agent"):
-        session.headers["User-Agent"] = _CONFIG["user_agent"]
+    if conf.get("user_agent"):
+        session.headers["User-Agent"] = conf["user_agent"]
 
     # Run wide extra headers/cookies (e.g. auth tokens, WAF bypass values).
     # Fuzzers only set User-Agent/Referer per request, so these survive the merge.
-    if _CONFIG.get("headers"):
-        session.headers.update(_CONFIG["headers"])
-    if _CONFIG.get("cookies"):
+    if for_target:
+        op_headers, op_cookies = conf["operation"]
+        session.headers.update(op_headers)
+        session.cookies.update(op_cookies)
+    if for_target and conf.get("headers"):
+        session.headers.update(conf["headers"])
+    if for_target and conf.get("cookies"):
         try:
-            session.cookies.update(_CONFIG["cookies"])
+            session.cookies.update(conf["cookies"])
         except Exception:
             pass
 

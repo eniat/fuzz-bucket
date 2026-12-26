@@ -33,3 +33,32 @@ def test_boolean_blind_probes_one_parameter_at_a_time(monkeypatch):
         assert params[other] == ("books" if other == "category" else "42")
         assert params[target] != ("books" if target == "category" else "42")
     assert {meta["target"] for *_rest, meta in batch} == {"id", "category"}
+
+
+def _boolean_run(monkeypatch, pages):
+    """Run only the boolean part, answering each true/false condition from pages(cond)"""
+    ctx = controller.build_ctx(SimpleNamespace())
+    ctx.base.sqli_baseline = lambda *a, **k: ("baseline", 200)
+    fuzzer = BlindSQLiFuzzer("http://app.test/", ctx=ctx, cfg=ctx.cfg)
+    monkeypatch.setattr(fuzzer, "send_request", lambda method, url, **kw: SimpleNamespace(
+        text=pages(kw["params"]["id"]), status_code=200, url=url, headers={}))
+    return fuzzer.run({"forms": [{"url": "http://app.test/s", "method": "GET", "form_fields": ["id"]}]})
+
+
+def test_boolean_hit_that_repeats_is_kept(monkeypatch):
+    found = _boolean_run(monkeypatch, lambda v: "welcome back, order found" + " item" * 9 if "1=1" in v or "2>1" in v
+                         else "sorry, order not found")
+    assert found and all(f.confidence is None for f in found)
+
+
+def test_boolean_hit_that_does_not_repeat_is_tentative(monkeypatch):
+    # A rotating banner lines up with the conditions once, then moves on
+    seen = set()
+
+    def pages(value):
+        first = value not in seen
+        seen.add(value)
+        return "welcome, order found" if first == ("1=1" in value or "2>1" in value) else "order not found, failed again"
+
+    found = _boolean_run(monkeypatch, pages)
+    assert found and all(f.confidence == "tentative" for f in found)

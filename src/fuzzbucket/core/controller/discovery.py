@@ -91,7 +91,7 @@ def run_mining(app_ctx, args, endpoints, base):
         if u not in seen_pages:
             seen_pages.add(u)
             page_urls.append(u)
-    if base not in seen_pages:
+    if base not in seen_pages and (scope is None or scope.allows_url(base)):
         page_urls.insert(0, base)
 
     mined_eps, leads = set(), []
@@ -167,7 +167,8 @@ def run_mining(app_ctx, args, endpoints, base):
         extra = sorted(ep_params.get(bare, set()) - set(qp))[:cap]
         allp = list(dict.fromkeys(qp + extra))
         if urljoin(base, bare) not in existing and allp:
-            endpoints.append({"url": bare, "method": "GET", "params": allp})
+            endpoints.append({"url": bare, "method": "GET", "params": allp,
+                              "values": {k: v[0] for k, v in parse_qs(q, keep_blank_values=True).items()}})
             existing.add(urljoin(base, bare))
             added += 1
             new_total += len(extra)

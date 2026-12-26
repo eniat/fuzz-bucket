@@ -30,6 +30,9 @@ class _FakeChrome:
     def execute_cdp_cmd(self, cmd, params):
         self.cdp.append((cmd, params))
 
+    def set_page_load_timeout(self, seconds):
+        self.page_timeout = seconds
+
     def quit(self):
         self.quit_called = True
 
@@ -68,16 +71,18 @@ def test_denylist_is_also_blocked_inside_chrome():
     try:
         cdp = dict(_FakeChrome.instances[0].cdp)
         assert "Network.enable" in cdp
-        assert "*logout*" in cdp["Network.setBlockedURLs"]["urls"]
+        assert "https://*/*logout*" in cdp["Network.setBlockedURLs"]["urls"]
     finally:
         b.close()
 
 
-def test_allow_skips_chrome_side_blocking():
-    # Chrome URL patterns cannot express an --allow re-permit
+def test_allow_only_lifts_its_own_word_inside_chrome():
+    # One --allow used to switch the whole Chrome-side denylist off
     b = browser.start_browser(_ctx(Scope(allow=[r"/admin/delete"])))
     try:
-        assert _FakeChrome.instances[0].cdp == []
+        urls = dict(_FakeChrome.instances[0].cdp)["Network.setBlockedURLs"]["urls"]
+        assert "https://*/*delete*" not in urls
+        assert "https://*/*logout*" in urls
     finally:
         b.close()
 

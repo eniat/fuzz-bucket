@@ -1,12 +1,38 @@
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from ..core.utility import get_cfg
+from .console import plain
 
 cfg = get_cfg()
 
-def setup_logging (level="INFO", log_file= "Uni-fuzzer.log", to_console=True, json_mode =False, max_bytes=0, back_up_count=1):
+
+class JsonFormatter(logging.Formatter):
+    """
+        One JSON object per line. Built with json.dumps: a format string breaks
+        on the first quote, newline or traceback in a message.
+    """
+
+    def format(self, record):
+        entry = {"ts": self.formatTime(record, self.datefmt), "level": record.levelname, "logger": record.name,
+                 "msg": record.getMessage(), "file": record.filename,
+                 "line": record.lineno}
+        if record.exc_info:
+            entry["exc"] = self.formatException(record.exc_info)
+        return json.dumps(entry, ensure_ascii=False)
+
+
+class PlainFormatter(logging.Formatter):
+    """
+        For the terminal: text from the target cannot control it
+    """
+    def format(self, record):
+        return plain(super().format(record))
+
+
+def setup_logging (level="INFO", log_file="fuzzbucket.log", to_console=True, json_mode =False, max_bytes=0, back_up_count=1):
     """
         To configure the logging for the fuzzer
     """
@@ -18,21 +44,22 @@ def setup_logging (level="INFO", log_file= "Uni-fuzzer.log", to_console=True, js
         return
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 
-    fmt = cfg["logging"]["json_format"] if json_mode else cfg["logging"]["format"]
-
     datefmt = cfg["logging"]["date_format"]
+    formatter = (JsonFormatter(datefmt=datefmt) if json_mode
+                 else logging.Formatter(fmt=cfg["logging"]["format"], datefmt=datefmt))
 
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         file_handler = (RotatingFileHandler(log_file, max_bytes=max_bytes, backupCount=back_up_count, encoding="utf-8")
                        if max_bytes else logging.FileHandler(log_file, encoding="utf-8"))
-        file_handler.setFormatter(logging.Formatter(fmt=fmt, datefmt=datefmt))
+        file_handler.setFormatter(formatter)
         file_handler.setLevel(root.level)
         root.addHandler(file_handler)
 
     if to_console:
         console_handler = logging.StreamHandler()
-        console_handler.setFormatter(logging.Formatter(fmt=fmt, datefmt=datefmt))
+        console_handler.setFormatter(formatter if json_mode
+                                     else PlainFormatter(fmt=cfg["logging"]["format"], datefmt=datefmt))
         console_handler.setLevel(root.level)
         root.addHandler(console_handler)
 

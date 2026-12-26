@@ -1,19 +1,81 @@
 import logging
 import os
 import shutil
+from urllib.parse import urlsplit
 
-from . import runstate
+from . import runstate, throttle
+from .browser_headers import TargetHeaders
 from .browser_proxy import BrowserProxy
 
 log = logging.getLogger(__name__)
 
-# Chrome-side URL blocking (works for HTTPS paths too, which the local proxy
-# only sees as a CONNECT). Wildcard forms of the built-in safety denylist.
-_DENY_PATTERNS = [
-    "*logout*", "*log-out*", "*log_out*", "*signout*", "*sign-out*", "*sign_out*",
-    "*logoff*", "*delete*", "*destroy*", "*reset*", "*password*", "*passwd*",
-    "*setup*", "*install*", "*deactivate*", "*unsubscribe*",
+# Chrome-side URL blocking for HTTPS paths, which the local proxy only sees as
+# a CONNECT (plain HTTP is checked there, exactly). Wildcards cannot match whole
+# words, so the short verbs of the denylist (remove, drop, pay...) are not here.
+_DENY_WORDS = [
+    "logout", "log-out", "log_out", "signout", "sign-out", "sign_out", "logoff",
+    "delete", "destroy", "reset", "password", "passwd", "setup", "install",
+    "deactivate", "unsubscribe", "purge", "wipe",
 ]
+
+
+def deny_patterns(scope):
+    """
+        Chrome URL patterns for the built-in denylist, minus the words an
+        --allow pattern names or matches. The rest stay blocked: one --allow
+        must not open every denylisted HTTPS page to the browser.
+    """
+    allow = getattr(scope, "allow", None) or []
+    words = [w for w in _DENY_WORDS
+             if not any(w in r.pattern.lower() or r.search(w) for r in allow)]
+    return [f"https://*/*{w}*" for w in words]
+
+
+def open_page(driver, url):
+    """
+        driver.get that gives up on a page that never finishes loading (a slow
+        resource, or a script that keeps reloading it). What did load is kept,
+        so the caller can still look at it. Returns False on a timeout.
+    """
+    try:
+        driver.get(url)
+        return True
+    except Exception as e:
+        if e.__class__.__name__ != "TimeoutException":
+            raise
+        log.debug("Page load timed out: %s", url)
+        try:
+            driver.execute_script("window.stop();")
+        except Exception:
+            log.debug("Could not stop the page", exc_info=True)
+        return False
+
+
+def add_run_cookies(driver, url):
+    """
+        Give Chrome the --cookie/-r cookies for this host, and no other. The
+        proxy cannot: the browser owns its cookies.
+    """
+    parts = urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    # Chrome ties a cookie to the scheme that set it, and a site on the
+    # default port may well move the browser from HTTP to HTTPS
+    places = [f"{parts.scheme}://{host}/"]
+    if parts.scheme == "http" and parts.port in (None, 80):
+        places.append(f"https://{parts.hostname}/")
+    for name, value in throttle.target_cookies().items():
+        taken = False
+        for place in places:
+            # Chrome only takes these two prefixes as secure cookies
+            secure = place.startswith("https") and name.startswith(("__Host-", "__Secure-"))
+            try:
+                done = driver.execute_cdp_cmd("Network.setCookie", {
+                    "name": name, "value": str(value), "url": place, "secure": secure})
+                taken = taken or (done or {}).get("success", True)
+            except Exception:
+                log.debug("could not set cookie %s", name, exc_info=True)
+        if not taken and runstate.once("browser-cookies"):
+            runstate.problem("the browser did not accept every --cookie value, so it may have been logged out")
 
 
 class Browser:
@@ -22,11 +84,14 @@ class Browser:
         Use start_browser(); always call close().
     """
 
-    def __init__(self, driver, proxy):
+    def __init__(self, driver, proxy, headers=None):
         self.driver = driver
         self.proxy = proxy
+        self.headers = headers
 
     def close(self):
+        if self.headers is not None:
+            self.headers.close()
         try:
             if self.driver is not None:
                 self.driver.quit()
@@ -99,13 +164,28 @@ def start_browser(ctx, headless=True, purpose="the browser checks"):
         log.debug("webdriver start failed", exc_info=True)
         return None
 
-    # Also block denylisted URLs inside Chrome (covers HTTPS paths). Skipped
-    # when --allow is in use, since Chrome patterns cannot express re-permits.
-    if scope is not None and not getattr(scope, "allow", None) and getattr(scope, "default_exclude", None) is not None:
+    driver.set_page_load_timeout(float(ctx.cfg["http"].get("timeout_page_seconds", 15)))
+
+    if "--no-sandbox" in options.arguments and runstate.once("no-sandbox"):
+        ctx.util.status("[*] Running as root, so Chrome has no sandbox while it opens the target's pages. "
+                        "Run FuzzBucket as a normal user to keep it on.")
+
+    # Also block denylisted URLs inside Chrome (covers HTTPS paths)
+    if scope is not None and getattr(scope, "default_exclude", None) is not None:
         try:
             driver.execute_cdp_cmd("Network.enable", {})
-            driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": _DENY_PATTERNS})
+            driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": deny_patterns(scope)})
         except Exception:
             log.debug("CDP URL blocking unavailable", exc_info=True)
 
-    return Browser(driver, proxy)
+    # HTTP gets the -H headers in the proxy, HTTPS inside Chrome
+    feed, headers = None, throttle.target_headers()
+    if headers:
+        try:
+            feed = TargetHeaders(driver.capabilities["goog:chromeOptions"]["debuggerAddress"], headers,
+                                 proxy.is_target, proxy.headers_lost)
+        except Exception:
+            log.debug("could not watch Chrome's requests", exc_info=True)
+            proxy.headers_lost()
+
+    return Browser(driver, proxy, feed)

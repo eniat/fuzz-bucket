@@ -29,6 +29,7 @@ def crawler_print(endpoints, forms, output_to_file=False, filename="crawler-outp
     """
         Prints crawler results to console and file
     """
+    from ..runtime.console import plain
     print("\n[+] Starting Crawler...")
 
     # Check that at least one endpoint is discovered
@@ -46,11 +47,11 @@ def crawler_print(endpoints, forms, output_to_file=False, filename="crawler-outp
     # Print
     print("\nEndpoints:")
     for ep in endpoints:
-        print(f"  {ep['method']} {ep['url']} (params: {ep['params']})")
+        print(plain(f"  {ep['method']} {ep['url']} (params: {ep['params']})"))
 
     print("\nForms:")
     for fm in forms:
-        print(f"  {fm['method']} {fm['url']} (fields: {fm['form_fields']})")
+        print(plain(f"  {fm['method']} {fm['url']} (fields: {fm['form_fields']})"))
 
     # File output
     if output_to_file:

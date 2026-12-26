@@ -1,5 +1,6 @@
 import logging
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import PurePosixPath
 from urllib.parse import urljoin, urlparse
@@ -7,7 +8,7 @@ from uuid import uuid4
 
 from ..core.utility import query_string
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
-from ..runtime import console
+from ..runtime import console, runstate, session_guard
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class EndpointsPhase (FuzzerPhase):
         self.wordlist_paths_params = wordlist_paths_params
         self.wordlist_xss = wordlist_xss
         self.wordlist_sqli = wordlist_sqli
+        self.path_endpoints = set()     # ids of the endpoints path fuzzing takes
 
     @property
     def name(self):
@@ -54,11 +56,13 @@ class EndpointsPhase (FuzzerPhase):
 
     def prepare(self, ctx: PhaseContext) :
         """
-            If path fuzzing then filter for unique endpoints from crawler
+            Pick the endpoints for path fuzzing: one per directory, since it
+            fuzzes the directory. Every other check looks at the parameters, so
+            it gets every endpoint.
         """
-        # Build the endpoint list
+        ctx.shared["phase_endpoints"] = ctx.endpoints
+        unique_url = {}
         if self.run_paths:
-            unique_url = {}
             for enp in ctx.endpoints:
                 parsed_pat = urlparse(enp["url"]).path or "/"
                 base_dire = str(PurePosixPath(ctx.runtime.util.get_directories(parsed_pat))).rstrip("/")
@@ -66,19 +70,17 @@ class EndpointsPhase (FuzzerPhase):
                 if base_dire not in unique_url:
                     unique_url[base_dire] = enp
 
-            ctx.shared["phase_endpoints"] = list(unique_url.values())
-        else:
-            ctx.shared["phase_endpoints"] = ctx.endpoints
+        self.path_endpoints = {id(enp) for enp in unique_url.values()}
 
         ctx.shared.setdefault("global_visited_paths", set())
         ctx.shared.setdefault("global_visited_fuzz_paths", set())
         ctx.shared.setdefault("global_visited_lock", threading.Lock())
 
-        # Update visited
-        for epoi in ctx.shared["phase_endpoints"]:
+        # The directories themselves are not payloads
+        for epoi in unique_url.values():
             pa = urlparse(epoi["url"]).path or "/"
-            di = ctx.runtime.util.get_directories(pa)
-            ctx.shared["global_visited_paths"].add(di)
+            di = urljoin(urljoin(ctx.base_url, epoi["url"]), ctx.runtime.util.get_directories(pa))
+            ctx.shared["global_visited_paths"].update((di, di.rstrip("/") + "/"))
 
 
     def run(self, ctx:PhaseContext):
@@ -120,7 +122,7 @@ class EndpointsPhase (FuzzerPhase):
             params = endpo.get("params", [])
             full_url = raw_url if raw_url.startswith("http") else urljoin(base, raw_url)
 
-            if self.run_paths:
+            if self.run_paths and id(endpo) in self.path_endpoints:
 
                 # Path traversal fuzzing
                 console.verbose(f"[Thread] Path Fuzzing: {full_url}")
@@ -266,7 +268,7 @@ class EndpointsPhase (FuzzerPhase):
         label = "Endpoints [" + ",".join(modes) + "]" if modes else "Endpoints"
 
         ctx.runtime.util.status("\n[+] Starting threaded fuzzing on discovered endpoints... \n")
-        sess_pool = []
+        sess_pool: Sequence = []
         try:
             sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
                                      desired_tasks=len(endpoints),
@@ -277,6 +279,10 @@ class EndpointsPhase (FuzzerPhase):
             log.debug("Session pool size=%d (phase=endpoints)", len(sess_pool))
         except Exception:
             log.debug("Session pool build failed", exc_info=True)
+
+        # No login, already reported: fuzzing logged-out pages proves nothing
+        if session_guard.is_dead():
+            return []
 
         try:
             with ThreadPoolExecutor(max_workers=min(len(endpoints), cfg["concurrency"]["max_workers"])) as executor:
@@ -292,6 +298,7 @@ class EndpointsPhase (FuzzerPhase):
                             resu = future.result()
                         except Exception:
                             log.debug("Endpoint future failed", exc_info=True)
+                            runstate.problem("a check crashed on one endpoint (see --log), so it was not fully tested")
                             bar.update()
                             continue
                         if resu:

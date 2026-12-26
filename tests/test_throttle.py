@@ -137,7 +137,7 @@ def test_requests_are_counted(server):
     sess = throttle.build_session()
     for _ in range(3):
         sess.get(server + "/ok")
-    assert throttle.STATS.snapshot()["requests"] == 3
+    assert throttle.stats().snapshot()["requests"] == 3
 
 
 def test_retry_on_429_then_success(server):
@@ -149,7 +149,7 @@ def test_retry_on_429_then_success(server):
     res = sess.get(server + "/flap")
     assert res.status_code == 200
     assert STATE.hits["/flap"] == 3
-    snap = throttle.STATS.snapshot()
+    snap = throttle.stats().snapshot()
     assert snap["throttled"] >= 2
 
 
@@ -158,7 +158,7 @@ def test_no_retry_when_retries_zero(server):
     sess = throttle.build_session()
     res = sess.get(server + "/always429")
     assert res.status_code == 429
-    assert throttle.STATS.snapshot()["requests"] == 1
+    assert throttle.stats().snapshot()["requests"] == 1
 
 
 def test_global_rate_limit_serialises_across_threads(server):
@@ -182,7 +182,7 @@ def test_global_rate_limit_serialises_across_threads(server):
 def test_max_rps_is_converted_to_interval():
     throttle.configure(_cfg(max_rps=4.0))
     # 4 req/s per host means a 0.25s minimum interval
-    assert throttle.LIMITER.min_interval == pytest.approx(0.25)
+    assert throttle.limiter().min_interval == pytest.approx(0.25)
 
 
 def test_custom_headers_and_cookies_applied(server):
@@ -191,3 +191,62 @@ def test_custom_headers_and_cookies_applied(server):
     sess.get(server + "/ok")
     assert STATE.last_headers.get("x-forwarded-for") == "10.0.0.9"
     assert "sid=abc123" in STATE.last_headers.get("cookie", "")
+
+
+def test_retry_after_beyond_the_cap_is_not_waited_for(monkeypatch):
+    # An hour long Retry-After used to hang the scan for an hour
+    slept, runs = [], []
+    throttle.configure(_cfg(retries=2, penalty_cap_seconds=30.0))
+    monkeypatch.setattr(throttle.time, "sleep", slept.append)
+    monkeypatch.setattr(throttle.runstate, "problem", runs.append)
+
+    def send(self, request, **kw):
+        res = throttle.requests.Response()
+        res.status_code, res.url, res.request = 429, request.url, request
+        res.headers["Retry-After"] = "3600"
+        return res
+    monkeypatch.setattr(throttle.HTTPAdapter, "send", send)
+
+    assert throttle.build_session().get("http://t.test/").status_code == 429
+    assert sum(slept) < 31
+    assert throttle.stats().snapshot()["requests"] == 1     # and it is not pushed again early
+    assert runs and "3600s" in runs[0]
+
+
+@pytest.mark.parametrize("method,sent", [("GET", 3), ("POST", 1)])
+def test_only_safe_methods_are_resent_after_a_dropped_connection(monkeypatch, method, sent):
+    tries = []
+    throttle.configure(_cfg(retries=2, retry_backoff_seconds=0.001))
+
+    def drop(self, request, **kw):
+        tries.append(request.method)
+        raise throttle.requests.exceptions.ConnectionError("connection reset")
+    monkeypatch.setattr(throttle.HTTPAdapter, "send", drop)
+
+    with pytest.raises(throttle.requests.exceptions.ConnectionError):
+        throttle.build_session().request(method, "http://t.test/")
+    assert len(tries) == sent
+
+
+def test_post_that_never_left_is_resent():
+    # Nothing listens on the port, so the target cannot have acted on it
+    throttle.configure(_cfg(retries=2, retry_backoff_seconds=0.001))
+    with pytest.raises(throttle.requests.exceptions.ConnectionError):
+        throttle.build_session().post("http://127.0.0.1:9/")
+    assert throttle.stats().snapshot()["retries"] == 2
+
+
+def test_session_for_another_host_has_no_target_credentials():
+    throttle.configure(_cfg(), headers={"Authorization": "Bearer x"}, cookies={"sid": "abc"})
+    sess = throttle.build_session(for_target=False)
+    assert "Authorization" not in sess.headers and not sess.cookies
+
+
+def test_operation_headers_never_replace_the_operators_own():
+    throttle.configure(_cfg(), headers={"X-Api-Key": "real"})
+    throttle.set_operation({"x-api-key": "example", "X-Tenant": "acme"}, {"lang": "en"})
+    sess = throttle.build_session()
+    assert sess.headers["X-Api-Key"] == "real" and sess.headers["X-Tenant"] == "acme"
+    assert sess.cookies.get("lang") == "en"
+    throttle.configure(_cfg())
+    assert "X-Tenant" not in throttle.build_session().headers
