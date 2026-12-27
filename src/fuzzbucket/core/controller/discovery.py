@@ -55,20 +55,17 @@ def run_mining(app_ctx, args, endpoints, base):
     # Reuse the run's auth: a fresh session is not logged in, so an authenticated
     # scan would otherwise mine login pages instead of the real app.
     if getattr(args, "auth", False) and getattr(args, "username", None) and getattr(args, "password", None):
-        try:
-            ok = app_ctx.auth.http_login(session, start_url=base, username=args.username,
-                                        password=args.password, login_path=getattr(args, "login_path", None),
-                                        selectors=None, headers=None)
-            if not ok:
-                app_ctx.util.status("[!] Mining: login failed; mining the app as an anonymous user")
-        except Exception:
-            log.debug("mining login failed", exc_info=True)
+        ok = app_ctx.auth.http_login(session, start_url=base, username=args.username,
+                                     password=args.password, login_path=getattr(args, "login_path", None),
+                                     selectors=None, headers=None)
+        if not ok:
+            app_ctx.util.status("[!] Mining: login failed; mining the app as an anonymous user")
 
     def fetch(url):
         try:
             r = session.get(url, timeout=timeout, allow_redirects=True)
             return r.text or ""
-        except Exception:
+        except throttle.SEND_ERRORS:
             log.debug("mining fetch failed: %s", url, exc_info=True)
             return ""
 
@@ -138,10 +135,7 @@ def run_mining(app_ctx, args, endpoints, base):
                 mined_eps |= note(js, [page_key])
                 leads += [{**lead, "url": js_url} for lead in mining.dom_taint_leads(js)]
     finally:
-        try:
-            session.close()
-        except Exception:
-            pass
+        session.close()
 
     new_total = 0
     for ep in endpoints:

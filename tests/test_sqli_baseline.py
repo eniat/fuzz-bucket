@@ -140,7 +140,7 @@ def test_identical_baselines_are_fetched_once(app):
     ctx = controller.build_ctx(SimpleNamespace())
     fuzzer = BlindSQLiFuzzer(app, ctx=ctx, cfg=ctx.cfg)
     calls = []
-    ctx.base.sqli_baseline = lambda *a, **k: calls.append(k["target"]) or ("", 200)
+    ctx.base = SimpleNamespace(sqli_baseline=lambda *a, **k: calls.append(k["target"]) or ("", 200))
     bases = fuzzer.sqli_baselines(app, "GET", ["a", "b", "c"], ["a", "b", "c"], {})
     assert set(bases) == {"a", "b", "c"}
     assert len(calls) == 1

@@ -1,5 +1,5 @@
 """
-    Regression test for the 0.2.5 fix to endpoint coverage: picking traversal
+    Tests for endpoint coverage: picking traversal
     next to another check must not cut that check to one page per directory.
 """
 from types import SimpleNamespace
@@ -15,7 +15,7 @@ PAGES = [{"url": f"http://t.test/app/{name}.php", "params": ["id"]} for name in 
 
 
 @pytest.mark.parametrize("paths", [True, False])
-def test_traversal_does_not_drop_pages_from_the_other_checks(paths, tmp_path):
+def test_traversal_does_not_drop_pages_from_the_other_checks(paths, tmp_path, monkeypatch):
     words = tmp_path / "w.txt"
     words.write_text("x\n")
     ran = []
@@ -26,13 +26,13 @@ def test_traversal_does_not_drop_pages_from_the_other_checks(paths, tmp_path):
     ctx = controller.build_ctx(SimpleNamespace())
     ctx.fuzz = SimpleNamespace(create=create)
     ctx.auth = SimpleNamespace(build_sessions=lambda *a, **k: [])
-    ctx.util.status = lambda *a: None
+    monkeypatch.setattr(ctx.util, "status", lambda *a: None)
     args = SimpleNamespace(bail_on_hit=False, auth=False, username=None, password=None, start_url="http://t.test/",
                            login_path=None)
     phase = EndpointsPhase(run_paths=paths, run_params=True, run_xss_params=True, run_sqli=True, run_sqli_b=True,
                            wordlist_paths_params=str(words), wordlist_xss=str(words), wordlist_sqli=str(words))
     with engine.activate():
-        shared = PhaseContext(args=args, cfg=ctx.cfg, endpoints=PAGES, forms=[], raw_forms=[],
+        shared = PhaseContext(args=args, cfg=ctx.cfg, endpoints=PAGES, forms=[],
                               base_url="http://t.test/", shared={}, log=None, runtime=ctx)
         phase.prepare(shared)
         phase.run(shared)

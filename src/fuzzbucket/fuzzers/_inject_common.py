@@ -59,3 +59,18 @@ def analyze_injection(ctx, response, *, kind, param, payload, method, token, tok
         return f
 
     return None
+
+
+def analyze_traversal(ctx, response, *, param, payload, method, baseline):
+    """
+        The path traversal verdict on one response, as a finding or None
+    """
+    verdict, indicator = ctx.dete.detect_path_traversal(response, baseline)
+    if verdict not in ("vulnerable", "suspicious"):
+        return None
+    f = Finding(type="param", url=response.url.split("?", 1)[0], method=method, param=param, payload=payload,
+                status_code=response.status_code, indicator=indicator)
+    if verdict == "suspicious":
+        f.confidence = "tentative"
+    f.bail = verdict == "vulnerable"
+    return f

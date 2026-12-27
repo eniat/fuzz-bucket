@@ -5,13 +5,15 @@
 """
 import ipaddress
 import logging
+import math
 import socket
 from base64 import b64encode
-from urllib.parse import unquote, urlparse, urlsplit
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 
 from ... import __version__
 from ...fuzzers import oob
 from ...mutators import tampers
+from ..openapi import host_is_expected
 
 log = logging.getLogger(__name__)
 
@@ -144,7 +146,8 @@ def preflight_proxy(app_ctx, args):
         return True
 
     verify = app_ctx.cfg["http"].get("verify_tls", True)
-    app_ctx.util.status(f"[*] Routing all requests through proxy {proxy}"
+    # Not the user:password@ part, the console is what ends up in a screenshot
+    app_ctx.util.status(f"[*] Routing all requests through proxy {proxy.rsplit('@', 1)[-1]}"
                        + ("" if verify else " (TLS verification disabled)"))
 
     # Only the proxy itself is contacted: the target has not been through the
@@ -229,6 +232,9 @@ def check_names(args):
             raise ValueError(f"unknown {flag} value(s): {', '.join(unknown)} (known: {', '.join(names)})")
 
 
+# The cloud metadata service hands out credentials: never a lab target, though
+# these look like an internal name and a private address
+_METADATA = {"metadata.google.internal", "instance-data.ec2.internal", "fd00:ec2::254"}
 _PRIVATE_NETS = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
 
 
@@ -238,8 +244,7 @@ def is_local_host(host):
         internal target that does not need the authorisation prompt.
     """
     host = (host or "").lower().strip("[]").rstrip(".")
-    # The cloud metadata service hands out credentials: never a lab target
-    if host == "metadata.google.internal":
+    if host in _METADATA:
         return False
     if host in ("", "localhost") or host.endswith((".localhost", ".local", ".internal", ".test")):
         return True
@@ -248,24 +253,83 @@ def is_local_host(host):
     except ValueError:
         return False        # a name such as 10.example.com, not an address
     ip = getattr(ip, "ipv4_mapped", None) or ip
+    if str(ip) in _METADATA:        # however it was written
+        return False
     return ip.is_loopback or any(ip in net for net in _PRIVATE_NETS if net.version == ip.version)
 
 
 def hosts_needing_authorisation(args):
     """
         The public hosts a run would send real traffic to (target, --base-url,
-        an --openapi URL), so the operator can confirm they are in scope.
+        an --openapi URL, a --login-path on another host), so the operator can
+        confirm they are in scope.
     """
     from urllib.parse import urlparse
     seen = []
     for url in (getattr(args, "start_url", None), getattr(args, "base_url", None),
-                getattr(args, "openapi", None)):
+                getattr(args, "openapi", None), login_url(args)):
         if not url or not str(url).lower().startswith(("http://", "https://")):
             continue
         host = (urlparse(url).hostname or "").lower()
         if host and not is_local_host(host) and host not in seen:
             seen.append(host)
     return seen
+
+
+def check_request_host(args, request_url):
+    """
+        Refuse -r next to a target on another host. The file's cookies and
+        Authorization header go out with every request, so they would be handed
+        to it, and dropping them would scan logged-out pages.
+    """
+    target = args.start_url
+    if getattr(args, "openapi", None):
+        target = getattr(args, "base_url", None) or args.openapi
+    theirs, ours = urlparse(target or "").hostname, urlparse(request_url).hostname
+    if not theirs:
+        raise ValueError("its cookies and headers need a known target: add --base-url")
+    if theirs != ours:
+        raise ValueError(f"it is for {ours}, but the target is {theirs}, which would get its cookies and headers")
+
+
+def login_url(args):
+    """The login page --login-path names, or "" when no login is asked for."""
+    path = getattr(args, "login_path", None)
+    if not (getattr(args, "auth", False) and path):
+        return ""
+    return urljoin(getattr(args, "base_url", None) or getattr(args, "start_url", None) or "", path)
+
+
+def check_login(args, scope):
+    """
+        Refuse a --login-path on a host that is neither the target nor named
+        by a --scope: the password would go to it.
+    """
+    url = login_url(args)
+    host = (urlparse(url).hostname or "").lower()
+    known = {scope.target_host, (urlparse(getattr(args, "base_url", None) or "").hostname or "").lower()}
+    if getattr(args, "openapi", None) and host_is_expected(url, args.openapi):
+        return
+    if host and host not in known and not scope.names_host(url):
+        raise ValueError(f"--login-path is on {host}, which is not the target. If you may send the login there, "
+                         "name that host with --scope as well")
+
+
+def check_limits(args):
+    """
+        Refuse a number that means nothing. 0 and negative limits used to end up
+        as "unlimited"; only --max-rps and --rate-limit document 0 as that. The
+        others made every request fail, or tested nothing, and looked clean.
+    """
+    def check(flags, allowed, hint):
+        for flag in flags:
+            value = getattr(args, flag, None)
+            if value is not None and not (math.isfinite(value) and allowed(value)):
+                raise ValueError(f"--{flag.replace('_', '-')} {value} is not valid ({hint})")
+
+    check(("max_requests", "max_pages", "max_workers", "mutate_cap", "mine_cap"), lambda n: n >= 1, "give 1 or more")
+    check(("timeout",), lambda n: n > 0, "give more than 0 seconds")
+    check(("max_rps", "rate_limit", "retries", "retry_backoff"), lambda n: n >= 0, "give 0 or more")
 
 
 def parse_duration(text):
@@ -283,8 +347,8 @@ def parse_duration(text):
         seconds = float(number) * unit
     except ValueError:
         raise ValueError(f"--max-time {text!r} is not a duration (try 90, 30s, 15m, 2h)") from None
-    if seconds < 0:
-        raise ValueError("--max-time cannot be negative")
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"--max-time {text!r} is not a limit (give more than 0, or leave it out)")
     return seconds
 
 
@@ -321,8 +385,8 @@ def prompt_password(args):
             import getpass
             try:
                 args.password = getpass.getpass(f"Password for {args.username}: ")
-            except Exception:
-                pass
+            except (EOFError, KeyboardInterrupt):
+                pass        # no password: check_target() then refuses to start
 
 
 def wordlist_defaults(args):

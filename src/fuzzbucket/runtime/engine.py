@@ -31,12 +31,32 @@ def default_throttle_config():
         "backoff": 0.3,
         "honor_retry_after": True,
         "pool_size": 10,
+        "max_response_mb": 10,
         "headers": {},
         "cookies": {},
         "operation": ({}, {}),
         "proxies": None,
         "verify": True,
         "user_agent": None,
+    }
+
+
+def default_session_state():
+    """What session_guard.py knows about the run's login."""
+    return {
+        "enabled": False,
+        "login_path": None,
+        "start_url": None,
+        "username": None,
+        "password": None,
+        "cooldown": 5.0,
+        "lock": threading.Lock(),
+        "last_relogin": {},
+        "relogins": 0,
+        "dead": False,
+        "warned_dead": False,
+        "logins": {},
+        "login_form": None,
     }
 
 
@@ -69,10 +89,21 @@ class Engine:
 
         # The parsed -r file, and which out-of-band token went where
         self.request_spec = None
+        self.crawled = None         # (endpoints, forms) when only a crawl was asked for
         self.oob_correlation = []
 
         # --dry-run: list the plan, send nothing
         self.dry_run = False
+
+        # The login and whether it still holds (session_guard.py). The password
+        # goes when the run does.
+        self.session = default_session_state()
+
+        # --no-redact turns this off (core/report.py)
+        self.redact = True
+
+        # Set by Ctrl-C: every thread stops sending
+        self.stop = threading.Event()
 
 
 # The engine every module reads when no run has been activated: unit tests that

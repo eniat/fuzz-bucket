@@ -25,6 +25,8 @@ def reset():
 
 def problem(msg):
     e = engine.current()
+    if e.stop.is_set():
+        return      # what fails after Ctrl-C fails because of it
     with e.lock:
         if msg not in e.problems:
             e.problems.append(msg)

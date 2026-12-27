@@ -7,6 +7,7 @@ import re
 from fuzzbucket.core import confirm
 from fuzzbucket.fuzzers import active_checks as ac
 from fuzzbucket.fuzzers.active_checks import InjectionPoint
+from fuzzbucket.runtime import engine, runstate
 
 
 class FakeResp:
@@ -41,9 +42,7 @@ def test_time_scales_linearly_rejects_insufficient_delay():
     assert not confirm.time_scales_linearly(100, 400, 5, 900, 10)
 
 
-def test_stable_difference():
-    assert confirm.stable_difference(100, 90, min_delta=1)
-    assert not confirm.stable_difference(100, 100, min_delta=1)
+
 
 
 # --- command injection -----------------------------------------------------
@@ -215,3 +214,13 @@ def test_run_point_runs_only_selected():
     ac.run_point(point_from(handler), {"redirect"})
     # redirect sends 4 target variants, no cmdi/ssti echo payloads
     assert all(ac._REDIRECT_SENTINEL in c for c in calls)
+
+
+def test_a_crash_in_the_timing_check_is_a_problem(monkeypatch):
+    def broken(point, delay_s):
+        raise KeyError("boom")
+
+    monkeypatch.setattr(ac, "detect_cmdi_time", broken)
+    with engine.activate():
+        assert ac.run_point(point_from(lambda v, **k: FakeResp("ok")), {"cmdi"}, cmdi_time=True) == []
+        assert any("cmdi check crashed" in why for why in runstate.problems())

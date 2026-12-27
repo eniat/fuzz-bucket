@@ -48,3 +48,13 @@ def test_finding_to_dict_preserves_core_fields():
     assert data["type"] == "xss"
     assert data["url"] == "http://target/search"
     assert data["param"] == "q"
+
+
+def test_path_findings_of_two_directories_survive_a_second_collapse():
+    items = []
+    for folder in ("/a/", "/b/"):
+        item = Finding(type="path", url=f"http://t.test{folder}..%2f..%2fetc/passwd", method="GET")
+        item.fuzzed_path = folder
+        items.append(item)
+    once = utility.collapse_duplicates(items)
+    assert len(once) == 2 and len(utility.collapse_duplicates(once)) == 2

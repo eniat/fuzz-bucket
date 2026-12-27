@@ -3,11 +3,37 @@ import os
 import shutil
 from urllib.parse import urlsplit
 
+from urllib3.exceptions import HTTPError
+
 from . import runstate, throttle
 from .browser_headers import TargetHeaders
 from .browser_proxy import BrowserProxy
 
+try:
+    from selenium.common.exceptions import (
+        NoSuchElementException,
+        TimeoutException,
+        UnexpectedAlertPresentException,
+        WebDriverException,
+    )
+except ImportError:         # the base install has no browser
+    class WebDriverException(Exception):    # type: ignore[no-redef]  # noqa: N818
+        pass
+
+    class NoSuchElementException(WebDriverException):   # type: ignore[no-redef]  # noqa: N818
+        pass
+
+    class TimeoutException(WebDriverException):     # type: ignore[no-redef]  # noqa: N818
+        pass
+
+    class UnexpectedAlertPresentException(WebDriverException):  # type: ignore[no-redef]  # noqa: N818
+        pass
+
 log = logging.getLogger(__name__)
+
+# What driving Chrome can raise: Selenium's own errors, or chromedriver gone
+# from under it. Anything else is a bug and is not hidden.
+BROWSER_ERRORS = (WebDriverException, HTTPError, OSError)
 
 # Chrome-side URL blocking for HTTPS paths, which the local proxy only sees as
 # a CONNECT (plain HTTP is checked there, exactly). Wildcards cannot match whole
@@ -31,6 +57,19 @@ def deny_patterns(scope):
     return [f"https://*/*{w}*" for w in words]
 
 
+_NO_DIALOGS_JS = "for (const name of ['alert', 'confirm', 'prompt']) window[name] = () => undefined;"
+
+
+def is_alive(driver):
+    """Whether Chrome still answers, after a command that failed."""
+    try:
+        return bool(driver.current_url is not None)
+    except UnexpectedAlertPresentException:
+        return True         # a dialog of the page is an answer too
+    except BROWSER_ERRORS:
+        return False
+
+
 def open_page(driver, url):
     """
         driver.get that gives up on a page that never finishes loading (a slow
@@ -40,13 +79,11 @@ def open_page(driver, url):
     try:
         driver.get(url)
         return True
-    except Exception as e:
-        if e.__class__.__name__ != "TimeoutException":
-            raise
+    except TimeoutException:
         log.debug("Page load timed out: %s", url)
         try:
             driver.execute_script("window.stop();")
-        except Exception:
+        except BROWSER_ERRORS:
             log.debug("Could not stop the page", exc_info=True)
         return False
 
@@ -72,7 +109,7 @@ def add_run_cookies(driver, url):
                 done = driver.execute_cdp_cmd("Network.setCookie", {
                     "name": name, "value": str(value), "url": place, "secure": secure})
                 taken = taken or (done or {}).get("success", True)
-            except Exception:
+            except BROWSER_ERRORS:
                 log.debug("could not set cookie %s", name, exc_info=True)
         if not taken and runstate.once("browser-cookies"):
             runstate.problem("the browser did not accept every --cookie value, so it may have been logged out")
@@ -95,7 +132,7 @@ class Browser:
         try:
             if self.driver is not None:
                 self.driver.quit()
-        except Exception:
+        except BROWSER_ERRORS:
             log.debug("driver.quit() failed", exc_info=True)
         if self.proxy is not None:
             self.proxy.close()
@@ -118,10 +155,7 @@ def start_browser(ctx, headless=True, purpose="the browser checks"):
 
     scope = getattr(ctx, "scope", None)
     cfg = getattr(ctx, "cfg", None) or {}
-    try:
-        timeout = float(cfg["http"]["timeout_get_seconds"]) + 5
-    except Exception:
-        timeout = 10
+    timeout = float(cfg.get("http", {}).get("timeout_get_seconds", 5)) + 5
     proxy = BrowserProxy(scope=scope, timeout=timeout)
 
     options = Options()
@@ -155,6 +189,7 @@ def start_browser(ctx, headless=True, purpose="the browser checks"):
     try:
         driver = webdriver.Chrome(options=options, service=service) if service else webdriver.Chrome(options=options)
     except Exception as e:
+        # Whatever stopped Chrome, the check it was for cannot run
         proxy.close()
         first = (str(e).strip().splitlines() or [e.__class__.__name__])[0][:200]
         msg = (f"Chrome could not be started, so {purpose} did not run ({e.__class__.__name__}: {first}). "
@@ -170,12 +205,19 @@ def start_browser(ctx, headless=True, purpose="the browser checks"):
         ctx.util.status("[*] Running as root, so Chrome has no sandbox while it opens the target's pages. "
                         "Run FuzzBucket as a normal user to keep it on.")
 
+    # A dialog fails whatever command runs while it is open, so one stored
+    # alert() would keep its page from being tested. No check looks at dialogs.
+    try:
+        driver.execute_cdp_cmd("Page.addScriptToEvaluateOnNewDocument", {"source": _NO_DIALOGS_JS})
+    except BROWSER_ERRORS:
+        log.debug("Could not turn off the dialogs of the page", exc_info=True)
+
     # Also block denylisted URLs inside Chrome (covers HTTPS paths)
     if scope is not None and getattr(scope, "default_exclude", None) is not None:
         try:
             driver.execute_cdp_cmd("Network.enable", {})
             driver.execute_cdp_cmd("Network.setBlockedURLs", {"urls": deny_patterns(scope)})
-        except Exception:
+        except BROWSER_ERRORS:
             log.debug("CDP URL blocking unavailable", exc_info=True)
 
     # HTTP gets the -H headers in the proxy, HTTPS inside Chrome
@@ -185,6 +227,8 @@ def start_browser(ctx, headless=True, purpose="the browser checks"):
             feed = TargetHeaders(driver.capabilities["goog:chromeOptions"]["debuggerAddress"], headers,
                                  proxy.is_target, proxy.headers_lost)
         except Exception:
+            # A second connection through another library: without it the run
+            # goes on, but says the headers were left out
             log.debug("could not watch Chrome's requests", exc_info=True)
             proxy.headers_lost()
 

@@ -10,6 +10,7 @@ from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
 from ..core.utility import query_string
 from ..runtime.context import AppContext
+from ..runtime.throttle import SEND_ERRORS
 from . import sqli_verify
 
 log = logging.getLogger(__name__)
@@ -108,8 +109,8 @@ class ResponseSQLiFuzzer(SQLiFuzzer):
             # The gate is a priority hint, not a filter: a field it cannot
             # confirm as reactive still gets a short probe set (see run()),
             # so a wrong "not reactive" verdict can no longer guarantee a miss.
-            verdict = self.ctx.prob.probe_reactivity_verdict(self.session, url, method, fields, fuzz_targets,
-                                                             dete=self.ctx.dete, headers=self.headers, values=vals)
+            verdict = self.ctx.prob.reactivity_verdict(self.session, url, method, fields, fuzz_targets,
+                                                       dete=self.ctx.dete, headers=self.headers, values=vals)
             targ["reactive"] = bool(verdict.get("reactive"))
             self.targets.append(targ)
 
@@ -157,18 +158,19 @@ class ResponseSQLiFuzzer(SQLiFuzzer):
                     "origin_url": url, "values": vals,
                     "verify": (url, method, tuple(targ["fields"]), vals, base_text, base_status)
                 }
-                batch.append((meta["method"], url, self._request_args(method, sent), meta))
+                batch.append((meta["method"], url, self._request_args(method, sent, target), meta))
         return batch
 
     def _fill(self, fields, vals, target, value, base_text):
         """One field set to value, the others kept at their captured value."""
         return self.ctx.util.auto_submits(base_text, {f: (value if f == target else vals.get(f, "1")) for f in fields})
 
-    def _request_args(self, method, sent):
+    def _request_args(self, method, sent, target=None):
         http = self.cfg["http"]
         if method == "POST":
+            # csrf_skip keeps the refresh off the field we are injecting into
             return {"data": sent, "headers": self.headers, "timeout": http["timeout_post_seconds"],
-                    "allow_redirects": http["redirects"]["fuzz_post"]}
+                    "allow_redirects": http["redirects"]["fuzz_post"], "csrf_skip": [target] if target else None}
         return {"params": sent, "headers": self.headers, "timeout": http["timeout_get_seconds"],
                 "allow_redirects": http["redirects"]["fuzz_get"]}
 
@@ -184,10 +186,10 @@ class ResponseSQLiFuzzer(SQLiFuzzer):
         target = finding.param
 
         def send(value):
-            args = self._request_args(method, self._fill(fields, vals, target, value, base_text))
+            args = self._request_args(method, self._fill(fields, vals, target, value, base_text), target)
             try:
                 return self.session.request("POST" if method == "POST" else "GET", url, **args)
-            except Exception:
+            except SEND_ERRORS:
                 log.debug("SQLi verify request failed for %s", url, exc_info=True)
                 return None
 

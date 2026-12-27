@@ -54,5 +54,5 @@ def test_clean_run_is_successful_with_no_results():
 
 def test_unknown_type_still_produces_a_rule():
     run = _sarif([Finding(type="weird_new_type", url="http://t/x", method="GET", count=1)])["runs"][0]
-    assert run["tool"]["driver"]["rules"][0]["id"] == "weird_new_type"
+    assert run["tool"]["driver"]["rules"][0]["id"] == "weird_new_type/lead"
     assert run["results"][0]["level"] == "note"

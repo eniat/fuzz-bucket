@@ -3,8 +3,9 @@ import select
 import socket
 import threading
 import time
+from base64 import b64encode
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from . import runstate, throttle
 
@@ -71,7 +72,7 @@ class BrowserProxy:
         try:
             self.server.shutdown()
             self.server.server_close()
-        except Exception:
+        except OSError:
             log.debug("browser proxy shutdown failed", exc_info=True)
 
     def _allowed(self, url):
@@ -140,8 +141,14 @@ class BrowserProxy:
                 log.info("Browser: not following out-of-scope redirect %s -> %s", url, location)
                 self._block(h, method, url)
                 return
-            raw = res.raw.read(decode_content=False)
-        except Exception as e:
+            cap = int(float(throttle._conf().get("max_response_mb") or 0) * 1024 * 1024)
+            raw = res.raw.read(cap + 1 if cap > 0 else None, decode_content=False)
+            if 0 < cap < len(raw):
+                res.close()
+                throttle.note_too_large(url, cap)
+                h.send_error(502, "response too large")
+                return
+        except throttle.SEND_ERRORS as e:
             log.debug("browser proxy upstream failed for %s", url, exc_info=True)
             try:
                 h.send_error(502, f"upstream error: {e.__class__.__name__}")
@@ -205,10 +212,14 @@ class BrowserProxy:
         try:
             if upstream:
                 up = urlsplit(upstream)
-                remote = socket.create_connection((up.hostname, up.port or 8080), timeout=self.timeout)
+                remote = socket.create_connection((up.hostname, up.port or 80), timeout=self.timeout)
                 # The host that was checked, not the text that was sent
                 dest = f"{shown}:{port}"
-                remote.sendall(f"CONNECT {dest} HTTP/1.1\r\nHost: {dest}\r\n\r\n".encode())
+                login = ""
+                if up.username:
+                    pair = f"{unquote(up.username)}:{unquote(up.password or '')}".encode()
+                    login = f"Proxy-Authorization: Basic {b64encode(pair).decode()}\r\n"
+                remote.sendall(f"CONNECT {dest} HTTP/1.1\r\nHost: {dest}\r\n{login}\r\n".encode())
                 reply = remote.recv(4096)
                 if b" 200" not in reply.split(b"\r\n", 1)[0]:
                     raise OSError("upstream proxy refused CONNECT")

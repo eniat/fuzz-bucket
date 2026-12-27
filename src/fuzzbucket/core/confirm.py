@@ -2,9 +2,8 @@
     Confirmation helpers shared by the active checks.
 
     These are deliberately pure (no I/O): the caller does the requests and the
-    timing, then hands the numbers here so the maths stays testable and the same
-    rule can back command-injection timing, blind SQLi timing and anything else
-    that proves itself by making the server wait.
+    timing, then hands the numbers here so the maths stays testable and every
+    check that makes the server wait is held to the same rule.
 """
 
 
@@ -38,11 +37,3 @@ def time_scales_linearly(base_ms, d1_ms, delay1_s, d2_ms, delay2_s,
     if delta2 < scale_low * delta1:
         return False
     return True
-
-
-def stable_difference(true_len, false_len, min_delta=1):
-    """
-        A boolean-based signal: the TRUE and FALSE responses must differ by at
-        least `min_delta` bytes to count as a real content difference.
-    """
-    return abs(true_len - false_len) >= min_delta

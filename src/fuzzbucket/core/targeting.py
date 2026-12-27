@@ -91,11 +91,29 @@ def check_method(spec):
                      "form and query targets are fuzzed with GET or POST")
 
 
+def _field_values(pairs):
+    """{name: value} of parsed fields; one sent more than once (tag=a&tag=b) keeps all its values."""
+    return {name: (values if len(values) > 1 else values[0]) for name, values in pairs.items()}
+
+
+def _sent_over_tls(request_line, host, headers):
+    """
+        Whether a saved request came from an https page, though it does not say:
+        browsers only speak HTTP/2 over TLS, and name their own page in Origin
+        and Referer. Its cookies must not go out in the clear for want of --ssl.
+    """
+    own = [v.lower() for k, v in headers.items() if k.lower() in ("origin", "referer")
+           and urlparse(v).netloc.lower() == host.lower()]
+    return (request_line.rstrip().upper().endswith(("HTTP/2", "HTTP/2.0", "HTTP/3")) or host.endswith(":443")
+            or any(v.startswith("https://") for v in own))
+
+
 def parse_raw_request(text, default_scheme="http"):
     """
         Parse a raw HTTP request (Burp 'Copy to file' / sqlmap -r) into a
-        RequestSpec. Supports origin-form and absolute-form request lines and
-        form-urlencoded bodies.
+        RequestSpec. Supports origin-form and absolute-form request lines, and
+        form-urlencoded and JSON bodies. Any other body is an error: it used to
+        be mangled or dropped, and the scan then tested another request.
     """
     # Normalise line endings and drop any leading blank lines
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -113,6 +131,7 @@ def parse_raw_request(text, default_scheme="http"):
 
     # Headers until the first blank line, then the body
     headers = {}
+    seen = {}           # name in lower case: name as first sent
     i = 1
     last = None
     while i < len(lines) and lines[i].strip():
@@ -126,8 +145,10 @@ def parse_raw_request(text, default_scheme="http"):
             raise ValueError(f"Malformed header on line {i + 1}: {line[:60]!r} "
                              "(is the blank line between the headers and the body missing, "
                              "or is the file truncated?)")
-        last = name.strip()
-        headers[last] = val.strip()
+        last = seen.setdefault(name.strip().lower(), name.strip())
+        # A header can be sent more than once (HTTP/2 splits Cookie into lines)
+        joint = "; " if last.lower() == "cookie" else ", " if last.lower() not in _DROP_HEADERS else None
+        headers[last] = headers[last] + joint + val.strip() if joint and last in headers else val.strip()
         i += 1
     body = "\n".join(lines[i + 1:]).strip() if i < len(lines) else ""
 
@@ -143,7 +164,8 @@ def parse_raw_request(text, default_scheme="http"):
     else:
         if not host:
             raise ValueError("Request has no Host header and a relative path")
-        url = f"{default_scheme}://{host}{target}"
+        scheme = "https" if _sent_over_tls(lines[0], host, headers) else default_scheme
+        url = f"{scheme}://{host}{target}"
 
     cookies = {}
     clean_headers = {}
@@ -155,7 +177,7 @@ def parse_raw_request(text, default_scheme="http"):
 
     query_pairs = parse_qs(urlparse(url).query, keep_blank_values=True)
     query_params = list(query_pairs.keys())
-    query_values = {k: (v[0] if v else "") for k, v in query_pairs.items()}
+    query_values = _field_values(query_pairs)
 
     ctype = ""
     for k, v in headers.items():
@@ -173,13 +195,20 @@ def parse_raw_request(text, default_scheme="http"):
             paths = json_leaf_paths(json_body)
             body_params = [json_path_str(p) for p in paths]
             body_values = {json_path_str(p): json_get(json_body, p) for p in paths}
-        except Exception:
+        except (ValueError, RecursionError):
             log.warning("Body looked like JSON but did not parse; treating as form data")
             json_body = None
+    media = ctype.split(";", 1)[0].strip()
+    if body and json_body is None and (media.startswith("multipart/") or "xml" in media or body.startswith("<")):
+        raise ValueError(f"a {media or 'XML'} body is not supported (only form-urlencoded and JSON)")
     if json_body is None and body and ("application/x-www-form-urlencoded" in ctype or ("=" in body and "{" not in body)):
         body_pairs = parse_qs(body, keep_blank_values=True)
         body_params = list(body_pairs.keys())
-        body_values = {k: (v[0] if v else "") for k, v in body_pairs.items()}
+        body_values = _field_values(body_pairs)
+
+    if body and json_body is None and not body_params:
+        raise ValueError(f"no field was found in the {media or 'request'} body "
+                         "(only form-urlencoded and JSON are supported)")
 
     return RequestSpec(
         method=method,
@@ -203,7 +232,7 @@ def spec_from_args(args):
     parsed = urlparse(url)
     query_pairs = parse_qs(parsed.query, keep_blank_values=True)
     query_params = list(query_pairs.keys())
-    query_values = {k: (v[0] if v else "") for k, v in query_pairs.items()}
+    query_values = _field_values(query_pairs)
 
     body_params = []
     body_values = {}
@@ -220,7 +249,7 @@ def spec_from_args(args):
     if json_body is None and data:
         body_pairs = parse_qs(data, keep_blank_values=True)
         body_params = list(body_pairs.keys())
-        body_values = {k: (v[0] if v else "") for k, v in body_pairs.items()}
+        body_values = _field_values(body_pairs)
 
     method = (getattr(args, "method", None) or ("POST" if data else "GET")).upper()
 
@@ -262,15 +291,20 @@ def build_targets(spec, only_params=None):
 
     endpoints = []
     if query_params:
+        # with_body: the endpoint fuzzers send a plain GET, which is another
+        # request, so the query of a body request is left to fuzz_query_points
         endpoints.append({"url": clean_url, "method": "GET", "params": sorted(query_params),
-                          "values": dict(spec.query_values), "fuzz_only": fuzz_only})
+                          "values": dict(spec.query_values), "fuzz_only": fuzz_only,
+                          "with_body": bool(body_params)})
 
     # Form fuzzers consume form_fields. For a body request use the body params;
     # for a GET target reuse the query params so SQLi/XSS still run against them.
     if body_params:
         form_fields, values = body_params, dict(spec.body_values)
     else:
-        form_fields, values = query_params, dict(spec.query_values)
+        # As a form each query field has one value; the endpoint above has them all
+        form_fields = query_params
+        values = {k: (v[0] if isinstance(v, list) else v) for k, v in spec.query_values.items()}
     # A body request keeps its query string (/api?tenant=3 with a form body)
     form_url = f"{clean_url}?{parsed.query}" if body_params and parsed.query else clean_url
     forms = []

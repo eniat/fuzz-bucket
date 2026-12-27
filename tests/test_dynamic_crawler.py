@@ -9,6 +9,7 @@ import pytest
 
 pytest.importorskip("selenium")
 
+from selenium.common.exceptions import NoSuchElementException  # noqa: E402
 from selenium.webdriver.common.by import By  # noqa: E402
 
 from fuzzbucket.core import controller  # noqa: E402
@@ -53,7 +54,7 @@ class _El:
     def find_element(self, by, value):
         if by == By.XPATH and value == "ancestor::form" and self.in_form:
             return _El()
-        raise LookupError(value)
+        raise NoSuchElementException(value)
 
     def click(self):
         pass
@@ -75,7 +76,7 @@ class _Driver:
     def find_element(self, by, value):
         if by == By.TAG_NAME and value == "body":
             return _El()
-        raise LookupError(value)     # no burger menu on this site
+        raise NoSuchElementException(value)     # no burger menu on this site
 
     def find_elements(self, by, tag):
         page = self._page()

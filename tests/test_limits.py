@@ -100,3 +100,13 @@ def test_bad_max_time_exits_2_without_sending(site, capsys):
     assert _run([f"{site.url}/?id=1", "--checks", "xss", "--max-time", "soon"]) == 2
     assert site.hits == 0
     assert "--max-time" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("limit", [["--max-requests", "0"], ["--max-requests", "-5"], ["--max-time", "0"],
+                                   ["--max-time", "nan"], ["--max-time", "inf"], ["--max-rps", "-1"],
+                                   ["--rate-limit", "nan"]])
+def test_a_limit_that_limits_nothing_is_refused(site, capsys, limit):
+    assert controller.run(build_parser().parse_args(
+        [f"{site.url}/?id=1", "--checks", "xss", "--no-banner", *limit])) == 2
+    assert site.hits == 0
+    assert limit[0] in capsys.readouterr().out

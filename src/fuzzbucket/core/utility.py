@@ -9,9 +9,11 @@ from urllib.parse import quote, unquote, urlparse
 
 import yaml
 from bs4 import BeautifulSoup
+from bs4.builder import ParserRejectedMarkup
 
 from ..core.reporting import Finding
 from ..runtime import engine
+from .scope import DEFAULT_EXCLUDE
 
 log = logging.getLogger(__name__)
 
@@ -144,10 +146,9 @@ def load_wordlist(path):
 
     try:
         with open(path, encoding='utf-8', errors='ignore') as f:
-            # Strips the lines
-            words = [line.strip() for line in f if line.strip()]
-    except Exception as e:
-        # On error raise exception
+            # Only the line ending goes: "' OR 1=1-- " needs its last space
+            words = [line.rstrip("\r\n") for line in f if line.strip()]
+    except OSError as e:
         raise RuntimeError(f"[-] Failed to load wordlist from {path}: {e}") from e
     # Fill the timing placeholder for every check, not only blind SQLi
     words = [expand_time_token(w) if "__TIME__" in w else w for w in words]
@@ -163,55 +164,45 @@ def _finding_group(item, raw_url, sensitive_files, file_extensions):
     indicator = (getattr(item, "indicator", "") or "N/A").strip()
     param = getattr(item, "param", None)
 
-    try:
-        # Consistent normalization
-        parsed = urlparse(raw_url)
-        scheme = (parsed.scheme or "").lower()
-        host = (parsed.netloc or "").lower()
-        path = unquote(parsed.path or "/")
-        path = posixpath.normpath(path)
+    # Consistent normalization
+    parsed = urlparse(raw_url)
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.netloc or "").lower()
+    path = unquote(parsed.path or "/")
+    path = posixpath.normpath(path)
 
-        if not path.startswith("/"):
-            path = "/" + path
+    if not path.startswith("/"):
+        path = "/" + path
 
-        if path != "/" and path.endswith("/"):
-            path = path.rstrip("/")
-    except Exception:
-
-        scheme, host, path = "", "", (raw_url or "/")
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
 
     # Work out a group path
-    try:
-        base_c = (path.rsplit("/", 1)[-1] if path else "").lower()
-        query_l = (parsed.query or "").lower()
+    base_c = path.rsplit("/", 1)[-1].lower()
+    query_l = (parsed.query or "").lower()
 
-        files = (base_c.endswith(file_extensions) or base_c in sensitive_files)
-        query = None
+    files = (base_c.endswith(file_extensions) or base_c in sensitive_files)
+    query = None
 
-        if not files and query_l:
-            for name in sensitive_files:
-                if name in query_l:
-                    query = name
-                    break
+    if not files and query_l:
+        for name in sensitive_files:
+            if name in query_l:
+                query = name
+                break
 
-        # A path finding has its payload in the URL, so one hole gives many
-        # variants: group those by the file they reached
-        if typ == "path":
-            # but only within the directory (or page) that was fuzzed, since
-            # another directory reading the same file is another hole
-            fuzzed = getattr(item, "fuzzed_path", None)
-            if files:
-                group_path = "/" + base_c
-            elif query:
-                group_path = f"{path} -> {query}"
-            else:
-                group_path = path
-            if fuzzed and unquote(parsed.path or "").startswith(unquote(fuzzed)):
-                group_path = f"{fuzzed} -> {group_path}"
-        else:
-            group_path = path
-    except Exception:
-        group_path = path
+    # A path finding has its payload in the URL, so one hole gives many
+    # variants: group those by the file they reached
+    group_path = path
+    if typ == "path":
+        # but only within the directory (or page) that was fuzzed, since
+        # another directory reading the same file is another hole
+        fuzzed = getattr(item, "fuzzed_path", None)
+        if files:
+            group_path = "/" + base_c
+        elif query:
+            group_path = f"{path} -> {query}"
+        if fuzzed and unquote(parsed.path or "").startswith(unquote(fuzzed)):
+            group_path = f"{fuzzed} -> {group_path}"
 
     # Where it was found, never the group's name: /view.php is not the URL
     # of a finding on /app/view.php. A path finding keeps its payload as sent.
@@ -243,11 +234,14 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
     path_max_samples = cfg["path_traversal"]["max_samples_per_group"]
     sqli_max_samples =cfg["sqli"]["max_samples_per_group"]
 
+    counted = set()
     for item in (items or []):
         raw_url = (getattr(item, "url", "") or "").strip()
 
-        if not raw_url:
+        # A fuzzer that updates one finding hands it in once per hit
+        if not raw_url or id(item) in counted:
             continue
+        counted.add(id(item))
 
         typ, indicator, param, method, page_url, key = _finding_group(
             item, raw_url, sensitive_files, file_extensions)
@@ -268,6 +262,9 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
             from ..core.report import classify_confidence
             rep.confidence = getattr(item, "confidence", None) or classify_confidence(rep)
             rep.evidence = getattr(item, "evidence", None)
+            # The run collapses twice, and this decides the group of a path finding
+            if getattr(item, "fuzzed_path", None):
+                rep.fuzzed_path = item.fuzzed_path  # type: ignore[attr-defined]
             groups[key] = rep
             emitted.append(rep)
 
@@ -288,32 +285,23 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
         if getattr(rep, "evidence", None) is None and getattr(item, "evidence", None) is not None:
             rep.evidence = item.evidence
 
-        try:
-            rep.count = int(rep.count or 0) + (int(getattr(item, "count", 0) or 1))
-        except Exception:
-            rep.count = (rep.count or 0) + 1
+        rep.count = (rep.count or 0) + (item.count or 1)
 
         # Keep highest status code achieved
-        try:
-            if int(getattr(item, "status_code", 0) or 0) > int(getattr(rep, "status_code", 0) or 0):
-                rep.status_code = item.status_code
-        except Exception:
-            pass
+        if (item.status_code or 0) > (rep.status_code or 0):
+            rep.status_code = item.status_code
 
         if not rep.payload:
             rep.payload = getattr(item, "payload", None)
 
         # Assign sample caps
-        try:
-            if typ.startswith("xss"):
-                cap = xss_max_samples
-            elif "sqli" in typ:
-                cap = sqli_max_samples
-            elif ("path" in typ) or ("param" in typ):
-                cap = path_max_samples
-            else:
-                cap = 3
-        except Exception:
+        if typ.startswith("xss"):
+            cap = xss_max_samples
+        elif "sqli" in typ:
+            cap = sqli_max_samples
+        elif ("path" in typ) or ("param" in typ):
+            cap = path_max_samples
+        else:
             cap = 3
 
         samples = list(getattr(item, "payload_samples", []) or [])
@@ -337,6 +325,17 @@ def collapse_duplicates (items: list[Finding]) -> list[Finding]:
                 rep.indicator = ind
     return emitted
 
+def parse_html(html):
+    """
+        A page as a soup, empty when the parser gives up on broken markup
+    """
+    try:
+        return BeautifulSoup(html or "", "html.parser")
+    except ParserRejectedMarkup:
+        log.debug("unparseable HTML", exc_info=True)
+        return BeautifulSoup("", "html.parser")
+
+
 def auto_submits(html, params):
     """
         Some targets only act on a request when the form's submit control is
@@ -344,40 +343,29 @@ def auto_submits(html, params):
         control is read from the parsed form rather than guessed from page
         text: only a real submit <input>/<button> that carries a name is added,
         and the caller's dict is never mutated (a copy is returned).
+
+        Only for a form these parameters belong to, one button per form, and
+        never one the denylist covers: the "Delete" button of the form next to
+        it has no place in the request.
     """
     out = dict(params)
     if not html:
         return out
 
-    try:
-        soup = BeautifulSoup(html, "html.parser")
-    except Exception:
-        log.debug("auto_submits could not parse form HTML", exc_info=True)
-        return out
-
-    for form in soup.find_all("form"):
-        # An <input type=submit|image name=...>, else a submitting <button>.
-        control = form.find("input", attrs={"type": re.compile(r"^(submit|image)$", re.I),
-                                             "name": True})
-        if control is None:
-            for button in form.find_all("button"):
-                btype = (button.get("type") or "submit").lower()
-                if btype == "submit" and (button.get("name") or "").strip():
-                    control = button
-                    break
-        if control is None:
+    for form in parse_html(html).find_all("form"):
+        # Without a type a <button> submits, but an <input> is a text field
+        controls = [(el, (el.get("type") or ("submit" if el.name == "button" else "text")).lower(), (el.get("name") or "").strip())
+                    for el in form.find_all(["input", "button", "select", "textarea"])]
+        buttons = [(el, name) for el, typ, name in controls if name and typ in ("submit", "image")]
+        fields = {name for _el, typ, name in controls if name and typ not in ("submit", "image", "button", "reset")}
+        if any(name in out for _el, name in buttons) or (params and fields and fields.isdisjoint(params)):
             continue
-
-        name = (control.get("name") or "").strip()
-        # Do not overwrite a value the caller already set for this field.
-        if not name or name in out:
-            continue
-
-        value = control.get("value")
-        if value is None:
-            value = control.get_text(strip=True) if control.name == "button" else name
-        out[name] = value
-
+        for el, name in buttons:
+            text = el.get_text(strip=True) if el.name == "button" else name
+            value = text if el.get("value") is None else el["value"]
+            if not DEFAULT_EXCLUDE.search(f"{name} {value} {text}"):
+                out[name] = value
+                break
     return out
 
 WORDLIST_DIR = Path(__file__).resolve().parent.parent / "resources" / "wordlists"
@@ -413,8 +401,7 @@ def get_directories(path):
     if segments and any(segments[-1].lower().endswith(ext) for ext in exts):
         segments = segments[:-1]
 
-    base_dir = "/" + "/".join(segments) if segments else "/"
-    return str(PurePosixPath(base_dir))
+    return "/" + "/".join(s for s in segments if s)
 
 def get_parents(path):
     """
@@ -474,6 +461,16 @@ def expand_time_token(payload, seconds=None):
     if seconds is None:
         seconds = get_cfg()["sqli"]["blind_time"]
     return (payload or "").replace("__TIME__", str(seconds))
+
+_DELAY = re.compile(r"(?i)(sleep\s*\(\s*|benchmark\s*\(\s*|delay\s*'(?:\d+:)*|receive_message\s*\([^,]*,\s*)(\d+)")
+
+def scale_delay(payload, factor):
+    """
+        A blind payload with its delay (seconds, or BENCHMARK rounds) times
+        factor, or None when it has no delay to change
+    """
+    text, found = _DELAY.subn(lambda m: m.group(1) + str(int(m.group(2)) * factor), payload or "")
+    return text if found else None
 
 # Tampers that only encode characters: safe to apply to the canary statement
 # without changing what it does once decoded (case/space/comment tampers would
@@ -632,10 +629,7 @@ def fresh_tokens_from_html(html, field_names):
         carries a fresh token instead of the one captured during the crawl.
     """
     out = {}
-    try:
-        soup = BeautifulSoup(html or "", "html.parser")
-    except Exception:
-        return out
+    soup = parse_html(html)
     for name in field_names:
         el = soup.find(["input", "textarea"], attrs={"name": name})
         if el is not None and el.get("value") is not None:

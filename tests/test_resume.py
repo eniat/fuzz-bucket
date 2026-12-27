@@ -138,3 +138,10 @@ def test_a_parameter_the_first_run_never_reached_is_still_tested(site, tmp_path)
 def test_fresh_state_file_sends_everything(site, tmp_path):
     _run([f"{site.url}/item?id=FUZZ", "--checks", "xss", "--resume", str(tmp_path / "new.jsonl")])
     assert len(site.paths) > 3
+
+
+def test_resume_needs_a_file_and_does_not_take_the_url(capsys):
+    args = build_parser().parse_args(["--resume", "run.jsonl", "http://t.test/?id=1"])
+    assert args.start_url == "http://t.test/?id=1" and args.resume == "run.jsonl"
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["http://t.test/", "--resume"])

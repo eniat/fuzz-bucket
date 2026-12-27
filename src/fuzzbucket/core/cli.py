@@ -2,6 +2,7 @@ import argparse
 
 from .. import __version__
 from ..core.controller import run
+from ..runtime import console
 
 CHECKS_HELP = ("Comma-separated checks to run: sqli, sqli-blind, xss, xss-stored, "
                "xss-dom, traversal, traversal-params, cmdi, ssti, redirect, crlf, "
@@ -14,13 +15,8 @@ class _BannerParser(argparse.ArgumentParser):
         logo is the first thing you see (like PortGoblin).
     """
     def format_help(self):
-        try:
-            from ..runtime import console
-            console.configure(color=None, progress=False, banner=True)
-            art = console.banner(__version__)
-        except Exception:
-            art = ""
-        return (art + "\n" if art else "") + super().format_help()
+        console.configure(color=None, progress=False, banner=True)
+        return console.banner(__version__) + "\n" + super().format_help()
 
 
 def build_parser():
@@ -115,7 +111,7 @@ def build_parser():
     parser.add_argument("-v", "--verbose", action="store_true", help="Verbose: show per-thread progress and the full crawl dump")
     parser.add_argument("--no-color", action="store_true", help="Disable coloured output")
     parser.add_argument("--no-progress", action="store_true", help="Disable the live progress bar")
-    parser.add_argument("--resume", nargs="?", const="fuzzbucket-resume.jsonl", default=None, metavar="FILE", help="Skip requests already completed in an earlier run recorded in FILE (default fuzzbucket-resume.jsonl), and record this run's to it")
+    parser.add_argument("--resume", type=str, default=None, metavar="FILE", help="Skip requests already completed in an earlier run recorded in FILE, and record this run's to it")
     parser.add_argument("-y", "--yes", action="store_true", help="Skip the authorisation prompt for a public target (confirm you are authorised; for CI/scripted runs)")
     parser.add_argument("--dry-run", action="store_true", help="List what would be tested and send no requests")
     parser.add_argument("--no-banner", action="store_true", help="Do not print the banner")

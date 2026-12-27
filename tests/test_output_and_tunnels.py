@@ -1,5 +1,5 @@
 """
-    Regression tests for the smaller 0.2.5 fixes: exit codes, terminal output,
+    Tests for exit codes, terminal output,
     redirects, OpenAPI examples, browser cookies and tunnels, --resume errors.
 """
 import io
@@ -18,11 +18,11 @@ from fuzzbucket.runtime import console, engine, runstate, throttle
 from fuzzbucket.runtime.browser_proxy import BrowserProxy
 from fuzzbucket.runtime.logging_setup import PlainFormatter
 from fuzzbucket.runtime.resume import Resume
-from test_no_silent_clean import _run, app  # noqa: F401
+from offline import run_cli
 
 
-def test_dry_run_reports_malformed_json(app, capsys):  # noqa: F811
-    assert _run([f"{app.url}/api", "--data", '{"a": 1', "--checks", "sqli", "--dry-run"]) == 2
+def test_dry_run_reports_malformed_json(app, capsys):
+    assert run_cli([f"{app.url}/api", "--data", '{"a": 1', "--checks", "sqli", "--dry-run"]) == 2
     assert "does not parse" in capsys.readouterr().out
 
 
@@ -49,14 +49,14 @@ def test_verbose_and_log_lines_are_filtered_too(monkeypatch):
     assert len(lines) == 2 and all("hidden" in line and "\x1b" not in line for line in lines)
 
 
-def test_a_report_that_cannot_be_kept_is_exit_2(app, tmp_path, monkeypatch):  # noqa: F811
+def test_a_report_that_cannot_be_kept_is_exit_2(app, tmp_path, monkeypatch):
     taken = tmp_path / "file"
     taken.write_text("x")
-    assert _run([f"{app.url}/item?id=1", "--checks", "ssti", "--out", str(taken)]) == 2
+    assert run_cli([f"{app.url}/item?id=1", "--checks", "ssti", "--out", str(taken)]) == 2
     assert app.log == []        # known before the scan, so nothing was sent
 
     monkeypatch.setattr(report, "write_reports", lambda *a, **k: 1 / 0)
-    assert _run([f"{app.url}/item?id=1", "--checks", "ssti", "--out", str(tmp_path / "out")]) == 2
+    assert run_cli([f"{app.url}/item?id=1", "--checks", "ssti", "--out", str(tmp_path / "out")]) == 2
 
 
 @pytest.mark.parametrize("src,dst,ok", [
@@ -147,9 +147,9 @@ def test_an_upstream_proxy_is_sent_the_host_that_was_checked(monkeypatch):
     assert sent == [b"CONNECT t.test:443 HTTP/1.1\r\nHost: t.test:443\r\n\r\n"]
 
 
-def test_a_resume_file_that_cannot_be_used_stops_the_run(app, tmp_path, capsys):  # noqa: F811
+def test_a_resume_file_that_cannot_be_used_stops_the_run(app, tmp_path, capsys):
     for bad in (tmp_path, tmp_path / "missing" / "state"):
-        assert _run([f"{app.url}/item?id=1", "--checks", "ssti", "--resume", str(bad)]) == 2
+        assert run_cli([f"{app.url}/item?id=1", "--checks", "ssti", "--resume", str(bad)]) == 2
         assert "Cannot use the --resume file" in capsys.readouterr().out
     assert app.log == []
 

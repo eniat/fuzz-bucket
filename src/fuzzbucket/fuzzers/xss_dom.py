@@ -7,9 +7,10 @@ from uuid import uuid4
 from requests.cookies import RequestsCookieJar
 
 from ..core.base_fuzzer import AbstractFuzzer
+from ..core.report import redact_body, redact_url
 from ..core.reporting import Finding
 from ..runtime import runstate
-from ..runtime.browser import open_page
+from ..runtime.browser import BROWSER_ERRORS, is_alive, open_page
 from ..runtime.context import AppContext
 
 log = logging.getLogger(__name__)
@@ -74,7 +75,6 @@ class DomXSSFuzzer(AbstractFuzzer):
             self.headers["Referer"] = self.base_url
 
         self.pre_payloads = list(self.cfg["xss"]["dom_payloads"] or [])
-        self.payloads: list = []
         self.token = token or f"XSSCanary-{uuid4().hex[:8]}"
         self.token_low = self.token.lower()
 
@@ -92,15 +92,6 @@ class DomXSSFuzzer(AbstractFuzzer):
         """
             Build payloads and candidates
         """
-        self.payloads = []
-
-        seen = set()
-        for raw in (self.pre_payloads or []):
-            if raw in seen:
-                continue
-            seen.add(raw)
-            self.payloads.append(raw.replace("{CANARY}", self.token))
-
         if ctx is None:
             self.candidates = []
             return
@@ -213,16 +204,13 @@ class DomXSSFuzzer(AbstractFuzzer):
                         exp = getattr(c, "expires", None)
 
                         if exp is not None:
-                            try:
-                                ck["expiry"] = int(exp)
-                            except Exception:
-                                log.debug("Cookie expiry conversion failed ", exc_info=True)
+                            ck["expiry"] = int(exp)
 
                         try:
                             driver.add_cookie(ck)
-                        except Exception:
+                        except BROWSER_ERRORS:
                             log.debug("driver.add_cookie failed for %s", name, exc_info=True)
-            except Exception:
+            except BROWSER_ERRORS:
                 log.debug("Preloading origin & cookie copy failed", exc_info=True)
 
             # If selenium login true
@@ -252,14 +240,12 @@ class DomXSSFuzzer(AbstractFuzzer):
                             jar.set(name=name, value=value, domain=domain, path=path)
 
                     if getattr(self, "session", None):
-                        try:
-                            self.session.cookies.update(jar)
-                        except Exception:
-                            log.debug("Copying cookies from driver back to session failed during updating", exc_info=True)
-                except Exception:
+                        self.session.cookies.update(jar)
+                except BROWSER_ERRORS:
                     log.debug("Copying cookies from driver back to session failed during collection", exc_info=True)
 
-            for fin_url, raw, canaries in candidates:
+            untested = 0
+            for number, (fin_url, raw, canaries) in enumerate(candidates):
                 # If bail on first then bail
                 if self.bail_event and self.bail_event.is_set():
                     break
@@ -270,66 +256,74 @@ class DomXSSFuzzer(AbstractFuzzer):
                     continue
 
                 try:
-                    open_page(driver, fin_url)
-                    # time set in config/defaults
-                    time.sleep(self.cfg["xss"]["dom_delay_seconds"])
-
-                    # The canary that fired says which part of the URL did it
-                    fired = ((label, self._fired(driver, tok)) for label, tok in canaries)
-                    label, indicator = next((hit for hit in fired if hit[1]), (None, None))
-
-                    if not indicator:
-                        continue
-
-                    # record result
-                    results_key = (page_key, indicator, label)
-
-                    if results_key not in findings:
-
-                        findings[results_key] = Finding(
-                            type="xss_dom",
-                            url=page_key,
-                            method="GET",
-                            param=label or None,
-                            payload=raw,
-                            indicator=indicator,
-                            status_code=200,
-                            count=1,
-                            payload_samples=[raw],
-                            response_snippet=(driver.page_source or "")[:200],
-                            # The element is in the page, but no script ran
-                            confidence="firm" if indicator == "dom_element_ctx" else "confirmed"
-                        )
-                        findings[results_key].evidence = {
-                            "request": {"method": "GET", "url": fin_url, "headers": {}, "body": None},
-                            "response": {"status": None, "headers": {},
-                                         "body": (driver.page_source or "")[:4000]},
-                            "curl": "curl -i " + shlex.quote(fin_url),
-                            "replay": "Open the request URL in a browser: confirmed by script execution "
-                                      f"({indicator}), which curl alone cannot show.",
-                        }
-                        findings[results_key].bail = True
-                        if page_rep is not None:
-                            page_rep.add(page_key)
-                        if self.bail_event:
-                            try:
-                                self.bail_event.set()
-                            except Exception:
-                                pass
-                    else:
-                        find = findings[results_key]
-                        find.count = (find.count or 0) + 1
-                        if raw not in (find.payload_samples or []):
-                            if len(find.payload_samples or []) < self.cfg["xss"]["max_samples_per_group"]:
-                                find.payload_samples.append(raw)
-
-                except Exception:
+                    self._try_candidate(driver, fin_url, page_key, raw, canaries, findings, page_rep)
+                except BROWSER_ERRORS:
                     log.debug("DOM candidate failed for %s", fin_url, exc_info=True)
-                    continue
+                    if not is_alive(driver):
+                        runstate.problem(f"Chrome stopped during the DOM XSS check, so {len(candidates) - number} of "
+                                         f"{len(candidates)} page loads were not tested")
+                        untested = 0
+                        break
+                    untested += 1
+            if untested:
+                runstate.problem(f"{untested} of {len(candidates)} page loads failed in the DOM XSS check (see --log)")
         finally:
             browser.close()
 
         return list(findings.values())
+
+
+    def _try_candidate(self, driver, fin_url, page_key, raw, canaries, findings, page_rep):
+        """
+            Open one candidate and record what its payload did
+        """
+        open_page(driver, fin_url)
+        # time set in config/defaults
+        time.sleep(self.cfg["xss"]["dom_delay_seconds"])
+
+        # The canary that fired says which part of the URL did it
+        fired = ((label, self._fired(driver, tok)) for label, tok in canaries)
+        label, indicator = next((hit for hit in fired if hit[1]), (None, None))
+        if not indicator:
+            return
+
+        # record result
+        results_key = (page_key, indicator, label)
+        find = findings.get(results_key)
+        if find is not None:
+            find.count = (find.count or 0) + 1
+            samples = find.payload_samples
+            if raw not in samples and len(samples) < self.cfg["xss"]["max_samples_per_group"]:
+                samples.append(raw)
+            return
+
+        find = findings[results_key] = Finding(
+            type="xss_dom",
+            url=page_key,
+            method="GET",
+            param=label or None,
+            payload=raw,
+            indicator=indicator,
+            status_code=200,
+            count=1,
+            payload_samples=[raw],
+            response_snippet=(driver.page_source or "")[:200],
+            # The element is in the page, but no script ran
+            confidence="firm" if indicator == "dom_element_ctx" else "confirmed"
+        )
+        shown_url = redact_url(fin_url)
+        find.evidence = {
+            "request": {"method": "GET", "url": shown_url, "headers": {}, "body": None},
+            "response": {"status": None, "headers": {},
+                         "body": redact_body((driver.page_source or "")[:4000])},
+            "curl": "curl -i " + shlex.quote(shown_url),
+            "replay": "Open the request URL in a browser: confirmed by script execution "
+                      f"({indicator}), which curl alone cannot show.",
+        }
+        find.bail = True
+        # --bail-on-hit is done with this page, the others are still tested
+        if page_rep is not None:
+            page_rep.add(page_key)
 
 
     def _fired(self, driver, tok):
@@ -351,11 +345,7 @@ class DomXSSFuzzer(AbstractFuzzer):
         # whole payload, not the bare token). The old page_source check could
         # not tell: Chrome serialises escaped text with its quotes restored,
         # so a safely encoded reflection still looked like an event handler.
-        try:
-            return "dom_storage" if driver.execute_script(_STORAGE_PROOF_JS, tok.lower()) else None
-        except Exception:
-            log.debug("storage proof check failed", exc_info=True)
-            return None
+        return "dom_storage" if driver.execute_script(_STORAGE_PROOF_JS, tok.lower()) else None
 
 
     def analyze_response(self, response, meta):

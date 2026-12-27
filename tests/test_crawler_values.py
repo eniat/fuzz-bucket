@@ -9,10 +9,10 @@ from urllib.parse import urlparse
 
 import pytest
 
-from fuzzbucket.adapters.craw_default import BothCrawler
 from fuzzbucket.core import controller
 from fuzzbucket.core.controller.active import _crawl_injection_points
 from fuzzbucket.core.scope import Scope
+from fuzzbucket.crawler.both_crawler import BothCrawler
 from fuzzbucket.crawler.static_crawler import StaticCrawler
 from fuzzbucket.runtime import throttle
 

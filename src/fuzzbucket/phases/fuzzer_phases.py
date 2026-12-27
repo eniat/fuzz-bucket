@@ -12,7 +12,6 @@ class PhaseContext:
     cfg: dict[str, Any]
     endpoints: list[dict]
     forms: list[dict]
-    raw_forms: list[dict]
     base_url: str
     shared: dict[str, Any]
     log: logging.Logger

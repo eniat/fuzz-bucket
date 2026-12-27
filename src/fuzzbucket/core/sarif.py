@@ -27,6 +27,7 @@ RULES = {
     "path": ("PathTraversal", "Path traversal", 22, "7.5"),
     "param": ("PathTraversalParam", "Path traversal through a parameter", 22, "7.5"),
     "interesting": ("InterestingPath", "Interesting path response (lead)", 22, "3.0"),
+    "interesting_200": ("InterestingPage", "Path that answered with a page of its own (lead)", 22, "3.0"),
     "cmdi": ("CommandInjection", "OS command injection", 78, "9.8"),
     "cmdi_time": ("CommandInjectionTiming", "OS command injection (timing)", 78, "9.8"),
     "ssti": ("TemplateInjection", "Server-side template injection", 1336, "9.8"),
@@ -35,15 +36,19 @@ RULES = {
     "oob": ("OutOfBandInteraction", "Out-of-band interaction (payload reached a collaborator)", 918, "8.6"),
 }
 
+LEAD_SEVERITY = 3.0
 LEVEL = {"confirmed": "error", "firm": "warning", "tentative": "note"}
 
 
-def _rule(ftype):
+def _rule(rule_id):
+    ftype, _, lead = rule_id.partition("/")
     name, short, cwe, sev = RULES.get(
         ftype, (ftype.title().replace("_", ""), ftype.replace("_", " "), None, "5.0"))
+    if lead and float(sev) > LEAD_SEVERITY:
+        name, short, sev = f"{name}Lead", f"{short} (lead, not proven)", str(LEAD_SEVERITY)
     tags = ["security"] + ([f"external/cwe/cwe-{cwe}"] if cwe else [])
     rule = {
-        "id": ftype,
+        "id": rule_id,
         "name": name,
         "shortDescription": {"text": short},
         "fullDescription": {"text": f"FuzzBucket finding type '{ftype}': {short}."},
@@ -51,6 +56,14 @@ def _rule(ftype):
         "properties": {"tags": tags, "security-severity": sev},
     }
     return rule
+
+
+def _rule_id(f, confidence):
+    """
+        A tentative finding gets a rule of its own. Tools take the severity from
+        the rule, and showed a lead as critical as a proven SQL injection.
+    """
+    return (f.type or "unknown") + ("/lead" if confidence == "tentative" else "")
 
 
 def _fingerprint(f):
@@ -70,13 +83,14 @@ def build_sarif(target_url, findings, confidence_of, stats=None):
         Return the SARIF log as a dict. confidence_of(f) gives the tier.
     """
     findings = list(findings or [])
-    types = sorted({(f.type or "unknown") for f in findings})
+    tiers = [getattr(f, "confidence", None) or confidence_of(f) for f in findings]
+    types = sorted({_rule_id(f, conf) for f, conf in zip(findings, tiers, strict=True)})
     rules = [_rule(t) for t in types]
     index = {t: i for i, t in enumerate(types)}
 
     results = []
-    for f in findings:
-        conf = getattr(f, "confidence", None) or confidence_of(f)
+    for f, conf in zip(findings, tiers, strict=True):
+        rule_id = _rule_id(f, conf)
         props = {"confidence": conf, "method": f.method, "param": f.param,
                  "payload": f.payload, "indicator": f.indicator,
                  "status_code": f.status_code, "count": f.count}
@@ -84,8 +98,8 @@ def build_sarif(target_url, findings, confidence_of, stats=None):
         if ev.get("curl"):
             props["curl"] = ev["curl"]
         results.append({
-            "ruleId": f.type or "unknown",
-            "ruleIndex": index[f.type or "unknown"],
+            "ruleId": rule_id,
+            "ruleIndex": index[rule_id],
             "level": LEVEL.get(conf, "warning"),
             "message": {"text": _message(f, conf)},
             "locations": [{"physicalLocation": {"artifactLocation": {"uri": f.url}}}],

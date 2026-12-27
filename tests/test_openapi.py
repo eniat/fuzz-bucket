@@ -279,3 +279,46 @@ def test_path_level_server_overrides_root_server():
     }
     targets = openapi.specs_from_openapi(spec)
     assert targets[0][0].url == "https://path.api.test/v4/health"
+
+
+# --- specs that used to stop the import, or be sent wrong ------------------------
+
+def _operation(operation, method="get", path="/x", **spec):
+    full = {"openapi": "3.0.0", "servers": [{"url": "http://t.test"}], "paths": {path: {method: operation}}, **spec}
+    return openapi.specs_from_openapi(full, methods=[method.upper()])[0]
+
+
+@pytest.mark.parametrize("ctype", ["application/json", "application/x-www-form-urlencoded"])
+def test_a_media_type_without_a_schema_does_not_stop_the_import(ctype):
+    target, _ = _operation({"requestBody": {"content": {ctype: None}}}, "post")
+    assert target.url == "http://t.test/x"
+
+
+def test_a_schema_that_contains_itself_is_built_once():
+    node = {"type": "object", "properties": {"name": {"type": "string"}, "next": {"$ref": "#/components/schemas/N"},
+                                             "kids": {"type": "array", "items": {"$ref": "#/components/schemas/N"}}}}
+    target, _ = _operation({"requestBody": {"content": {"application/json": {
+        "schema": {"$ref": "#/components/schemas/N"}}}}}, "post", components={"schemas": {"N": node}})
+    assert target.json_body == {"name": "test", "kids": []}
+
+
+def test_schemas_that_all_name_each_other_stay_small():
+    names = [f"S{i}" for i in range(30)]
+    every = {"type": "object", "properties": {n: {"$ref": f"#/components/schemas/{n}"} for n in names}}
+    spec = {"components": {"schemas": dict.fromkeys(names, every)}}
+    body = openapi._example_for(spec, {"$ref": "#/components/schemas/S0"})
+    assert len(json.dumps(body)) < 20_000
+
+
+def test_values_are_written_the_way_the_api_reads_them():
+    def param(name, where, example):
+        return {"name": name, "in": where, "example": example}
+
+    target, meta = _operation({"parameters": [
+        param("active", "query", True), param("ids", "query", [1, 2]), param("none", "query", None),
+        param("X-On", "header", False), param("name", "path", "a/b c?"), param("flag", "path", True),
+    ]}, path="/u/{name}/{flag}")
+    assert target.query_values == {"active": "true", "ids": ["1", "2"], "none": ""}
+    assert target.headers == {"X-On": "false"}
+    assert target.url == "http://t.test/u/a%2Fb%20c%3F/true"
+    assert meta["values"] == {"name": "a/b c?", "flag": "true"}

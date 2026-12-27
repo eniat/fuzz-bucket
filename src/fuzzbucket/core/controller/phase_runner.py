@@ -61,7 +61,7 @@ def _build_phases(args, wl_paths_params, wl_xss, wl_sqli):
     return phases
 
 
-def run_phases(app_ctx, args, endpoints, forms, raw_forms, base, wordlists):
+def run_phases(app_ctx, args, endpoints, forms, base, wordlists):
     """
         Filter forms, build the phase context and run the selected phases.
         Shared by the crawler path and the no-crawl targeted path so both get
@@ -109,7 +109,7 @@ def run_phases(app_ctx, args, endpoints, forms, raw_forms, base, wordlists):
 
     phase_ctx = PhaseContext(
         args=args, cfg=app_ctx.cfg, endpoints=endpoints, forms=filtered_forms,
-        raw_forms=raw_forms, base_url=base, shared={}, log=log, runtime=app_ctx,
+        base_url=base, shared={}, log=log, runtime=app_ctx,
     )
 
     phases = _build_phases(args, wl_paths_params, wl_xss, wl_sqli)
@@ -126,16 +126,14 @@ def run_phases(app_ctx, args, endpoints, forms, raw_forms, base, wordlists):
             phase.prepare(phase_ctx)
             out = phase.run(phase_ctx) or []
         except Exception as e:
+            # One broken phase must not cost the findings of the others
             app_ctx.util.status(f"[!] Phase '{getattr(phase, 'name', '?')}' crashed: "
                                f"{e.__class__.__name__}: {e} (run with --log for the traceback)")
             runstate.problem(f"phase '{getattr(phase, 'name', '?')}' crashed ({e.__class__.__name__})")
             log.debug("Phase failed", exc_info=True)
             out = []
         finally:
-            try:
-                phase.teardown(phase_ctx)
-            except Exception:
-                log.debug("Phase teardown failed", exc_info=True)
+            phase.teardown(phase_ctx)
         if out:
             all_vulnerabilities.extend(out)
 

@@ -4,9 +4,11 @@ from urllib.parse import quote, unquote_plus, urljoin, urlparse
 from uuid import uuid4
 
 from ..core.base_fuzzer import AbstractFuzzer
+from ..core.report import build_evidence
 from ..core.reporting import Finding
 from ..runtime.context import AppContext
-from ..runtime.throttle import redirect_allowed
+from ..runtime.throttle import SEND_ERRORS, redirect_allowed
+from .xss_context import context_payloads, detect_contexts
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +33,6 @@ class StoredXSSFuzzer(AbstractFuzzer):
 
 
         self.prepared = False
-        self.prebuilt_payloads: list = []
         self.reported: set = set()
 
         self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
@@ -45,32 +46,32 @@ class StoredXSSFuzzer(AbstractFuzzer):
         if self.prepared:
             return
 
-        # Prebuilding to remove multiple canary and quote calls
-        self.prebuilt_payloads = []
-        seen = set()
-
-        for raw in self.payloads:
-            if raw in seen:
-                continue
-
-            seen.add(raw)
-            marked = self.ctx.util.canary(raw, self.token)
-            enc = quote(marked, safe="")
-            self.prebuilt_payloads.append((raw, marked, enc))
-
+        # The raw payloads, deduped. Each field gets its own canary token at
+        # submit time (see _field_payloads) so a payload stored by one field is
+        # never mis-attributed to another field whose revisit shows it too.
+        self._raw_payloads = list(dict.fromkeys(self.payloads))
         self.prepared = True
 
 
-    def _context_payloads(self, url, method, fields, fuzz_fields, vals):
+    def _field_payloads(self, url, method, fields, field, vals, token):
+        """
+            The payloads to try in one field, each canaried with that field's
+            own token so a stored hit is attributable to the field that caused
+            it.
+        """
+        out = self._context_payloads(url, method, fields, [field], vals, token=token)
+        for raw in self._raw_payloads:
+            marked = self.ctx.util.canary(raw, token)
+            out.append((raw, marked, quote(marked, safe="")))
+        return out
+
+    def _context_payloads(self, url, method, fields, fuzz_fields, vals, token=None):
         """
             Submit a marker, revisit the page, and return break-out payloads
             tailored to where the stored value lands as (label, marked, enc).
         """
-        try:
-            from .xss_context import context_payloads, detect_contexts
-        except Exception:
-            return []
-        probe = f"xssprobe-{self.token}"
+        token = token or self.token
+        probe = f"xssprobe-{token}"
         submit_redirects = self.cfg["http"]["redirects"]["submit"]
         t = self.cfg["http"]["timeout_get_seconds"]
         try:
@@ -82,12 +83,12 @@ class StoredXSSFuzzer(AbstractFuzzer):
                 self.session.get(url, params=params, headers=self.headers, timeout=t, allow_redirects=submit_redirects)
             res = self.session.get(url.split("?", 1)[0], headers=self.headers, timeout=t, allow_redirects=True)
             body = res.text or ""
-        except Exception:
+        except SEND_ERRORS:
             log.debug("Stored context probe failed for %s", url, exc_info=True)
             return []
         contexts = detect_contexts(body, probe)
         return [(marked, marked, quote(marked, safe=""))
-                for _label, marked in context_payloads(contexts, self.token)]
+                for _label, marked in context_payloads(contexts, token)]
 
     def run(self, ctx):
         """
@@ -137,61 +138,58 @@ class StoredXSSFuzzer(AbstractFuzzer):
                 continue
 
             # Get baseline to check for submit buttons
-            try:
-                base = self.ctx.base.baseline_form(self.session, url, self.headers)
-                base_html = base.get("content") or ""
-            except Exception:
-                log.debug("baseline_form failed for %s", url, exc_info=True)
-                base_html = ""
+            base_html = self.ctx.base.baseline_form(self.session, url, self.headers)["content"]
 
             # Track the form to potentially revisit
             if url not in pages:
                 pages.append(url)
 
-            # Context-aware: break-out payloads for where the stored value lands
-            form_payloads = self._context_payloads(url, method, fields, fuzz_fields, vals) + self.prebuilt_payloads
-
             if method == "POST":
-                # POST form fuzzing
+                # POST form fuzzing: one field at a time, with that field's own
+                # canary token, so a stored hit is attributed to the field that
+                # carried the payload.
                 base_d = {f: vals.get(f, "test") for f in fields}
                 base_d = self.ctx.util.auto_submits(base_html, base_d)
-                for raw, marked, _enc in form_payloads:
-                    # If bail on first then bail
-                    if self.bail_event and self.bail_event.is_set():
-                        break
-                    data = dict(base_d)
-                    for f in fuzz_fields:
-                        data[f] = marked
+                for field in fuzz_fields:
+                    ftoken = f"{self.token}-{field}"
+                    for raw, marked, _enc in self._field_payloads(url, method, fields, field, vals, ftoken):
+                        # If bail on first then bail
+                        if self.bail_event and self.bail_event.is_set():
+                            break
+                        data = dict(base_d)
+                        data[field] = marked
 
-                    meta = {"phase": "submit", "kind": "xss_stored_submit",
-                            "payload": raw, "marked": marked, "fields": fuzz_fields,
-                            "submit_method": "POST", "origin_url": url}
+                        meta = {"phase": "submit", "kind": "xss_stored_submit",
+                                "payload": raw, "marked": marked, "token": ftoken, "fields": [field],
+                                "submit_method": "POST", "origin_url": url}
 
-                    batch.append(("POST", url,{"headers": self.headers,"data": data,
-                                          "allow_redirects": self.cfg["http"]["redirects"]["submit"]}, meta))
+                        batch.append(("POST", url,{"headers": self.headers,"data": data,
+                                              "allow_redirects": self.cfg["http"]["redirects"]["submit"],
+                                              "csrf_skip": [field]}, meta))
 
             else:
-                # GET form fuzzing
+                # GET form fuzzing: one field at a time (see the POST note above)
                 base_p = {f: vals.get(f, "test") for f in fields}
                 separator = "&" if "?" in url else "?"
-                for raw, marked, enc in form_payloads:
-                    # If bail on first then bail
-                    if self.bail_event and self.bail_event.is_set():
-                        break
-                    # A captured value can hold & or #, which would cut it short
-                    params = {k: quote(str(v), safe="") for k, v in base_p.items()}
-                    for f in fuzz_fields:
-                        params[f] = enc
+                for field in fuzz_fields:
+                    ftoken = f"{self.token}-{field}"
+                    for raw, marked, enc in self._field_payloads(url, method, fields, field, vals, ftoken):
+                        # If bail on first then bail
+                        if self.bail_event and self.bail_event.is_set():
+                            break
+                        # A captured value can hold & or #, which would cut it short
+                        params = {k: quote(str(v), safe="") for k, v in base_p.items()}
+                        params[field] = enc
 
-                    log_params = [f"{quote(str(k), safe='')}={v}" for k, v in params.items()]
-                    full_url = f"{url}{separator}{'&'.join(log_params)}"
+                        log_params = [f"{quote(str(k), safe='')}={v}" for k, v in params.items()]
+                        full_url = f"{url}{separator}{'&'.join(log_params)}"
 
-                    meta = {"phase": "submit", "kind": "xss_stored_submit",
-                            "payload": raw, "marked": marked, "fields": fuzz_fields,
-                            "submit_method": "GET", "origin_url": url}
+                        meta = {"phase": "submit", "kind": "xss_stored_submit",
+                                "payload": raw, "marked": marked, "token": ftoken, "fields": [field],
+                                "submit_method": "GET", "origin_url": url}
 
-                    batch.append(("GET", full_url, {"headers": self.headers,
-                                                "allow_redirects": self.cfg["http"]["redirects"]["submit"]}, meta))
+                        batch.append(("GET", full_url, {"headers": self.headers,
+                                                    "allow_redirects": self.cfg["http"]["redirects"]["submit"]}, meta))
 
         if not batch:
             return []
@@ -233,7 +231,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
         """
         try:
             res = self.session.get(revisit, headers=self.headers, timeout=self.cfg["http"]["timeout_get_seconds"], allow_redirects=True)
-        except Exception:
+        except SEND_ERRORS:
             log.debug("Revisit check failed for %s", revisit, exc_info=True)
             return None
 
@@ -243,8 +241,10 @@ class StoredXSSFuzzer(AbstractFuzzer):
         if ctype and all(t not in ctype for t in ("html", "xml", "javascript", "svg")):
             return None
 
+        tok = (meta or {}).get("token") or self.token
+        tok_b = tok.encode("utf-8", errors="ignore")
         revisit_b = res.content or b""
-        if self.token_b not in revisit_b:
+        if tok_b not in revisit_b:
             return None
 
         enc = res.encoding or "utf-8"
@@ -259,7 +259,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
             if mlow not in low and mlow not in low_u and mlow not in low_q:
                 return None
 
-        ok, indicator = self.ctx.dete.detect_xss(body, self.token)
+        ok, indicator = self.ctx.dete.detect_xss(body, tok)
 
         if not ok:
             return None
@@ -277,11 +277,7 @@ class StoredXSSFuzzer(AbstractFuzzer):
             response_snippet=body[:200],
         )
         # Replay needs the submit first, then the page that shows the payload
-        try:
-            from ..core.report import build_evidence
-            submit = response.history[0] if getattr(response, "history", None) else response
-            finding.evidence = build_evidence(res, setup=submit)
-        except Exception:
-            log.debug("stored evidence capture failed", exc_info=True)
+        submit = response.history[0] if getattr(response, "history", None) else response
+        finding.evidence = build_evidence(res, setup=submit)
         finding.bail = True
         return finding

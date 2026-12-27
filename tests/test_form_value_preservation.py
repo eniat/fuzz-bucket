@@ -1,10 +1,11 @@
 from types import SimpleNamespace
 
-from fuzzbucket.adapters.craw_default import BothCrawler
+from fuzzbucket.crawler.both_crawler import BothCrawler
 
 
 def test_both_crawler_merges_form_values_without_losing_original_fields():
     both = object.__new__(BothCrawler)
+    both.ctx = None
     both.static = SimpleNamespace(run=lambda *_: ([], [{
         "url": "http://app.test/save", "method": "POST",
         "form_fields": ["csrf", "name"], "submit_fields": ["save"],
@@ -68,9 +69,10 @@ def test_static_crawler_preserves_hidden_textarea_and_select_values():
     assert form["values"] == {
         "csrf": "token-xyz", "query": "original query",
         "description": "original description", "region": "au", "active": ["yes", "also-yes"],
-        "submit": "Search", "action": "apply", "inactive": "no",
+        "submit": "Search", "inactive": "no",
     }
-    assert form["submit_fields"] == ["action", "submit"]
+    # A browser sends the one button that was clicked
+    assert form["submit_fields"] == ["submit"] and "action" not in form["form_fields"]
 
 
 def test_active_form_injection_keeps_unmodified_captured_values():
@@ -162,7 +164,7 @@ def test_dynamic_crawler_preserves_form_values_without_selenium_install(monkeypa
             return self.children.get(tag, [])
 
         def find_element(self, _by, _value):
-            raise LookupError("not inside form")
+            raise browser_mod.NoSuchElementException("not inside form")
 
         def click(self):
             pass
@@ -181,7 +183,7 @@ def test_dynamic_crawler_preserves_form_values_without_selenium_install(monkeypa
             self.current_url = url
 
         def find_element(self, _by, _value):
-            raise LookupError("no menu")
+            raise browser_mod.NoSuchElementException("no menu")
 
         def find_elements(self, _by, tag):
             if tag == "a":

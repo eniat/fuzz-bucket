@@ -4,12 +4,11 @@ import time
 from urllib.parse import urljoin, urlparse
 
 import requests
-from bs4 import BeautifulSoup
 
-from ..core.utility import get_cfg
+from ..core.utility import get_cfg, parse_html
 from ..runtime import runstate, session_guard
-from ..runtime.browser import open_page
-from ..runtime.throttle import build_session, redirect_allowed
+from ..runtime.browser import BROWSER_ERRORS, open_page
+from ..runtime.throttle import SEND_ERRORS, build_session, origin, redirect_allowed
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -59,11 +58,22 @@ def selenium_login(driver, base_url, username, password, login_path=None, select
 
         # Same form choice and field detection as the HTTP login, so the
         # browser is not tied to one app's naming. Overrides always win.
-        soup = BeautifulSoup(driver.page_source, "html.parser")
+        soup = parse_html(driver.page_source)
         form = _pick_login_form(soup, sel["username_field"])
         for key, val in _detect_login_fields(form or soup).items():
             if val and key not in override:
                 sel[key] = val
+
+        # The page chooses where its form goes, and may itself be somewhere else
+        base = urljoin(driver.current_url, (soup.find("base", href=True) or {}).get("href") or "")
+        actions = [form.get("action")] if form is not None else []
+        if form is not None:
+            actions += [el["formaction"] for el in form.find_all(["button", "input"], formaction=True)]
+        for post_url in [driver.current_url, *(urljoin(base, a) for a in actions if a and not a.startswith("javascript:"))]:
+            if not _may_receive_credentials(post_url, login_url, base_url):
+                _refuse_credentials(login_url, post_url)
+                return False
+
         area = driver
         if form is not None:
             position = next(i for i, f in enumerate(soup.find_all("form")) if f is form)
@@ -99,7 +109,7 @@ def selenium_login(driver, base_url, username, password, login_path=None, select
 
         return True
 
-    except Exception:
+    except (*BROWSER_ERRORS, IndexError, ValueError):   # the form went while we looked, or has a broken address
         log.warning("Selenium login failed", exc_info=True)
         return False
 
@@ -160,15 +170,25 @@ def _pick_login_form(soup, username_field):
 
 def _may_receive_credentials(post_url, *trusted_urls):
     """
-        Credentials only go to the host of the login page or the target, and
-        never from an https page to a plain http one.
+        Credentials only go to the server of the login page or the target, and
+        never from an https page to a plain http one. Another port is another
+        server, apart from the usual step up from http to https.
     """
-    post = urlparse(post_url)
-    for url in trusted_urls:
-        known = urlparse(url)
-        if (post.hostname or "").lower() == (known.hostname or "").lower():
-            return not (known.scheme == "https" and post.scheme != "https")
+    try:
+        scheme, host, port = origin(post_url)
+    except ValueError:
+        return False        # not a valid port
+    for known in map(origin, trusted_urls):
+        if (scheme, host, port) == known or (known, scheme, port) == (("http", host, 80), "https", 443):
+            return True
     return False
+
+
+def _refuse_credentials(page_url, post_url):
+    log.warning("Login form on %s posts to %s, credentials not sent", page_url, post_url)
+    parts = urlparse(post_url)
+    runstate.problem(f"the login form posts to {parts.scheme}://{parts.netloc}, not to the target, "
+                     "so the credentials were not sent")
 
 
 def _drop_replaced_cookies(session):
@@ -188,7 +208,7 @@ def _shows_login_form(html, username_field, on_login_page):
         username field or any password input is enough. Elsewhere one form must
         hold both, so a change-password form is not read as a login form.
     """
-    soup = BeautifulSoup(html or "", "html.parser")
+    soup = parse_html(html)
     is_password = {"type": re.compile(r"^password$", re.I)}
 
     if on_login_page:
@@ -204,34 +224,55 @@ def _shows_login_form(html, username_field, on_login_page):
     return False
 
 
-def _redirect_means_logged_in(session, response, login_urls, username_field, headers):
+def _path(url):
+    return urlparse(url).path or "/"
+
+
+def _cookies(session):
+    return {(c.domain, c.path, c.name): c.value for c in session.cookies}
+
+
+def _field_names(form):
+    """Names of a form's inputs, to know the same form by on another page"""
+    return {el.get("name") for el in form.find_all("input") if el.get("name")}
+
+
+def _cannot_tell(login_url):
+    log.warning("No login form in the HTML of %s and no sign that the login worked", login_url)
+    runstate.problem(f"{login_url} has no login form in its HTML and gave no sign that the login worked. If it is "
+                     "built by JavaScript, log in yourself and pass the session with --cookie or -H")
+    return False
+
+
+def _where_redirected(session, response, login_urls, username_field, headers):
     """
-        Judge a redirect after the login POST by where it lands. Many apps
-        answer a wrong password with a redirect too, usually back to the login
-        page, so the 3xx alone proves nothing.
+        (landed on the login page, asks for a login again) for a redirect after
+        the login POST. Many apps answer a wrong password with a redirect too,
+        usually back to the login page, so the 3xx alone proves nothing.
     """
     target = urljoin(response.url, response.headers.get("Location") or "")
 
     # Never leave the run's scope to check. The address is all there is to go on.
     if not redirect_allowed(response.url, target):
         log.info("Login redirect to %s is not followed, judged by its address only", target)
-        return not any(session_guard.is_login_location(target, urlparse(u).path) for u in login_urls)
+        bounced = any(session_guard.is_login_location(target, _path(u)) for u in login_urls)
+        return bounced, bounced
 
     landed = session.get(target, headers=headers, timeout=cfg["http"]["timeout_get_seconds"])
     _drop_replaced_cookies(session)
 
     if landed.status_code == 401:
-        return False
+        return True, True
 
     # A hop the scope gate stopped: still a bounce if it points at the login page
     final = landed.url
     if 300 <= landed.status_code < 400:
         final = urljoin(landed.url, landed.headers.get("Location") or "")
-        if any(session_guard.is_login_location(final, urlparse(u).path) for u in login_urls):
-            return False
+        if any(session_guard.is_login_location(final, _path(u)) for u in login_urls):
+            return True, True
 
-    on_login_page = any((urlparse(final).path or "/") == (urlparse(u).path or "/") for u in login_urls)
-    return not _shows_login_form(landed.text, username_field, on_login_page)
+    on_login_page = any(_path(final) == _path(u) for u in login_urls)
+    return on_login_page, _shows_login_form(landed.text, username_field, on_login_page)
 
 
 def login(session, base_url, username, password, login_path=None, selectors=None, headers=None):
@@ -275,7 +316,7 @@ def login(session, base_url, username, password, login_path=None, selectors=None
             return False
         _drop_replaced_cookies(session)
 
-        soup = BeautifulSoup(res.text, "html.parser")
+        soup = parse_html(res.text)
 
         # pick the login form on the page, if not post to loginURL
         form = _pick_login_form(soup, sel["username_field"])
@@ -290,9 +331,7 @@ def login(session, base_url, username, password, login_path=None, selectors=None
 
         # The page chooses the action, so it could name any host
         if not _may_receive_credentials(post_url, login_url, base_url):
-            log.warning("Login form on %s posts to %s, credentials not sent", login_url, post_url)
-            runstate.problem(f"the login form posts to {urlparse(post_url).scheme}://{urlparse(post_url).netloc}, "
-                             "not to the target, so the credentials were not sent")
+            _refuse_credentials(login_url, post_url)
             return False
 
         # Auto-detect the field names from the form so we are not tied to a
@@ -303,6 +342,10 @@ def login(session, base_url, username, password, login_path=None, selectors=None
                 if val and key not in explicit:
                     sel[key] = val
             log.debug("login fields: %s (detected=%s, explicit=%s)", sel, detected, sorted(explicit))
+
+        # Without a login form (built by JavaScript) there is nothing to tell
+        # a refused login by, so it takes a sign that this one was accepted
+        had_form = _shows_login_form(res.text, sel["username_field"], True)
 
         data = {}
 
@@ -323,6 +366,8 @@ def login(session, base_url, username, password, login_path=None, selectors=None
 
         data.setdefault(sel["submit_name"], "Login")
 
+        before = _cookies(session)
+
         def submit():
             return session.post(post_url, data=data, headers=req_headers, timeout=cfg["http"]["timeout_post_seconds"], allow_redirects=False)
 
@@ -339,10 +384,21 @@ def login(session, base_url, username, password, login_path=None, selectors=None
         if pr.status_code >= 400:
             return False
 
+        # What to recognise a lost session by, later in the run
+        session_guard.note_login_form(post_url, _field_names(form) if had_form and form else ())
+
         if 300 <= pr.status_code < 400:
             # The login page can itself be reached through a redirect
-            return _redirect_means_logged_in(session, pr, (login_url, res.url),
-                                             sel["username_field"], req_headers)
+            on_login_page, asks_again = _where_redirected(session, pr, (login_url, res.url),
+                                                          sel["username_field"], req_headers)
+            if asks_again or had_form or not on_login_page or _cookies(session) != before:
+                return not asks_again
+            return _cannot_tell(login_url)
+
+        if not had_form and _cookies(session) == before:
+            gr = session.get(login_url, headers=req_headers, timeout=cfg["http"]["timeout_get_seconds"])
+            moved = gr.status_code < 400 and _path(gr.url) != _path(login_url)
+            return moved or _cannot_tell(login_url)
 
         gr = session.get(login_url, headers=req_headers, timeout=cfg["http"]["timeout_get_seconds"])
         if gr.status_code == 429 or gr.status_code >= 500:
@@ -358,11 +414,9 @@ def login(session, base_url, username, password, login_path=None, selectors=None
         if not _shows_login_form(gr.text, sel["username_field"], True):
             return True
 
-        lp_path = urlparse(res.url).path or "/"
-        cur_path = urlparse(gr.url).path or "/"
-        return lp_path != cur_path
+        return _path(res.url) != _path(gr.url)
 
-    except Exception :
+    except SEND_ERRORS:
         log.warning("HTTP login failed", exc_info=True)
         return False
 
@@ -398,12 +452,7 @@ def build_sessions(auth, username, password, start_url, login_path, desired_task
 
         # Login once per session
         if auth and username and password:
-            try:
-                ok = login(sess, start_url, username, password, login_path)
-            except Exception:
-                log.debug("Session login failed", exc_info=True)
-                ok = False
-            if not ok:
+            if not login(sess, start_url, username, password, login_path):
                 # The next session would only post the same credentials again,
                 # which can lock the account. Go on with those that worked.
                 log.warning("HTTP login failed during session")

@@ -134,6 +134,16 @@ def test_credentials_are_not_sent_to_another_host(make_app):
     assert any("credentials were not sent" in p for p in runstate.problems())
 
 
+def test_credentials_are_not_sent_to_another_port(make_app):
+    other = make_app()
+    app = make_app(FORM.format(other.url + "/login"))
+    assert not login(throttle.build_session(), app.url, "admin", "s3cret", "/login")
+    assert other.log == []
+    # Naming it as the login page is another matter
+    assert login(throttle.build_session(), app.url, "admin", "s3cret", app.url + "/login") is False
+    assert login(throttle.build_session(), app.url, "admin", "s3cret", other.url + "/login")
+
+
 def test_login_never_moves_from_https_to_http():
     from fuzzbucket.auth.auth import _may_receive_credentials as ok
     assert ok("https://app.test/do", "https://app.test/login")
@@ -201,6 +211,34 @@ def test_browser_login_finds_the_form_and_judges_the_page(make_app, password, bu
         assert selenium_login(browser.driver, app.url, "admin", password, "/login") is ok
     finally:
         browser.close()
+
+
+@pytest.mark.parametrize("page", [
+    "<form method='post' action='{}/login'><input name='user'><input type='password' name='pass'><button>go</button></form>",
+    "<form method='post' action='/login'><input name='user'><input type='password' name='pass'>"
+    "<button formaction='{}/login'>go</button></form>",
+    "<base href='{}/'><form method='post' action='login'><input name='user'><input type='password' name='pass'>"
+    "<button>go</button></form>",
+], ids=["action", "formaction", "base"])
+def test_browser_login_does_not_type_the_password_for_another_host(make_app, page):
+    pytest.importorskip("selenium")
+    from types import SimpleNamespace
+
+    from fuzzbucket.auth.auth import selenium_login
+    from fuzzbucket.core.scope import Scope
+    from fuzzbucket.runtime.browser import start_browser
+    other = make_app()
+    app = make_app(page.format(other.url))
+    browser = start_browser(SimpleNamespace(scope=Scope(), cfg=get_cfg(), util=SimpleNamespace(status=print)))
+    if browser is None:
+        pytest.skip("Chrome is not available")
+    try:
+        assert not selenium_login(browser.driver, app.url, "admin", "s3cret", "/login")
+        assert other.log == []
+        assert browser.driver.execute_script("return document.querySelector('[name=pass]').value") == ""
+    finally:
+        browser.close()
+    assert any("credentials were not sent" in p for p in runstate.problems())
 
 
 # --- the target's credentials stay with the target ----------------------------

@@ -14,6 +14,7 @@ from fuzzbucket.core import controller, utility
 from fuzzbucket.core.reporting import Finding
 from fuzzbucket.fuzzers import active_checks, detection, sqli_verify
 from fuzzbucket.runtime import runstate, throttle
+from offline import select
 
 ROWS = "<table>" + "<tr><td>row</td><td>some longer cell text</td></tr>" * 12 + "</table>"
 
@@ -25,10 +26,8 @@ def _page(text, status=200):
 # --- SQLi: a changed page needs a control -------------------------------------
 
 def _sql(value):
-    """id=<value> in a real numeric query with errors hidden"""
-    if "1=1" in value:
-        return _page(ROWS)
-    return _page("<p>one row</p>" if value.strip() == "1" else "<p>none</p>")
+    """A real numeric query with errors hidden: the other rows show only when the WHERE is always true"""
+    return _page("<p>one row</p>" + (ROWS if select(f"id-1={value}") else ""))
 
 
 def test_true_and_false_conditions_confirm():
@@ -85,20 +84,20 @@ def test_later_payload_can_confirm_and_is_the_one_reported():
     assert len(sent) < 12
 
 
-# --- boolean-blind wording ----------------------------------------------------
-
-@pytest.mark.parametrize("text,words", [
-    ("user not found", (False, True)),
-    ("invalid id", (False, True)),
-    ("3 items found", (True, False)),
-    ("a profound statement on foundations", (False, False)),
-    ("successfully matched", (True, False)),
-])
-def test_outcome_words(text, words):
-    assert detection._outcome_words(text) == words
-
 
 # --- path traversal: contents against error text ------------------------------
+
+@pytest.mark.parametrize("shown,verdict", [
+    ("<p>how to use /bin/bash</p>", "suspicious"),
+    ("<p>the [fonts] section</p>", "suspicious"),
+    ("bin:x:2:2:bin:/bin\ndaemon:x:1:1", "vulnerable"),
+    ("[fonts]\n[extensions]", "vulnerable"),
+    ("Linux version 5.15.0-91 (gcc 11.4.0) #101-Ubuntu SMP", "vulnerable"),
+    ("root:x:0:0:root:/root", "vulnerable"),
+])
+def test_one_line_a_normal_page_can_have_is_a_lead(shown, verdict):
+    assert detection.detect_path_traversal(_page(shown), {"content": "<p>ok</p>", "status_code": 200})[0] == verdict
+
 
 def test_error_text_is_only_suspicious():
     kind, _ = detection.detect_path_traversal(_page("Permission denied"), {"content": "<p>ok</p>", "status_code": 200})

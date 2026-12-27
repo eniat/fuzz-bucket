@@ -114,7 +114,7 @@ def test_chrome_start_failure_is_a_problem_not_a_silent_skip(monkeypatch):
     monkeypatch.setattr(webdriver, "Chrome", boom)
     said = []
     ctx = _ctx()
-    ctx.util.status = said.append
+    monkeypatch.setattr(ctx.util, "status", said.append)
     assert browser.start_browser(ctx, purpose="DOM XSS") is None
     assert any("Chrome could not be started for DOM XSS" in p for p in runstate.problems())
     assert said and "only supports 120" in said[0] and "more" not in said[0]

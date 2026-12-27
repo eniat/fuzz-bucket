@@ -6,6 +6,162 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-26
+
+Fixes from two full reviews: credentials that could reach another host, limits
+that limited nothing, a Ctrl-C that did not stop the scan, findings that were
+marked confirmed without proof, and scans that looked complete when they were
+not.
+
+### Changed
+- A run with neither `--checks` nor `--use-crawler` is refused. It used to crawl
+  the target, and a crawl submits forms.
+- `--max-pages`, `--max-workers`, `--mutate-cap` and `--mine-cap` below 1, a
+  `--timeout` of 0 and a negative `--retries` or `--retry-backoff` are refused.
+- A response that still trickles in after 60 seconds (`http.max_body_seconds`)
+  is cut off and reported, like one that is too large.
+- `sqli.blind_timing_factor` is gone from the config. A delay is confirmed by
+  asking for none, the delay and three times the delay, so a page that is slow
+  by itself no longer needs to become twice as slow.
+- The crawler no longer requests scripts and images, only records them as
+  endpoints, and every page it does request counts towards `--max-pages`.
+- SARIF: a tentative lead has a rule of its own (`sqli_inj/lead`) with a low
+  severity. Tools take the severity from the rule and showed it as critical.
+- `--resume` covers the active checks and the path and query passes, and keeps
+  the login name and the cookie and header names apart. A state file of an
+  earlier run made with a login, cookies or headers starts over.
+- A crawl on its own writes `crawl.json` to the `--out` folder.
+- Internal: the unused adapter and port layers are gone, the run function is
+  split into steps, and `except Exception` is left only at the edge of a thread,
+  a phase, a check or the run, where the crash is reported. A bug in a check no
+  longer passes for a page that did not answer.
+- `--resume` needs a file name. Without one it used to take the target URL as
+  the file when it came first.
+- `--max-requests` below 1, a `--max-time` of `0`, `nan` or `inf`, and a
+  negative `--max-rps` or `--rate-limit` are refused. They meant "unlimited".
+- A response is read up to 10 MB (`http.max_response_mb`). A longer one is cut
+  off and the run exits `2`.
+- Reports, the request log, the resume file and the log are created readable by
+  their owner only.
+- The denylist no longer blocks `/presets` and `/installments`. `reset`,
+  `install` and their other forms stay blocked.
+
+### Fixed
+- The crawler could submit a form that deletes or changes something when only a
+  hidden value, a chosen option or the button text said so. All three go through
+  the denylist now, one harmless button is sent, and a Delete form is not merged
+  with a Save form to the same address.
+- Login: a page without a login form counted as logged in, so the scan ran logged
+  out. It now needs a new cookie or another page. The browser login typed the
+  password before it looked at where the form goes. The host check ignored the
+  port. `--login-path /` did not work. A login form shown in place of a page, with
+  a normal status, was not seen as a lost session.
+- SQLi: a word search, or a filter that answers a blocked `1=1` with a normal
+  page, was reported as confirmed. The true and the false condition are now made
+  of the same characters. A payload without a condition needs broken SQL to
+  behave differently. Timing hits on slow pages were missed, and random delays
+  were confirmed.
+- SQLi in headers, cookies and JSON was verified with another request than the
+  one that fired.
+- A page that did not answer without a payload was skipped without a word. It is
+  reported as not fully tested.
+- XSS: a payload escaped in a JavaScript string was reported when the script held
+  a `//` (any URL does), and so was one in a JavaScript comment, a template
+  literal, a broken string, a JSON block or an `<img src="javascript:">`. Scripts
+  are read once from left to right now, as a browser does.
+- XSS in forms: the reflection probe filled every field at once, so one strict
+  field (an email address) hid the others. Each field is probed on its own.
+- DOM XSS: a page that opened an `alert()`, such as a payload stored earlier in
+  the same run, was skipped without a word. When Chrome died the check ended with
+  exit `0`. `--bail-on-hit` ended
+  the check for every page, not only the one with the hit. Its evidence was not
+  redacted.
+- A POST or JSON request with a query string: the query was fuzzed as a plain GET
+  without the body, or for JSON not at all.
+- The anti-CSRF refresh overwrote payloads of the active and out-of-band checks in
+  token-named fields.
+- `-r`: only the last of several `Cookie` lines was kept (HTTP/2 sends several),
+  bytes that are not UTF-8 were dropped, and a request saved from HTTPS went out
+  over plain HTTP without `--ssl`.
+- `--max-time` and Ctrl-C did not stop a request that was waiting for its turn or
+  a page that was still loading.
+- Path traversal: one weak sign (`/bin/bash`, `[fonts]`) made a finding. It takes
+  two now, one is a tentative lead.
+- SQL errors of PDO, SQLite, Oracle and the PostgreSQL drivers were not
+  recognised, and any page saying "incorrect syntax" was.
+- OpenAPI: a media type without a schema stopped the import, schemas that contain
+  each other could keep it busy for good, booleans were sent as `True`, lists as
+  Python text, and path values were not encoded.
+- The authorisation prompt was skipped for the IPv6 address of the AWS metadata
+  service.
+- The password in a `--proxy` URL was printed, and was not sent to the proxy for
+  the browser's HTTPS traffic.
+- Files that were there already kept their open permissions. Two scans started in
+  the same second wrote to one report folder.
+- Finding counts grew with the square of the hits. A crash in the timing check of
+  `cmdi` was not reported. Chrome was left running when the dynamic crawl failed
+  at the login. Directories were recorded as `//a`.
+- Credentials: a `--login-path` on another host got the password without a scope
+  check or a place in the authorisation prompt. `-H`/`--cookie` were sent to the
+  host of an OpenAPI spec that was not known to be the target. The cookies and
+  headers of a `-r` file were sent to a different crawl host.
+- Ctrl-C only stopped the main thread, and the scan ran on until its queue was
+  empty. No new request is sent after it now, and the partial report is written.
+- A `Retry-After` held back one thread while the others kept sending.
+- `--dry-run` said yes to targets the real run refuses (out of scope, on the
+  denylist, or `--safe`). It exits `2` for those.
+- A lost session outlived its run, so the next scan in the same process sent
+  nothing and looked clean. The password stayed in memory with it.
+- `--log` crashed the run at the start.
+- A check that crashed on a response, and an active check that crashed, still
+  gave a clean exit. Both make it `2`, and `--resume` sends that request again.
+- `-r`: a multipart or XML body was mangled or dropped without a word, and is
+  refused now. A field sent more than once kept only its first value.
+- OpenAPI: form-urlencoded bodies (and Swagger 2 `formData`) were ignored. Other
+  body types are reported as not tested.
+- Crawler: a link with a `#section` lost its query string in the XSS and
+  traversal checks. A text input without a `type` was taken for the submit
+  button, so the real one was left out.
+- Wordlists: a space at the end of a line was removed.
+- Path traversal findings of two directories were merged into one in the final
+  report.
+- Reports kept secrets in HTML inputs, JSON arrays and objects, multipart parts
+  and XML.
+- XSS form and stored checks fuzzed every field in one request, so a hit could
+  not be pinned to a field and a payload in one field could fail another
+  field's validation. Each field is fuzzed on its own now, with its own canary
+  token, so a payload one field stored is never mis-attributed to another field
+  whose later revisit happens to show it.
+- A reflection probe that failed with a network error read the same as "not
+  reflected", silently skipping the form or parameter. It is retried once, then
+  the form or parameter is reported as untested (exit `2`).
+- The anti-CSRF token refresh could overwrite a payload injected into a
+  token-named field (under `--fuzz-all-fields` or `-p`), so that injection was
+  never sent. The fuzzer now names the field it is injecting into and the
+  refresh leaves it alone.
+- Boolean-blind SQLi needed English success or failure words on the page, so it
+  missed an injection whose only tell was a different number of rows, or a
+  non-English page, and read a page holding both a "found" and a "not found"
+  word as a difference. It now confirms on a status, structure or size
+  difference between two normally-answered responses, and bases the condition on
+  the parameter's real captured value. A condition the server blocks with a
+  4xx/5xx (a WAF or input filter) is no longer read as a confirmed injection.
+- A content-based SQLi was hidden whenever the page echoed the escaped payload.
+  The echo now suppresses only the size signal, not the row or table structure.
+- A 5xx with no SQL error text was reported firm whenever a plain letters-only
+  value did not also 5xx. A non-SQL parser that chokes on a quote or bracket
+  does the same, so it is now firm only when a SQL-specific check agrees: an
+  unbalanced quote errors while a balanced one does not, or `n+1-1` behaves
+  like `n`. Otherwise it is tentative.
+- A payload reflected inside a JavaScript string literal (correctly escaped)
+  was reported as XSS when it carried the canary assignment. A canary that sits
+  inside a string, where it does not execute, is no longer counted.
+- The crawler kept only the first value it saw for a query parameter, so a
+  parameter whose value routes to different content (`page=a` versus `page=b`)
+  was fuzzed with one value only. It now keeps a few distinct values per
+  parameter and fuzzes each; complementary partial observations of one endpoint
+  are still merged.
+
 ## [0.2.5] - 2026-12-26
 
 Hard limits, a dry run, an authorisation prompt, anti-CSRF token refresh and
@@ -259,7 +415,7 @@ wrong or quietly incomplete.
   reading the real submit control, the cached SQLi double-check baseline, the
   boolean-blind size floor, context-aware XSS on JSON/header/cookie
   transports, the `looks_logged_out` path boundary, and live SQLi detection
-  config. `tests/test_r023_fixes.py` caught the regression in CI.
+  config. The tests caught the regression in CI.
 
 ### Security / scope
 - `--scope` is now absolute: `--allow` can no longer pull in a URL outside the

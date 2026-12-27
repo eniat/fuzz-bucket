@@ -81,6 +81,8 @@ class TargetHeaders:
                 elif watching and message.get("id") == watching and "error" not in message:
                     self.ready.set()
         except Exception:
+            # This thread's only caller is the thread itself: a lost socket or
+            # a message it cannot read both mean the headers stop
             if not self.closing:
                 log.debug("lost the DevTools connection", exc_info=True)
                 self.on_lost()
@@ -95,8 +97,9 @@ class TargetHeaders:
         self._send("Fetch.continueRequest", answer, session)
 
     def close(self):
+        import websocket
         self.closing = True
         try:
             self.ws.close(timeout=1)
-        except Exception:
+        except (OSError, websocket.WebSocketException):
             log.debug("closing the DevTools connection failed", exc_info=True)

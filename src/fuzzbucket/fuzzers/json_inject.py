@@ -3,9 +3,11 @@ from copy import deepcopy
 from uuid import uuid4
 
 from ..core.base_fuzzer import AbstractFuzzer
+from ..core.baseline import no_baseline
 from ..core.targeting import json_path_str, json_set
 from ..runtime import session_guard
 from ..runtime.context import AppContext
+from ..runtime.throttle import SEND_ERRORS
 from . import sqli_verify
 from ._inject_common import analyze_injection
 from .xss_context import context_payloads_via_probe
@@ -60,7 +62,7 @@ class JsonInjectFuzzer(AbstractFuzzer):
             timeout = kwargs.pop("timeout", self.cfg["http"]["timeout_post_seconds"])
             kwargs.setdefault("headers", self.headers)
             return self.session.request(method.upper(), url, timeout=timeout, allow_redirects=allow, **kwargs)
-        except Exception:
+        except SEND_ERRORS:
             log.debug("JSON send_request failed: %s %s", method, url, exc_info=True)
             return None
 
@@ -88,7 +90,7 @@ class JsonInjectFuzzer(AbstractFuzzer):
                 return self.session.request(self.method, self.base_url, json=body, headers=self.headers,
                                             timeout=self.cfg["http"]["timeout_post_seconds"],
                                             allow_redirects=self.cfg["http"]["redirects"]["fuzz_post"])
-            except Exception:
+            except SEND_ERRORS:
                 log.debug("JSON verify request failed for %s", self.base_url, exc_info=True)
                 return None
 
@@ -105,8 +107,10 @@ class JsonInjectFuzzer(AbstractFuzzer):
                                            timeout=self.cfg["http"]["timeout_post_seconds"],
                                            allow_redirects=self.cfg["http"]["redirects"]["baseline_post"])
             self.base_text, self.base_status = (base_res.text or ""), base_res.status_code
-        except Exception:
+        except SEND_ERRORS:
             log.debug("JSON baseline failed for %s", self.base_url, exc_info=True)
+            if self.sqli_payloads:
+                no_baseline(self.method, self.base_url)
 
         batch = []
         for path in self.paths:
@@ -131,7 +135,7 @@ class JsonInjectFuzzer(AbstractFuzzer):
                             self.method, self.base_url, json=probe_body, headers=self.headers,
                             timeout=self.cfg["http"]["timeout_post_seconds"],
                             allow_redirects=self.cfg["http"]["redirects"]["fuzz_post"])
-                    except Exception:
+                    except SEND_ERRORS:
                         log.debug("JSON XSS probe failed", exc_info=True)
                         return None
 

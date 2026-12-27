@@ -1,5 +1,5 @@
 """
-    Regression tests for the 0.2.5 fix to repeated logins: a password the target
+    Tests for repeated logins: a password the target
     turned down is sent once, not once per session, phase and check.
 """
 import threading
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from fuzzbucket.adapters.auth_default import DefaultAuth
+from fuzzbucket.auth.service import AuthService
 from fuzzbucket.core import controller
 from fuzzbucket.core.cli import build_parser
 from fuzzbucket.runtime import engine, session_guard, throttle
@@ -79,7 +79,7 @@ def test_the_session_pool_stops_at_the_first_refusal(app):
     with engine.activate():
         throttle.configure({})
         session_guard.configure(_args("bad"))
-        auth = DefaultAuth(util=SimpleNamespace(status=lambda *a: None))
+        auth = AuthService(util=SimpleNamespace(status=lambda *a: None))
         for _phase in range(3):
             assert not auth.build_sessions(True, "u", "bad", app.url, "/login", desired_tasks=20, threads_per_sess=2,
                                            max_sess=8)
@@ -91,7 +91,7 @@ def test_a_good_password_still_logs_every_session_in(app):
     with engine.activate():
         throttle.configure({})
         session_guard.configure(_args("good"))
-        auth = DefaultAuth(util=SimpleNamespace(status=lambda *a: None))
+        auth = AuthService(util=SimpleNamespace(status=lambda *a: None))
         for _phase in range(2):
             assert len(auth.build_sessions(True, "u", "good", app.url, "/login", desired_tasks=6, threads_per_sess=2,
                                            max_sess=3)) == 3

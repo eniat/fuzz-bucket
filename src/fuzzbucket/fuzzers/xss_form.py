@@ -4,8 +4,12 @@ from urllib.parse import quote, unquote_plus, urljoin, urlparse
 from uuid import uuid4
 
 from ..core.base_fuzzer import AbstractFuzzer
+from ..core.report import build_evidence
 from ..core.reporting import Finding
+from ..runtime import runstate
 from ..runtime.context import AppContext
+from ..runtime.throttle import SEND_ERRORS
+from .xss_context import context_payloads, detect_contexts
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +34,6 @@ class FormXSSFuzzer(AbstractFuzzer):
 
 
         self.prepared = False
-        self.prebuilt_payloads: list = []
 
         p = urlparse(self.base_url)
         self.origin = f"{p.scheme}://{p.netloc}"
@@ -46,50 +49,46 @@ class FormXSSFuzzer(AbstractFuzzer):
         if self.prepared:
             return
 
-        # Prebuilding to remove multiple canary and quote calls
-        self.prebuilt_payloads = []
-        seen = set()
-
-        for raw in self.payloads:
-            if raw in seen:
-                continue
-
-            seen.add(raw)
-            marked = self.ctx.util.canary(raw, self.token)
-            enc = quote(marked, safe="")
-            self.prebuilt_payloads.append((raw, marked, enc))
+        # Each field is canaried with its own token at build time (see
+        # _field_payloads), so a stored hit the revisit turns up is attributed
+        # to the field that caused it, not to whichever field we fuzzed last.
+        self._raw_payloads = list(dict.fromkeys(self.payloads))
 
         self.prepared = True
 
 
-    def _context_payloads(self, url, method, fields, fuzz_field, vals):
+    def _field_payloads(self, page, token):
         """
-            Probe once with a marker, see where it lands, and return break-out
-            payloads tailored to that context as (label, marked, enc) tuples.
+            The payloads to try in one field: first those that break out of
+            where the probe landed in page, then the wordlist. All carry that
+            field's own token, so a finding is attributed to the right field.
         """
-        try:
-            from .xss_context import context_payloads, detect_contexts
-        except Exception:
-            return []
-        probe = f"xssprobe-{self.token}"
-        try:
-            if method == "POST":
-                data = {f: (probe if f in fuzz_field else vals.get(f, "test")) for f in fields}
-                res = self.session.post(url, data=data, headers=self.headers,
-                                        timeout=self.cfg["http"]["timeout_get_seconds"],
-                                        allow_redirects=False)
-            else:
-                params = {f: (probe if f in fuzz_field else vals.get(f, "test")) for f in fields}
-                res = self.session.get(url, params=params, headers=self.headers,
-                                       timeout=self.cfg["http"]["timeout_get_seconds"],
-                                       allow_redirects=False)
-            body = res.text or ""
-        except Exception:
-            log.debug("Context probe failed for %s", url, exc_info=True)
-            return []
-        contexts = detect_contexts(body, probe)
-        return [(marked, marked, quote(marked, safe=""))
-                for _label, marked in context_payloads(contexts, self.token)]
+        contexts = detect_contexts(page, f"xssprobe-{token}")
+        out = [(marked, marked, quote(marked, safe="")) for _label, marked in context_payloads(contexts, token)]
+        for raw in self._raw_payloads:
+            marked = self.ctx.util.canary(raw, token)
+            out.append((raw, marked, quote(marked, safe="")))
+        return out
+
+    def _reflecting_fields(self, url, method, fields, fuzz_fields, vals):
+        """
+            {field: the page that shows what it was sent}
+        """
+        pages, failed = {}, []
+        for field in fuzz_fields:
+            try:
+                page = self.ctx.prob.probe_reflexivity(self.session, url, method, fields, field,
+                                                       f"{self.token}-{field}", self.headers, values=vals)
+            except SEND_ERRORS:
+                log.debug("probe_reflexivity failed for %s", url, exc_info=True)
+                failed.append(field)
+                continue
+            if page:
+                pages[field] = page
+        if failed:
+            runstate.problem(f"the reflection probe for {url} failed (see --log), so {', '.join(sorted(failed))} "
+                             "was not fuzzed")
+        return pages
 
     def run(self, ctx):
         """
@@ -138,80 +137,73 @@ class FormXSSFuzzer(AbstractFuzzer):
                 log.debug("No fuzzable fields for form %s", url)
                 continue
 
-            # Singular probe to check if reflective
-            try:
-                if not self.ctx.prob.probe_reflexivity(self.session, url, method, fields, fuzz_field, self.token, self.headers,
-                                                       values=vals):
-                    log.debug("Form not reflective %s", url)
-                    continue
-
-            except Exception:
-                log.debug("probe_reflexivity failed for %s", url, exc_info=True)
+            pages = self._reflecting_fields(url, method, fields, fuzz_field, vals)
+            if not pages:
+                log.debug("Form not reflective %s", url)
                 continue
 
             # Get baseline to check for submit buttons
-            try:
-                base = self.ctx.base.baseline_form(self.session, url, self.headers)
-                base_html = base.get("content") or ""
-            except Exception:
-                log.debug("baseline_form failed for %s", url, exc_info=True)
-                base_html = ""
-
-            # Context-aware: try break-out payloads for where the value lands first
-            form_payloads = self._context_payloads(url, method, fields, fuzz_field, vals) + self.prebuilt_payloads
+            base_html = self.ctx.base.baseline_form(self.session, url, self.headers)["content"]
 
             if method == "POST":
-                # POST form fuzzing (non-target fields keep their captured value)
+                # POST form fuzzing: one field at a time, so a hit is attributed
+                # to the field that carried the payload and a payload in one
+                # field cannot break a sibling field's validation.
                 base_d = {f: vals.get(f, "test") for f in fields}
                 base_d = self.ctx.util.auto_submits(base_html, base_d)
-                for raw, marked, _enc in form_payloads:
-                    # If bail on first then bail
-                    if self.bail_event and self.bail_event.is_set():
-                        break
-                    data = dict(base_d)
-                    for f in fuzz_field:
-                        data[f] = marked
+                for field, page in pages.items():
+                    ftoken = f"{self.token}-{field}"
+                    for raw, marked, _enc in self._field_payloads(page, ftoken):
+                        # If bail on first then bail
+                        if self.bail_event and self.bail_event.is_set():
+                            break
+                        data = dict(base_d)
+                        data[field] = marked
 
-                    meta = {
-                        "kind": "xss_form",
-                        "payload": raw,
-                        "marked": marked,
-                        "method": "POST",
-                        "phase": "submit",
-                        "origin_url": url,
-                        "fields": list(fuzz_field)
-                    }
+                        meta = {
+                            "kind": "xss_form",
+                            "payload": raw,
+                            "marked": marked,
+                            "token": ftoken,
+                            "method": "POST",
+                            "phase": "submit",
+                            "origin_url": url,
+                            "fields": [field]
+                        }
 
-                    batch.append(("POST", url, {"headers": self.headers, "data": data, "allow_redirects": False},meta))
+                        batch.append(("POST", url, {"headers": self.headers, "data": data,
+                                      "allow_redirects": False, "csrf_skip": [field]}, meta))
 
             else:
-                # GET form fuzzing (non-target fields keep their captured value)
+                # GET form fuzzing: one field at a time (see the POST note above)
                 base_p = {f: vals.get(f, "test") for f in fields}
                 separator = "&" if "?" in url else "?"
 
-                for raw, marked, enc in form_payloads:
-                    # If bail on first then bail
-                    if self.bail_event and self.bail_event.is_set():
-                        break
-                    # A captured value can hold & or #, which would cut it short
-                    params = {k: quote(str(v), safe="") for k, v in base_p.items()}
-                    for f in fuzz_field:
-                        params[f] = enc
+                for field, page in pages.items():
+                    ftoken = f"{self.token}-{field}"
+                    for raw, marked, enc in self._field_payloads(page, ftoken):
+                        # If bail on first then bail
+                        if self.bail_event and self.bail_event.is_set():
+                            break
+                        # A captured value can hold & or #, which would cut it short
+                        params = {k: quote(str(v), safe="") for k, v in base_p.items()}
+                        params[field] = enc
 
-                    log_params = [f"{quote(str(k), safe='')}={v}" for k, v in params.items()]
-                    full_url = f"{url}{separator}{'&'.join(log_params)}"
+                        log_params = [f"{quote(str(k), safe='')}={v}" for k, v in params.items()]
+                        full_url = f"{url}{separator}{'&'.join(log_params)}"
 
-                    meta = {
-                        "kind": "xss_form",
-                        "payload": raw,
-                        "marked": marked,
-                        "method": "GET",
-                        "phase": "submit",
-                        "origin_url": url,
-                        "fields": list(fuzz_field)
-                    }
+                        meta = {
+                            "kind": "xss_form",
+                            "payload": raw,
+                            "marked": marked,
+                            "token": ftoken,
+                            "method": "GET",
+                            "phase": "submit",
+                            "origin_url": url,
+                            "fields": [field]
+                        }
 
-                    batch.append(( "GET", full_url,{"headers": self.headers, "allow_redirects": False}, meta))
+                        batch.append(( "GET", full_url,{"headers": self.headers, "allow_redirects": False}, meta))
 
         if not batch:
             return []
@@ -231,9 +223,11 @@ class FormXSSFuzzer(AbstractFuzzer):
         if ctype and all(t not in ctype for t in ("html", "xml", "javascript", "svg")):
             return None
 
-        # If token bytes not present skip
+        # If token bytes not present skip (this field's own token)
+        tok = (meta or {}).get("token") or self.token
+        tok_b = tok.encode("utf-8", errors="ignore")
         content = response.content or b""
-        if self.token_b not in content:
+        if tok_b not in content:
             return None
 
         enc = response.encoding or "utf-8"
@@ -249,7 +243,7 @@ class FormXSSFuzzer(AbstractFuzzer):
             if mlow not in low and mlow not in low_u and mlow not in low_q:
                 return None
 
-        ok, indicator = self.ctx.dete.detect_xss(body, self.token)
+        ok, indicator = self.ctx.dete.detect_xss(body, tok)
 
         if not ok:
             return None
@@ -267,8 +261,8 @@ class FormXSSFuzzer(AbstractFuzzer):
         revisit = revisit.split("?", 1)[0]
         try:
             res = self.session.get(revisit, headers=self.headers, timeout=self.cfg["http"]["timeout_get_seconds"],allow_redirects=True)
-            stored = self.token_b in (res.content or b"") and self.ctx.dete.detect_xss(res.text or "", self.token)[0]
-        except Exception:
+            stored = tok_b in (res.content or b"") and self.ctx.dete.detect_xss(res.text or "", tok)[0]
+        except SEND_ERRORS:
             log.debug("Revisit check failed for %s", revisit, exc_info=True)
             pass
 
@@ -286,11 +280,7 @@ class FormXSSFuzzer(AbstractFuzzer):
         )
         # A stored one is replayed as the submit, then the page that shows it
         if stored:
-            try:
-                from ..core.report import build_evidence
-                submit = response.history[0] if getattr(response, "history", None) else response
-                finding.evidence = build_evidence(res, setup=submit)
-            except Exception:
-                log.debug("stored evidence capture failed", exc_info=True)
+            submit = response.history[0] if getattr(response, "history", None) else response
+            finding.evidence = build_evidence(res, setup=submit)
         finding.bail = True
         return finding

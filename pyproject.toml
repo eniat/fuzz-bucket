@@ -67,8 +67,7 @@ testpaths = ["tests"]
 source = ["fuzzbucket"]
 
 [tool.coverage.report]
-# Floor just under the current level (~81%), so a change that drops
-# coverage fails CI. Raise it as coverage grows.
+# A floor, so a change that drops coverage fails CI. Raise it as coverage grows.
 fail_under = 80
 skip_covered = true
 show_missing = true

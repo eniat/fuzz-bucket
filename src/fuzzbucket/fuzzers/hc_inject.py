@@ -3,8 +3,10 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from ..core.base_fuzzer import AbstractFuzzer
+from ..core.baseline import no_baseline
 from ..runtime import session_guard
 from ..runtime.context import AppContext
+from ..runtime.throttle import SEND_ERRORS
 from . import sqli_verify
 from ._inject_common import analyze_injection
 from .xss_context import context_payloads_via_probe
@@ -71,17 +73,20 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
             kw["cookies"] = cookies
         try:
             return self.session.request(self.method, self.base_url, **kw)
-        except Exception:
+        except SEND_ERRORS:
             log.debug("hc_inject send failed for %s", self.base_url, exc_info=True)
             return None
 
     def analyze_response(self, response, meta):
         meta = meta or {}
-        return analyze_injection(
+        find = analyze_injection(
             self.ctx, response,
             kind=meta.get("kind"), param=meta.get("param"), payload=meta.get("payload"),
             method=self.method, token=self.token, token_b=self.token_b,
             base_text=self.base_text, base_status=self.base_status, base_url=self.base_url)
+        if find is not None:
+            find._variant = meta.get("variant", 0)
+        return find
 
     def _verify_send(self, finding):
         """send(value) with only this header/cookie replaced. (send, base_status, key)"""
@@ -89,16 +94,20 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
         if where not in ("header", "cookie") or not name:
             return None
 
+        variant = getattr(finding, "_variant", 0)
+
         def send(value):
             if where == "header":
                 headers = dict(self.headers)
-                headers[name] = value
+                headers[name] = value.replace("\r", "").replace("\n", "")
                 return self._send(headers=headers, cookies=dict(self.base_cookies))
+            # Written the way the hit was, or a ; would cut the value short
+            variants = _cookie_variants(value)
             cookies = dict(self.base_cookies)
-            cookies[name] = value
+            cookies[name] = variants[min(variant, len(variants) - 1)]
             return self._send(cookies=cookies)
 
-        return send, self.base_status, (where, name)
+        return send, self.base_status, (where, name, variant)
 
     def run(self, ctx=None):
         if not (self.inject_headers or self.inject_cookies):
@@ -109,10 +118,12 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
         base = self._send(cookies=dict(self.base_cookies))
         if base is not None:
             self.base_text, self.base_status = (base.text or ""), base.status_code
+        elif self.sqli_payloads:
+            no_baseline(self.method, self.base_url)
 
         batch = []
 
-        def add(point_label, headers, cookies, kind, payload):
+        def add(point_label, headers, cookies, kind, payload, variant=0):
             # Each entry carries its own prepared request via closure in meta;
             # run_batch calls send_request(method, url, **kwargs), so pass kwargs.
             kw = {"headers": headers, "cookies": cookies,
@@ -125,7 +136,7 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
             elif self.data:
                 kw["data"] = self.data
             batch.append((self.method, self.base_url, kw,
-                          {"kind": kind, "param": point_label, "payload": payload}))
+                          {"kind": kind, "param": point_label, "payload": payload, "variant": variant}))
 
         def points():
             for h in self.inject_headers:
@@ -142,10 +153,10 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
             # ';' ends a cookie value in every parser, so send a cookie-safe
             # form (',' keeps the JS valid) and a percent-encoded form (for
             # frameworks that decode cookies).
-            for variant in _cookie_variants(value):
+            for number, variant in enumerate(_cookie_variants(value)):
                 cookies = dict(self.base_cookies)
                 cookies[name] = variant
-                add(f"{where}:{name}", dict(self.headers), cookies, kind_name, label)
+                add(f"{where}:{name}", dict(self.headers), cookies, kind_name, label, number)
 
         for kind_name, payloads in (("sqli", self.sqli_payloads), ("xss", self.xss_payloads)):
             for raw in payloads:
@@ -189,6 +200,6 @@ class HeaderCookieInjectFuzzer(AbstractFuzzer):
         try:
             kwargs.setdefault("headers", self.headers)
             return self.session.request(method.upper(), url, **kwargs)
-        except Exception:
+        except SEND_ERRORS:
             log.debug("hc_inject send_request failed: %s %s", method, url, exc_info=True)
             return None

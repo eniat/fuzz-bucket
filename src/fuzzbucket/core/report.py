@@ -1,12 +1,17 @@
 import html as _html
 import json
+import logging
 import re
 import shlex
 from datetime import datetime, timezone
+from itertools import count
 from pathlib import Path
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from ..runtime import console, engine
+from ..runtime.private import write_private
+
+log = logging.getLogger(__name__)
 
 # Confidence tiers for findings.
 CONFIRMED_TYPES = {"xss_dom", "sqli_inj", "sqli_blind", "path", "param",
@@ -44,16 +49,21 @@ _SECRET_NAME = re.compile(
     r"session|api[_\-]?key|access[_\-]?key|private[_\-]?key|authorization", re.I)
 _JSON_PAIR = re.compile(r"""("([^"\\]{1,80})"\s*:\s*)("(?:[^"\\]|\\.)*"?|-?\d[\d.eE+\-]*)""")
 REDACTED = "<redacted>"
-_REDACT = {"on": True}
+# A value in the other shapes a body can have
+_TAG = re.compile(r"<(?:input|meta)\b[^>]*>", re.I)
+_ATTR = re.compile(r"""([\w:-]+)\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)""")
+_ELEMENT = re.compile(r"(<([\w:.-]{1,80})(?:\s[^<>]*)?>)([^<]+)")
+_PART = re.compile(r"""(name="([^"\r\n]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(.*?)(?=\r?\n--|\Z)""", re.S)
+_JSON_NESTED = re.compile(r"""("([^"\\]{1,80})"\s*:\s*)([\[{])""")
 
 
 def set_redaction(enabled):
-    _REDACT["on"] = bool(enabled)
+    engine.current().redact = bool(enabled)
 
 
 def _redact_headers(headers):
     out = dict(headers or {})
-    if not _REDACT["on"]:
+    if not engine.current().redact:
         return out
     # Whatever the operator passed with -H is treated as a credential
     given = {k.lower() for k in engine.current().throttle_config.get("headers") or {}} - _PLAIN_HEADERS
@@ -76,7 +86,7 @@ def _redact_pairs(text):
 
 def redact_url(url):
     """The URL with secret query values left out (?api_key=<redacted>)."""
-    if not _REDACT["on"] or "?" not in str(url or ""):
+    if not engine.current().redact or "?" not in str(url or ""):
         return url
     try:
         parts = urlsplit(url)
@@ -85,12 +95,69 @@ def redact_url(url):
         return url
 
 
+def _redact_tag(m):
+    """An <input> or <meta> of a secret name, or a password input, without its value."""
+    attrs = [(a.group(1).lower(), a.group(2).strip("\"'"), a.span(2)) for a in _ATTR.finditer(m.group(0))]
+    if not any((k in ("name", "id", "property") and _SECRET_NAME.search(v)) or (k == "type" and v.lower() == "password")
+               for k, v, _span in attrs):
+        return m.group(0)
+    out = m.group(0)
+    for _k, _v, (start, end) in reversed([a for a in attrs if a[0] in ("value", "content")]):
+        out = f'{out[:start]}"{REDACTED}"{out[end:]}'
+    return out
+
+
+def _json_end(text, start):
+    """Where the array or object that opens at start ends, or the end of a text cut short."""
+    depth, in_string, i = 0, False, start
+    while i < len(text):
+        c = text[i]
+        if in_string:
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+            if not depth:
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _redact_nested(text):
+    """{"tokens": ["a", "b"]} with the whole array or object of a secret name left out."""
+    out, pos = [], 0
+    while m := _JSON_NESTED.search(text, pos):
+        if _SECRET_NAME.search(m.group(2)):
+            out += [text[pos:m.end(1)], f'"{REDACTED}"']
+            pos = _json_end(text, m.start(3))
+        else:
+            out.append(text[pos:m.end()])
+            pos = m.end()
+    return "".join(out) + text[pos:]
+
+
 def redact_body(text):
-    """A request or response body with secret form and JSON values left out."""
-    if not _REDACT["on"] or not text:
+    """
+        A request or response body with secret values left out: form fields,
+        JSON, multipart parts, XML elements and HTML inputs.
+    """
+    if not engine.current().redact or not text:
         return text
     if re.match(r"[^\s<>{}=&]{1,200}=", text):
         return _redact_pairs(text)
+
+    def named(m):
+        return m.group(1) + REDACTED if _SECRET_NAME.search(m.group(2)) else m.group(0)
+
+    if "form-data" in text:
+        text = _PART.sub(named, text)
+    text = _ELEMENT.sub(named, _TAG.sub(_redact_tag, _redact_nested(text)))
     return _JSON_PAIR.sub(lambda m: m.group(1) + f'"{REDACTED}"' if _SECRET_NAME.search(m.group(2)) else m.group(0),
                           text)
 
@@ -141,6 +208,8 @@ def build_evidence(response, body_cap=4000, setup=None):
             ev["curl"] = _curl(setup.request) + " && " + ev["curl"]
         return ev
     except Exception:
+        # A finding is worth more than its evidence
+        log.debug("evidence capture failed", exc_info=True)
         return None
 
 
@@ -201,16 +270,22 @@ def _summary_counts(findings):
 
 def output_dir(out_base, target_url):
     """
-        A timestamped folder named after the target host.
+        A timestamped folder named after the target host. Always a new one: two
+        scans started in the same second must not write over each other.
     """
     parts = urlparse(target_url or "")
     host = re.sub(r"[^\w.\-]", "_", parts.hostname or "target")
     if parts.port:
         host += f"_{parts.port}"
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    folder = Path(out_base) / f"{host}_{ts}"
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder
+    Path(out_base).mkdir(parents=True, exist_ok=True)
+    for n in count(1):
+        folder = Path(out_base) / (f"{host}_{ts}" if n == 1 else f"{host}_{ts}-{n}")
+        try:
+            folder.mkdir(mode=0o700)
+            return folder
+        except FileExistsError:
+            continue
 
 
 def _code(text):
@@ -252,13 +327,25 @@ def write_reports(folder, target_url, findings, stats=None):
             for f in (findings or [])
         ],
     }
-    (folder / "findings.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-    (folder / "report.md").write_text(_markdown(target_url, generated, findings, counts, stats), encoding="utf-8")
-    (folder / "report.html").write_text(_html_report(target_url, generated, findings, counts, stats), encoding="utf-8")
+    write_private(folder / "findings.json", json.dumps(data, indent=2, ensure_ascii=False))
+    write_private(folder / "report.md", _markdown(target_url, generated, findings, counts, stats))
+    write_private(folder / "report.html", _html_report(target_url, generated, findings, counts, stats))
     from .sarif import build_sarif
     sarif = build_sarif(target_url, findings, classify_confidence, stats)
-    (folder / "findings.sarif").write_text(json.dumps(sarif, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_private(folder / "findings.sarif", json.dumps(sarif, indent=2, ensure_ascii=False))
     return folder
+
+
+def write_crawl(folder, target_url, endpoints, forms, problems=()):
+    """
+        crawl.json: what a crawl on its own found. Field names only, the values
+        a page fills in are often tokens.
+    """
+    pages = [{"url": e.get("url"), "params": list(e.get("params") or [])} for e in endpoints]
+    found = [{"url": redact_url(f.get("url")), "method": f.get("method"), "fields": list(f.get("form_fields") or [])}
+             for f in forms]
+    write_private(folder / "crawl.json", json.dumps(
+        {"target": redact_url(target_url), "endpoints": pages, "forms": found, "incomplete": list(problems)}, indent=2))
 
 
 def _markdown(target, generated, findings, counts, stats):

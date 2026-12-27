@@ -3,10 +3,11 @@ from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..core.baseline import baseline_values
+from ..core.report import build_evidence
 from ..core.utility import get_cfg
 from ..runtime import engine, runstate, session_guard
 from ..runtime.context import AppContext
-from ..runtime.throttle import BACKOFF_STATUSES, build_session
+from ..runtime.throttle import BACKOFF_STATUSES, SEND_ERRORS, build_session
 
 log = logging.getLogger(__name__)
 
@@ -64,7 +65,7 @@ class AbstractFuzzer (ABC):
         for target in targets:
             key = repr(sorted(baseline_values(fields, values, target).items()))
             if key not in fetched:
-                fetched[key] = self.ctx.base.sqli_baseline(self.session, url, method, fields, util=self.ctx.util,
+                fetched[key] = self.ctx.base.sqli_baseline(self.session, url, method, fields,
                                                            headers=self.headers, values=values, target=target)
             out[target] = fetched[key]
         return out
@@ -136,7 +137,7 @@ class AbstractFuzzer (ABC):
                     timeout = self.cfg["http"]["timeout_get_seconds"]
                 return self.session.get(url, timeout=timeout, allow_redirects=allow, **kwargs)
 
-        except Exception:
+        except SEND_ERRORS:
             log.debug("send_request failed: %s %s", method, url, exc_info=True)
             return None
 
@@ -188,7 +189,9 @@ class AbstractFuzzer (ABC):
                     res = fut.result()
 
                 except Exception:
+                    # A bug, not the network: send_request answers None for that
                     log.debug("Future failed in run_batch", exc_info=True)
+                    runstate.problem("a check crashed while sending (see --log), so it was not fully tested")
                     continue
 
                 if res is None:
@@ -213,13 +216,6 @@ class AbstractFuzzer (ABC):
                 method, url, _kwargs = futures_req[fut]
                 answered.add((method, url.split("?", 1)[0]))
 
-                # Answered by the logged-in app, so a resumed run need not repeat
-                # it, whatever the analysis makes of it. A logged-out answer
-                # never gets here and is sent again, and so is one the target's
-                # rate limit refused.
-                if resume and futures_key.get(fut) and res.status_code not in BACKOFF_STATUSES:
-                    resume.mark(futures_key[fut])
-
                 # If raw responses required
                 if collect_raw:
                     findings.append((res, meta))
@@ -229,17 +225,21 @@ class AbstractFuzzer (ABC):
                     finding = self.analyze_response(res, meta)
 
                 except Exception:
+                    # One response that breaks a detector must not lose the rest
                     log.debug("analyze_response failed", exc_info=True)
+                    runstate.problem("a check crashed on a response (see --log), so it was not fully tested")
                     continue
+
+                # Answered by the logged-in app and looked at, so a resumed run
+                # need not repeat it. A logged-out answer never gets here and is
+                # sent again, and so is one the target's rate limit refused.
+                if resume and futures_key.get(fut) and res.status_code not in BACKOFF_STATUSES:
+                    resume.mark(futures_key[fut])
 
                 if finding:
                     # Capture full request/response/curl evidence once per finding
                     if getattr(finding, "evidence", None) is None:
-                        try:
-                            from ..core.report import build_evidence
-                            finding.evidence = build_evidence(res)
-                        except Exception:
-                            log.debug("evidence capture failed", exc_info=True)
+                        finding.evidence = build_evidence(res)
                     findings.append(finding)
                     runstate.add_findings([finding])
                     bail = getattr(finding, "bail", False)

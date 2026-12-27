@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from ..core.reporting import Finding
 from ..runtime import runstate
+from ..runtime.throttle import SEND_ERRORS
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +89,7 @@ class HTTPOOBClient:
         """The collaborator's answer, or None when it could not be read."""
         try:
             resp = self.session.get(self.url, timeout=self.timeout)
-        except Exception:
+        except SEND_ERRORS:
             log.debug("OOB poll failed for %s", self.url, exc_info=True)
             return None
         if resp.status_code >= 400:
@@ -132,7 +133,7 @@ def run_oob(points, host, client=None, classes=None):
                                 "class": cls, "payload": payload}
             try:
                 point.send(payload)
-            except Exception:
+            except SEND_ERRORS:
                 log.debug("OOB send failed on %s", point.param, exc_info=True)
             correlation.append(token_map[token])
 

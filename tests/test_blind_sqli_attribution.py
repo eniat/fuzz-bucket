@@ -2,11 +2,12 @@ from types import SimpleNamespace
 
 from fuzzbucket.core import controller
 from fuzzbucket.fuzzers.sql_iblind import BlindSQLiFuzzer
+from offline import select
 
 
 def test_boolean_blind_probes_one_parameter_at_a_time(monkeypatch):
     ctx = controller.build_ctx(SimpleNamespace())
-    ctx.base.sqli_baseline = lambda *a, **k: ("baseline", 200)
+    ctx.base = SimpleNamespace(sqli_baseline=lambda *a, **k: ("baseline", 200))
     fuzzer = BlindSQLiFuzzer("http://app.test/", ctx=ctx, cfg=ctx.cfg)
     captured = {}
 
@@ -38,7 +39,7 @@ def test_boolean_blind_probes_one_parameter_at_a_time(monkeypatch):
 def _boolean_run(monkeypatch, pages):
     """Run only the boolean part, answering each true/false condition from pages(cond)"""
     ctx = controller.build_ctx(SimpleNamespace())
-    ctx.base.sqli_baseline = lambda *a, **k: ("baseline", 200)
+    ctx.base = SimpleNamespace(sqli_baseline=lambda *a, **k: ("baseline", 200))
     fuzzer = BlindSQLiFuzzer("http://app.test/", ctx=ctx, cfg=ctx.cfg)
     monkeypatch.setattr(fuzzer, "send_request", lambda method, url, **kw: SimpleNamespace(
         text=pages(kw["params"]["id"]), status_code=200, url=url, headers={}))
@@ -46,7 +47,7 @@ def _boolean_run(monkeypatch, pages):
 
 
 def test_boolean_hit_that_repeats_is_kept(monkeypatch):
-    found = _boolean_run(monkeypatch, lambda v: "welcome back, order found" + " item" * 9 if "1=1" in v or "2>1" in v
+    found = _boolean_run(monkeypatch, lambda v: "welcome back, order found" + " item" * 9 if select(f"id={v}")
                          else "sorry, order not found")
     assert found and all(f.confidence is None for f in found)
 

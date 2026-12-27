@@ -15,6 +15,9 @@
 import re
 from urllib.parse import quote
 
+from ..core.utility import get_cfg
+from ..runtime.throttle import SEND_ERRORS
+
 # Context tokens
 HTML_TEXT = "html_text"
 ATTR_DOUBLE = "attr_double"
@@ -141,11 +144,7 @@ def context_payloads(contexts, token):
 
 
 def _tamper_chain():
-    try:
-        from ..core.utility import get_cfg
-        return list((get_cfg().get("mutate") or {}).get("tamper") or [])
-    except Exception:
-        return []
+    return list((get_cfg().get("mutate") or {}).get("tamper") or [])
 
 
 def prebuilt_context_payloads(html, marker, token):
@@ -173,7 +172,7 @@ def context_payloads_via_probe(send, token, probe=None):
     probe = probe or ("xssprobe-%s" % token)
     try:
         resp = send(probe)
-    except Exception:
+    except SEND_ERRORS:
         return []
     body = getattr(resp, "text", "") if resp is not None else ""
     if not body:

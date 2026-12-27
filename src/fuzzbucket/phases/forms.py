@@ -153,16 +153,12 @@ class FormsPhase (FuzzerPhase):
 
         ctx.runtime.util.status("\n[+] Starting threaded fuzzing on discovered Forms... \n")
         sess_pool: Sequence = []
-        try:
-            sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
-                                     desired_tasks=len(forms),
-                                     threads_per_sess=cfg["concurrency"]["threads_per_session"],
-                                     max_sess=cfg["concurrency"].get("max_sessions_cap", None),
-                                     pool_headroom=0.25
-                                     )
-            log.debug("Session pool size=%d (phase=forms)", len(sess_pool))
-        except Exception:
-            log.debug("Session pool build failed", exc_info=True)
+        sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
+                                 desired_tasks=len(forms),
+                                 threads_per_sess=cfg["concurrency"]["threads_per_session"],
+                                 max_sess=cfg["concurrency"].get("max_sessions_cap", None),
+                                 pool_headroom=0.25
+                                 )
 
         # No login, already reported: fuzzing logged-out pages proves nothing
         if session_guard.is_dead():
@@ -181,6 +177,7 @@ class FormsPhase (FuzzerPhase):
                         try:
                             res = future.result()
                         except Exception:
+                            # One broken target must not cost the others
                             log.debug("Form future failed", exc_info=True)
                             runstate.problem("a check crashed on one form (see --log), so it was not fully tested")
                             bar.update()
@@ -192,10 +189,7 @@ class FormsPhase (FuzzerPhase):
         finally:
             if sess_pool:
                 for sess in sess_pool:
-                    try:
-                        sess.close()
-                    except Exception:
-                        log.debug("Session close failed", exc_info=True)
+                    sess.close()
                 del sess_pool
 
         return all_vulns

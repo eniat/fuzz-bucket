@@ -4,7 +4,7 @@ from html import unescape
 from typing import Any
 
 from ..core.utility import get_cfg, query_string
-from ..runtime.ports import DeteService
+from ..runtime.throttle import SEND_ERRORS
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -57,7 +57,7 @@ def _send_get(session, url, fields, fuzz_field, inject, headers, values):
     return res.text or "", res.status_code
 
 
-def reactivity_verdict(session, url, method, fields, fuzz_field, dete: DeteService | None, headers, values=None):
+def reactivity_verdict(session, url, method, fields, fuzz_field, dete, headers, values=None):
     """
         Decide whether a parameter is worth the full SQLi payload list.
 
@@ -95,7 +95,7 @@ def reactivity_verdict(session, url, method, fields, fuzz_field, dete: DeteServi
             if base_status != status:
                 verdict.update(reactive=True, signal="status")
                 return verdict
-            if dete and dete.detect_sqli_diff(base_body, body, payload=None):
+            if dete.detect_sqli_diff(base_body, body, payload=None):
                 verdict.update(reactive=True, signal="diff")
                 return verdict
             # A POST form that round-trips at all is worth the full list (the
@@ -113,7 +113,7 @@ def reactivity_verdict(session, url, method, fields, fuzz_field, dete: DeteServi
             verdict.update(reactive=True, signal="status")
             return verdict
 
-        if dete and dete.detect_sqli_diff(base_body, body, payload=None):
+        if dete.detect_sqli_diff(base_body, body, payload=None):
             verdict.update(reactive=True, signal="diff")
             return verdict
 
@@ -146,23 +146,16 @@ def reactivity_verdict(session, url, method, fields, fuzz_field, dete: DeteServi
 
         return verdict
 
-    except Exception:
+    except SEND_ERRORS:
         log.debug("reactivity_verdict failed for %s %s", method, url, exc_info=True)
         return verdict
 
-
-def probe_reactivity(session, url, method, fields, fuzz_field, dete: DeteService | None, headers, values=None):
-    """
-        Backwards-compatible boolean wrapper around reactivity_verdict.
-    """
-    return reactivity_verdict(session, url, method, fields, fuzz_field, dete, headers, values=values)["reactive"]
 
 def probe_dom(driver, token_low):
     """
         Check dom side effects of payloads
     """
-    try:
-        return driver.execute_script("""
+    return driver.execute_script("""
         const L = s => (s||'').toLowerCase();
         const t = arguments[0];
         let gflag = '', ls = '', ss = '';
@@ -173,36 +166,30 @@ def probe_dom(driver, token_low):
         try { el = !!document.querySelector(`x-canary[data-t="${t}"]`); } catch(e){}
         return { gflag: gflag.includes(t), ls: ls.includes(t), ss: ss.includes(t), el };""", token_low) or {}
 
-    except Exception:
-        log.debug("probe_dom JS execution failed", exc_info=True)
-        return {}
-
-def probe_reflexivity(session, url, method, fields, fuzz_field, token, headers, values=None):
+def probe_reflexivity(session, url, method, fields, field, token, headers, values=None):
     """
-        Probe to check if reflected back for form fuzzing
+        The page when it reflects what the field is sent, else "". One field at
+        a time: a form that rejects the marker in one field (an email, a date)
+        shows none of the others.
+
+        Tries twice on a network error; if both tries raise it re-raises, so the
+        caller reports the field as untested rather than skipping it silently.
     """
     probe = f"xssprobe-{token}"
-
-    try:
-        if method == "POST":
-            data = {f: (probe if f in fuzz_field else (values or {}).get(f, "test")) for f in fields}
-            res = session.post(url, data=data, headers=headers, timeout=cfg["http"]["timeout_get_seconds"],allow_redirects=cfg["http"]["redirects"]["submit"])
-
-        else:
-            params = {f: (probe if f in fuzz_field else (values or {}).get(f, "test")) for f in fields}
-            separator = "&" if "?" in url else "?"
-            full_url = f"{url}{separator}{query_string(params)}"
-
-            res = session.get(full_url, headers=headers, timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
-
-        body = res.text or ""
-        low = body.lower()
-
-        if probe.lower() in low or unescape(body).lower().find(probe.lower()) != -1:
-            return True
-
-    except Exception:
-        log.debug("probe_reflexivity failed for %s %s", method, url, exc_info=True)
-        pass
-
-    return False
+    last = None
+    for _ in range(2):
+        try:
+            sent = {f: (probe if f == field else (values or {}).get(f, "test")) for f in fields}
+            if method == "POST":
+                res = session.post(url, data=sent, headers=headers, timeout=cfg["http"]["timeout_get_seconds"],
+                                   allow_redirects=cfg["http"]["redirects"]["submit"], csrf_skip=[field])
+            else:
+                separator = "&" if "?" in url else "?"
+                full_url = f"{url}{separator}{query_string(sent)}"
+                res = session.get(full_url, headers=headers, timeout=cfg["http"]["timeout_get_seconds"], allow_redirects=cfg["http"]["redirects"]["fuzz_get"])
+            body = res.text or ""
+            return body if probe.lower() in body.lower() or probe.lower() in unescape(body).lower() else ""
+        except SEND_ERRORS as e:
+            last = e
+            log.debug("probe_reflexivity attempt failed for %s %s", method, url, exc_info=True)
+    raise last

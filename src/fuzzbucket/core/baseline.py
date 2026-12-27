@@ -1,12 +1,19 @@
 import logging
 from urllib.parse import urljoin, urlparse
 
-from ..core.utility import get_cfg
-from ..runtime.ports import UtilService
-from ..runtime.throttle import net_elapsed_ms
+from ..core.utility import auto_submits, get_cfg
+from ..runtime import runstate
+from ..runtime.throttle import SEND_ERRORS, net_elapsed_ms
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
+
+def no_baseline(method, url):
+    """
+        Without its normal page there is nothing to compare a response with
+    """
+    runstate.problem(f"{method} {url.split('?', 1)[0]} did not answer without a payload, so only SQL error "
+                     "messages were looked for there")
 
 def baseline_form(session, url, headers):
     """
@@ -21,7 +28,7 @@ def baseline_form(session, url, headers):
         )
         return {"content": res.text or ""}
 
-    except Exception:
+    except SEND_ERRORS:
         log.debug("baseline_form GET failed for %s", url, exc_info=True)
         return {"content": ""}
 
@@ -48,7 +55,7 @@ def get_baseline(session, base_url, headers):
             "status_code": res.status_code,
             "content": res.text
         }
-    except Exception:
+    except SEND_ERRORS:
         log.debug("get_baseline request failed for %s", test_url, exc_info=True)
         return {"content": ""}
 
@@ -61,7 +68,7 @@ def baseline_values(fields, values=None, target=None):
     vals = values or {}
     return {f: ("1" if f == target else vals.get(f, "1")) for f in fields}
 
-def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilService", values=None, target=None):
+def sqli_baseline(session, endpoint, method, fields, headers=None, values=None, target=None):
     """
         Get baseline to compare if SQLi worked. Uses the same redirect policy
         and timeout as the fuzz requests it is compared with, so a normal
@@ -92,7 +99,7 @@ def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilServic
             html = res.text or ""
 
             params = baseline_values(fields, values, target)
-            params = util.auto_submits(html, params)
+            params = auto_submits(html, params)
 
             res = session.get(
                 endpoint,
@@ -106,11 +113,12 @@ def sqli_baseline( session, headers, endpoint, method, fields, util: "UtilServic
 
         return base_text, base_status
 
-    except Exception:
+    except SEND_ERRORS:
         log.debug("sqli_baseline failed for %s %s", method, endpoint, exc_info=True)
+        no_baseline(method, endpoint)
         return "",0
 
-def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilService", probes, values=None, target=None):
+def get_blind_baseline(session, endpoint, method, fields, probes, headers=None, values=None, target=None):
     """
         Get time baseline for blind SQLi timing
     """
@@ -128,7 +136,7 @@ def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilSe
             html = res.text or ""
 
             base_data = baseline_values(fields, values, target)
-            base_data = util.auto_submits(html, base_data)
+            base_data = auto_submits(html, base_data)
 
             for _ in range(max(1, int(probes))):
                 res = session.post(
@@ -152,7 +160,7 @@ def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilSe
             html = res.text or ""
 
             params = baseline_values(fields, values, target)
-            params = util.auto_submits(html, params)
+            params = auto_submits(html, params)
 
             for _ in range(max(1, int(probes))):
                 res = session.get(
@@ -171,6 +179,7 @@ def get_blind_baseline(session, headers, endpoint, method, fields, util: "UtilSe
         mid = len(elapses) //2
         return elapses[mid] if len(elapses) %2 == 1 else (elapses[mid - 1] + elapses[mid]) /2.0
 
-    except Exception:
+    except SEND_ERRORS:
         log.debug("get_blind_baseline failed for %s %s", method, endpoint, exc_info=True)
+        runstate.problem(f"{method} {endpoint.split('?', 1)[0]} did not answer without a payload, so timing SQLi was not tested there")
         return 0.0

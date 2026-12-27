@@ -7,10 +7,9 @@
 """
 from urllib.parse import parse_qs, unquote_plus, urlparse
 
-from fuzzbucket.adapters.dete_default import DefaultDete
-from fuzzbucket.core import probes
+from fuzzbucket.core import probes, utility
+from fuzzbucket.fuzzers import detection
 
-DETE = DefaultDete()
 HEADERS = {"User-Agent": "test"}
 
 
@@ -40,7 +39,7 @@ class _FakeSession:
 def _verdict(body_fn):
     sess = _FakeSession(body_fn)
     v = probes.reactivity_verdict(sess, "http://t/x", "GET", ["f"], ["f"],
-                                  dete=DETE, headers=HEADERS, values={})
+                                  dete=detection, headers=HEADERS, values={})
     return v, sess
 
 
@@ -120,7 +119,6 @@ def test_reduced_payload_set_is_small_and_representative():
     # The priority-not-filter fallback: a param the gate could not confirm gets
     # the two error probes, one tautology and one timing payload, drawn from the
     # live wordlist.
-    from fuzzbucket.adapters.util_default import DefaultUtil
     from fuzzbucket.core.base_fuzzer import AbstractFuzzer
     from fuzzbucket.core.utility import get_cfg
 
@@ -129,7 +127,7 @@ def test_reduced_payload_set_is_small_and_representative():
             return None
 
     class _Ctx:
-        util = DefaultUtil()
+        util = utility
 
     f = _F(base_url="http://t/", cfg=get_cfg())
     f.ctx = _Ctx()

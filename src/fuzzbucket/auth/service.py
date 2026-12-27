@@ -3,16 +3,17 @@ from typing import Any
 
 import requests
 
-from ..auth.auth import build_sessions, login, selenium_login
+from ..core import utility
 from ..runtime import session_guard
-from ..runtime.ports import AuthService, UtilService
+from .auth import build_sessions, login, selenium_login
 
 
-class DefaultAuth(AuthService):
+class AuthService:
     """
-        Wrapper for auth functions
+        Every login of a run goes through here: a password the target turned
+        down is not sent again, and a run that cannot log in stops.
     """
-    def __init__(self, util: UtilService | None = None):
+    def __init__(self, util: Any = utility):
         self.util = util
 
     def http_login(self, session: requests.Session, start_url: str, username: str,
@@ -23,7 +24,7 @@ class DefaultAuth(AuthService):
             return False
         ok = login(session, start_url, username, password, login_path, selectors, headers)
         session_guard.note_login("http", ok)
-        if not ok and self.util:
+        if not ok:
             self.util.status("[!] HTTP login failed")
         return ok
 
@@ -35,7 +36,7 @@ class DefaultAuth(AuthService):
         ok = selenium_login(driver, base_url=base_url, username=username, password=password,
                            login_path=login_path, selectors=selectors)
         session_guard.note_login("browser", ok)
-        if not ok and self.util:
+        if not ok:
             self.util.status("[!] Selenium login failed")
         return ok
 
@@ -56,7 +57,7 @@ class DefaultAuth(AuthService):
             )
             if needs_login:
                 session_guard.note_login("http", bool(pool))
-        if self.util and auth and (not pool):
+        if auth and not pool:
             self.util.status(f"[-] Failed to create any authenticated sessions for {start_url}")
             # Carrying on unauthenticated would report logged-out pages as clean
             from types import SimpleNamespace

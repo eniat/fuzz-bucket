@@ -1,5 +1,5 @@
 """
-    Regression tests for the 0.2.5 fixes to results: findings that were wrong,
+    Tests for results: findings that were wrong,
     merged or credited to the wrong place, and tests that were skipped quietly.
 """
 from types import SimpleNamespace
@@ -109,7 +109,7 @@ def test_captured_values_are_encoded_in_a_get_form(kind, monkeypatch, tmp_path):
     fuzzer = ctx.fuzz.create(kind, base_url="http://t.test/", wordlist_path=str(words), token=CANARY, ctx=ctx)
     urls = []
     monkeypatch.setattr(fuzzer, "run_batch", lambda batch, **k: urls.extend(b[1] for b in batch) or [])
-    ctx.prob = SimpleNamespace(probe_reflexivity=lambda *a, **k: True)
+    ctx.prob = SimpleNamespace(probe_reflexivity=lambda *a, **k: "page")
     fuzzer.run({"forms": [{"url": "http://t.test/s", "method": "GET", "form_fields": ["q", "keep"],
                            "values": {"keep": "a&b=c#d"}, "fuzz_only": ["q"]}]})
     assert urls and all(parse_qs(urlsplit(u).query)["keep"] == ["a&b=c#d"] for u in urls)

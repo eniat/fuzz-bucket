@@ -19,7 +19,9 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 from ..core import confirm
+from ..core.report import build_evidence
 from ..core.reporting import Finding
+from ..runtime import engine, runstate
 from ..runtime.throttle import net_elapsed_ms
 
 log = logging.getLogger(__name__)
@@ -63,12 +65,7 @@ def _finding(ftype, point, payload, indicator, resp, confidence, extra=None):
         response_snippet=_body(resp)[:200],
         confidence=confidence,
     )
-    ev = None
-    try:
-        from ..core.report import build_evidence
-        ev = build_evidence(resp)
-    except Exception:
-        log.debug("build_evidence failed for %s finding", ftype, exc_info=True)
+    ev = build_evidence(resp)
     if extra:
         ev = {**(ev or {}), **extra}
     f.evidence = ev
@@ -173,7 +170,7 @@ def detect_ssti(point, baseline_text="", rng=None):
     pref = "Fz" + uuid4().hex[:6]
     hit = "%s%d%s" % (pref, product, pref)
 
-    for engine, tmpl in _SSTI_ENGINES:
+    for family, tmpl in _SSTI_ENGINES:
         expr = tmpl % (a, b)
         value = "%s%s%s" % (pref, expr, pref)
         resp = point.send(value)
@@ -181,8 +178,8 @@ def detect_ssti(point, baseline_text="", rng=None):
             continue
         body = _body(resp)
         if hit in body and hit not in baseline_text:
-            return _finding("ssti", point, value, "template_eval (%s)" % engine,
-                            resp, "confirmed", extra={"engine": engine, "proof": hit})
+            return _finding("ssti", point, value, "template_eval (%s)" % family,
+                            resp, "confirmed", extra={"engine": family, "proof": hit})
     return None
 
 
@@ -296,30 +293,49 @@ DETECTORS = {
 }
 
 
+def still_to_do(point, selected):
+    """
+        The selected checks an earlier --resume run has not finished here
+    """
+    resume = engine.current().resume
+    return {name for name in selected if not (resume and resume.is_done(resume.point_key(point, name)))}
+
+
 def run_point(point, selected, baseline_text="", cmdi_time=False, cmdi_delay=5):
     """
         Run the selected detectors against one injection point and return the
         findings (one per class that fired).
     """
     out = []
+    resume = engine.current().resume
+    send, lost = point.send, []
+
+    def watched(value, **kwargs):
+        resp = send(value, **kwargs)
+        if resp is None:
+            lost.append(value)
+        return resp
+
+    point.send = watched
     for name in ("cmdi", "ssti", "redirect", "crlf"):
         if name not in selected:
             continue
         detector, needs_base = DETECTORS[name]
+        lost.clear()
         try:
             res = detector(point, baseline_text) if needs_base else detector(point)
+            if res is None and name == "cmdi" and cmdi_time:
+                res = detect_cmdi_time(point, delay_s=cmdi_delay)
         except Exception:
+            # One broken detector must not cost the others
             log.debug("Active check %s crashed on %s", name, point.param, exc_info=True)
+            runstate.problem(f"the {name} check crashed on one parameter (see --log), so it was not fully tested")
             res = None
+            lost.append(name)
         if res is not None:
             out.append(res)
-            continue
-        if name == "cmdi" and cmdi_time:
-            try:
-                res = detect_cmdi_time(point, delay_s=cmdi_delay)
-            except Exception:
-                log.debug("cmdi timing crashed on %s", point.param, exc_info=True)
-                res = None
-            if res is not None:
-                out.append(res)
+        # Only a check that got every answer is done for a resumed run
+        if resume and not lost:
+            resume.mark(resume.point_key(point, name))
+    point.send = send
     return out

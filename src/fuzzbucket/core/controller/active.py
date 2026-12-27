@@ -6,6 +6,7 @@ import logging
 from urllib.parse import parse_qs, urljoin, urlparse
 
 from ...runtime import engine, runstate, session_guard, throttle
+from ...runtime.private import open_private
 from .options import split_params
 
 log = logging.getLogger(__name__)
@@ -45,13 +46,7 @@ def open_session(app_ctx, args, url):
     if not (getattr(args, "auth", False) and username and password):
         return session
 
-    ok = False
-    try:
-        ok = app_ctx.auth.http_login(session, url, username, password,
-                                     getattr(args, "login_path", None))
-    except Exception:
-        log.debug("active check login raised", exc_info=True)
-    if ok:
+    if app_ctx.auth.http_login(session, url, username, password, getattr(args, "login_path", None)):
         return session
 
     session.close()
@@ -95,17 +90,20 @@ def guard_points(app_ctx, session, points):
 
 def run_active_on_points(app_ctx, selected, points):
     """Run the selected active detectors over a list of injection points."""
-    from ...fuzzers.active_checks import run_point
+    from ...fuzzers.active_checks import run_point, still_to_do
     active_cfg = app_ctx.cfg.get("active", {}) or {}
     cmdi_time = bool(active_cfg.get("cmdi_timing_enabled", False))
     cmdi_delay = int(active_cfg.get("cmdi_timing_delay", 5) or 5)
     findings = []
     for point in points:
+        todo = still_to_do(point, selected)
+        if not todo:
+            continue
         base_text = ""
-        if "cmdi" in selected or "ssti" in selected:
+        if "cmdi" in todo or "ssti" in todo:
             base = point.send("1")
             base_text = (getattr(base, "text", "") or "") if base is not None else ""
-        hits = run_point(point, selected, baseline_text=base_text,
+        hits = run_point(point, todo, baseline_text=base_text,
                          cmdi_time=cmdi_time, cmdi_delay=cmdi_delay)
         runstate.add_findings(hits)
         findings.extend(hits)
@@ -170,10 +168,7 @@ def run_active_oob_crawl(app_ctx, args, endpoints, base, forms=None):
         if oob_host:
             out += run_oob_on_points(app_ctx, args, points)
     finally:
-        try:
-            session.close()
-        except Exception:
-            pass
+        session.close()
     return app_ctx.util.collapse_duplicates(out)
 
 
@@ -195,7 +190,7 @@ def _crawl_injection_points(app_ctx, endpoints, session, base=""):
                 return session.request(method, send_url, params=params,
                                        timeout=cfg["http"]["timeout_get_seconds"],
                                        allow_redirects=allow_redirects)
-            except Exception:
+            except throttle.SEND_ERRORS:
                 log.debug("crawl active send failed for %s", send_url, exc_info=True)
                 return None
         return send
@@ -242,8 +237,8 @@ def _form_injection_points(app_ctx, forms, session, base=""):
             try:
                 return session.post(send_url, data=data,
                                     timeout=cfg["http"]["timeout_post_seconds"],
-                                    allow_redirects=allow_redirects)
-            except Exception:
+                                    allow_redirects=allow_redirects, csrf_skip=[field])
+            except throttle.SEND_ERRORS:
                 log.debug("crawl active form send failed for %s", send_url, exc_info=True)
                 return None
         return send
@@ -281,6 +276,6 @@ def write_oob_correlation(out_folder):
     import json
     from pathlib import Path
     path = Path(out_folder) / "oob_correlation.jsonl"
-    with open(path, "w", encoding="utf-8") as f:
+    with open_private(path) as f:
         for rec in corr:
             f.write(json.dumps(rec) + "\n")

@@ -38,10 +38,7 @@ def apply_chain(payload, names):
         if fn is None:
             log.warning("Unknown tamper %r, skipping", name)
             continue
-        try:
-            out = fn(out)
-        except Exception as e:
-            log.warning("Tamper %r failed on a payload (%s), skipping", name, e)
+        out = fn(out)
     return out
 
 
@@ -56,11 +53,7 @@ def expand_payload(payload, names=DEFAULT_EXPAND):
         if fn is None:
             log.warning("Unknown tamper %r, skipping", name)
             continue
-        try:
-            variant = fn(payload)
-        except Exception as e:
-            log.warning("Tamper %r failed on a payload (%s), skipping", name, e)
-            continue
+        variant = fn(payload)
         if variant not in out:
             out.append(variant)
     return out

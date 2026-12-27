@@ -2,8 +2,9 @@
     Tests for session-drop detection and re-login.
 """
 from argparse import Namespace
+from types import SimpleNamespace
 
-from fuzzbucket.runtime import session_guard
+from fuzzbucket.runtime import engine, session_guard
 
 
 class _Resp:
@@ -59,7 +60,7 @@ def test_recover_relogins_and_resets():
 def test_recover_gives_up_and_marks_dead():
     session_guard.configure(_args())
     # shorten cooldown so repeated attempts run
-    session_guard._STATE["cooldown"] = 0.0
+    engine.current().session["cooldown"] = 0.0
     ctx = _Ctx(login_result=False)
     for _ in range(3):
         session_guard.recover(object(), ctx)
@@ -69,8 +70,38 @@ def test_recover_gives_up_and_marks_dead():
 
 def test_cooldown_skips_duplicate_relogin():
     session_guard.configure(_args())
-    session_guard._STATE["cooldown"] = 1000.0
+    engine.current().session["cooldown"] = 1000.0
     ctx = _Ctx(login_result=True)
     assert session_guard.recover(object(), ctx) is True   # first does the login
     assert session_guard.recover(object(), ctx) is True   # within cooldown, skipped
     assert ctx.auth.calls == 1
+
+
+# --- looks_logged_out boundary ---------------------------------------------
+
+def _page(status=200, url="", loc="", body=""):
+    return SimpleNamespace(status_code=status, url=url,
+                                 headers={"Location": loc}, text=body)
+
+
+def test_logged_out_redirect_to_login_path():
+    engine.current().session["login_path"] = "/login"
+    assert session_guard.looks_logged_out(_page(302, loc="/login?next=/home"))
+
+
+def test_logged_out_ignores_login_prefixed_siblings():
+    engine.current().session["login_path"] = "/login"
+    assert not session_guard.looks_logged_out(_page(302, loc="/loginhistory"))
+    assert not session_guard.looks_logged_out(_page(302, loc="/user/login-audit"))
+
+
+def test_logged_out_allows_login_with_extension():
+    engine.current().session["login_path"] = "/login"
+    assert session_guard.looks_logged_out(_page(302, loc="/login.php"))
+
+
+def test_logged_out_password_form_uses_boundary():
+    engine.current().session["login_path"] = "/login"
+    pw = '<input type="password">'
+    assert session_guard.looks_logged_out(_page(200, url="http://t/login", body=pw))
+    assert not session_guard.looks_logged_out(_page(200, url="http://t/loginhistory", body=pw))

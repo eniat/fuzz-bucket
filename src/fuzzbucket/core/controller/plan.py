@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from ...runtime import engine
 from .. import targeting
+from .gates import fields_allowed, target_allowed
 from .options import split_params
 
 
@@ -35,6 +36,12 @@ def selected_checks(args):
     return [name for name, on in pairs if on]
 
 
+def fuzzing(args):
+    """Whether any check is asked for, or only a crawl."""
+    return bool(args.all or selected_checks(args) or any(
+        getattr(args, name, None) for name in ("oob_host", "inject_header", "inject_cookie")))
+
+
 def write_notices(app_ctx, args):
     """
         One-off notices about checks that change target state, so an operator
@@ -47,6 +54,13 @@ def write_notices(app_ctx, args):
     if getattr(args, "use_crawler", False) and not getattr(args, "safe", False):
         app_ctx.util.status("[*] Note: the crawler submits same-site POST forms (never ones with password "
                            "fields or denylisted names) to find pages behind them. Use --safe to stop that.")
+    mut = app_ctx.cfg.get("mutate")
+    if mut:
+        bits = ["expand"] if mut.get("expand") else []
+        if mut.get("tamper"):
+            bits.append("tamper=" + ",".join(mut["tamper"]))
+        app_ctx.util.status(f"[*] Payload mutation on ({'; '.join(bits)}), "
+                           f"capped at {mut.get('cap')} per wordlist")
 
 
 def dry_run(app_ctx, args):
@@ -64,8 +78,11 @@ def dry_run(app_ctx, args):
         say(f"  Mode:    OpenAPI import from {args.openapi}")
         say(f"  Methods: {args.openapi_methods or 'GET,HEAD'}")
     elif args.use_crawler:
-        say(f"  Mode:    crawl from {args.start_url} ({crawler_mode(app_ctx, args)}), then fuzz what is found")
+        then = "then fuzz what is found" if fuzzing(args) else "no fuzzing"
+        say(f"  Mode:    crawl from {args.start_url} ({crawler_mode(app_ctx, args)}), {then}")
         say(f"  Limits:  up to {args.max_pages} pages")
+        if not args.safe:
+            say("  Forms:   POST forms on the site are submitted once each (--safe stops that)")
     else:
         say(f"  Mode:    targeted, {args.start_url}")
         for where, names in dry_run_points(args):
@@ -78,8 +95,24 @@ def dry_run(app_ctx, args):
     if getattr(args, "max_time", None):
         say(f"  Budget:  at most {args.max_time} of wall-clock time")
     say(f"  Scope:   {scope_summary(scope, args)}")
+    if not dry_run_allowed(app_ctx, args):
+        raise ValueError("The target is not allowed")
     say("\n[dry-run] Nothing was sent. Drop --dry-run to run it.")
     return []
+
+
+def dry_run_allowed(app_ctx, args):
+    """
+        The gates the real run applies before it sends anything. What an
+        OpenAPI spec asks for is only known once it has been read.
+    """
+    if getattr(args, "openapi", None):
+        return True
+    if args.use_crawler or "FUZZ" in (args.start_url or ""):
+        return target_allowed(app_ctx, args.start_url.replace("FUZZ", ""))
+    spec = engine.current().request_spec or targeting.spec_from_args(args)
+    targeting.check_method(spec)
+    return target_allowed(app_ctx, spec.url) and fields_allowed(app_ctx, spec)
 
 
 def dry_run_points(args):

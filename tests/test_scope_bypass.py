@@ -1,5 +1,5 @@
 """
-    Regression tests for the 0.2.5 fixes to what may be touched: lookalike hosts,
+    Tests for what may be touched: lookalike hosts,
     encoded paths, the authorisation prompt, the proxy check, --mine and the
     crawler's form submits.
 """
@@ -9,10 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from fuzzbucket.core import openapi
+from fuzzbucket.core import openapi, utility
 from fuzzbucket.core.controller import discovery, gates, options, orchestrate
 from fuzzbucket.core.scope import Scope
 from fuzzbucket.runtime import engine, runstate
+from offline import run_cli
 
 
 def _scope(target="", **kw):
@@ -134,8 +135,62 @@ def test_the_crawler_submits_a_form_once_with_the_selected_option():
             + "</select></form>")
     sent = []
     crawler = StaticCrawler.__new__(StaticCrawler)
-    crawler.ctx = SimpleNamespace(scope=None, cfg={"http": {"crawl_post": 1}, "crawler": {}})
+    crawler.ctx = SimpleNamespace(scope=None, util=utility, cfg={"http": {"crawl_post": 1}, "crawler": {}})
     crawler._request_scoped = lambda *a, **k: sent.append(k["data"]) or SimpleNamespace(status_code=500)
-    crawler._submit_and_discover(BeautifulSoup(html, "html.parser").form, "http://t.test/go", "POST", ["q", "c"],
-                                 "http://t.test/", "t.test", {}, {}, set(), [], set())
+    crawler.forms = {}
+    submitted = set()
+    for _page in range(2):
+        form, data = crawler._read_form(BeautifulSoup(html, "html.parser").form, "http://t.test/", "t.test")
+        crawler._submit_and_discover(form, data, "t.test", {}, set(), [], submitted)
     assert sent == [{"q": "1", "c": "5"}]
+
+
+# --- forms that say what they do in a value or on a button -------------------
+
+def _bodies(app, page):
+    return [body for method, path, body in app.log if method == "POST" and path == page]
+
+
+@pytest.mark.parametrize("control", [
+    '<input type="hidden" name="action" value="delete_account">',
+    '<input type="hidden" name="_method" value="DELETE">',
+    '<input type="submit" name="go" value="Delete account?">',
+    '<button>Remove</button>',
+    '<select name="op"><option value="drop" selected>x</option></select>',
+])
+def test_a_form_that_deletes_by_value_is_never_sent(app, control):
+    app.pages["/"] = f'<form method="post" action="/account"><input name="nick" value="bob">{control}</form>'
+    run_cli([f"{app.url}/", "-c", "-m", "static", "--checks", "xss,sqli,ssti"])
+    assert _bodies(app, "/account") == []
+
+
+def test_only_the_harmless_button_of_a_form_is_sent(app):
+    app.pages["/"] = ('<form method="post" action="/account"><input name="nick" value="bob">'
+                      '<input type="submit" name="b1" value="Delete"><input type="submit" name="b2" value="Save"></form>')
+    run_cli([f"{app.url}/", "-c", "-m", "static", "--checks", "xss,sqli,sqli-blind,ssti"])
+    # The timing check warms up with one empty POST
+    sent = [body for body in _bodies(app, "/account") if body]
+    assert sent and all("b2=Save" in body and "b1=" not in body for body in sent)
+
+
+def test_the_delete_form_next_to_a_save_form_stays_out(app):
+    app.pages["/"] = ('<form method="post" action="/account"><input type="hidden" name="act" value="delete">'
+                      '<button name="erase" value="delete">Delete</button></form>'
+                      '<form method="post" action="/account"><input name="nick" value="bob"><button name="ok">Save</button></form>')
+    run_cli([f"{app.url}/", "-c", "-m", "static", "--checks", "xss,sqli,ssti"])
+    sent = _bodies(app, "/account")
+    assert sent and all("ok=Save" in body and "act=" not in body and "erase=" not in body for body in sent)
+
+
+def test_allow_still_permits_a_form_that_deletes(app):
+    app.pages["/"] = ('<form method="post" action="/account"><input name="nick" value="bob">'
+                      '<button name="b" value="delete">Delete</button></form>')
+    run_cli([f"{app.url}/", "-c", "-m", "static", "--checks", "xss", "--allow", "/account"])
+    assert any("b=delete" in body for body in _bodies(app, "/account"))
+
+
+def test_a_broken_link_does_not_end_the_crawl_of_a_page(app):
+    app.pages["/"] = ('<a href="http://[broken">x</a><form method="post" action="http://[broken"></form>'
+                      '<a href="/item?id=1">i</a><form method="post" action="/note"><input name="t"></form>')
+    assert run_cli([f"{app.url}/", "-c", "-m", "static"]) == 0
+    assert _bodies(app, "/note") and any(path == "/item?id=1" for _m, path, _b in app.log)

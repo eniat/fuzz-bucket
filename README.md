@@ -77,7 +77,7 @@ Exit codes, for CI:
 
 - `0`: the scan ran as asked and found nothing confirmed or firm.
 - `1`: confirmed or firm findings.
-- `2`: the scan did not run as asked. Examples: target unreachable or no response at all, bad `-r` file, a `--resume` file or `--out` folder that cannot be used, a report that could not be written, bad `--scope`/`--exclude`/`--allow` regex, a misspelled `--checks`, `--tamper` or `-p` name, a bad `--max-time`, a target without `http(s)://`, missing wordlist, dead `--proxy`, target out of scope or on the denylist, nothing to test so no request was sent, a hard `--max-requests`/`--max-time` limit reached, authorisation for a public target not confirmed, most requests failed, a request was still refused with `429`/`503` after the retries, a check that crashed, Chrome would not start, a failed login or a lost authenticated session. The reason is printed as `[!] Scan incomplete: ...` and recorded in the report. (`--dry-run` is not a failure: it lists the plan and exits `0`, or `2` when the scan would not start.)
+- `2`: the scan did not run as asked. Examples: target unreachable or no response at all, bad `-r` file, a `--resume` file or `--out` folder that cannot be used, a report that could not be written, bad `--scope`/`--exclude`/`--allow` regex, a misspelled `--checks`, `--tamper` or `-p` name, neither `--checks` nor `--use-crawler`, a limit or pool size that means nothing (`--max-requests 0`, `--timeout 0`), a check that cannot test what it was pointed at, a `--login-path` or `-r` file for another host than the target, a `-r` body that is not form-urlencoded or JSON, a response too large to read whole, a target without `http(s)://`, missing wordlist, dead `--proxy`, target out of scope or on the denylist, nothing to test so no request was sent, a hard `--max-requests`/`--max-time` limit reached, authorisation for a public target not confirmed, most requests failed, a request was still refused with `429`/`503` after the retries, a check that crashed, Chrome would not start, a failed login or a lost authenticated session. The reason is printed as `[!] Scan incomplete: ...` and recorded in the report. (`--dry-run` is not a failure: it lists the plan and exits `0`, or `2` when the scan would not start.)
 - `130`: interrupted with Ctrl-C. Findings so far are still printed and written to the report, marked as partial.
 
 ## What it checks
@@ -86,9 +86,9 @@ Exit codes, for CI:
 
 | Token | What it does |
 |---|---|
-| `sqli` | SQL injection, error/content based, on URL params and form fields, with per-parameter attribution. A changed page only counts once a true and a false condition give different answers |
-| `sqli-blind` | Blind SQLi: boolean difference (the pair must repeat) and timing, confirmed with medians and a serial re-check |
-| `xss` | Reflected XSS in query params and forms (tokenised payloads, reflexivity probes) |
+| `sqli` | SQL injection, error/content based, on URL params and form fields, with per-parameter attribution. A changed page only counts once a true and a false condition made of the same characters give different answers |
+| `sqli-blind` | Blind SQLi: boolean difference (the pair must repeat, also when written another way) and timing, confirmed one request at a time with no delay, the delay and three times the delay |
+| `xss` | Reflected XSS in query params and forms (tokenised payloads, one reflection probe per field). A payload that lands inside a JavaScript string, comment or template literal does not count |
 | `xss-stored` | Stored XSS (submit, then open the form's page and the page the submit redirected to) |
 | `xss-dom` | XSS in a real headless browser, confirmed when the script runs (needs the `browser` extra) |
 | `traversal` | Path traversal in the URL path, tried in the target's directory and each parent |
@@ -108,7 +108,7 @@ The active checks (`cmdi`, `ssti`, `redirect`, `crlf`) run in targeted mode on t
 fuzzbucket https://target.tld --use-crawler --checks xss,sqli
 ```
 
-**Targeted, no crawl.** Without `--use-crawler` it targets exactly what you give it, taking injection points from the URL query, a `--data` body, or a raw request file. `-p/--param` narrows to named params (and JSON leaves):
+**Targeted, no crawl.** Without `--use-crawler` it targets exactly what you give it, taking injection points from the URL query, a `--data` body, or a raw request file. It needs `--checks` (or `--use-crawler`, to only crawl): a run with neither is refused and sends nothing. The query of a request with a body is fuzzed in that same request; `sqli-blind` cannot do that yet and says so. `-p/--param` narrows to named params (and JSON leaves):
 
 ```bash
 fuzzbucket https://target.tld/search --data "q=a&category=2" --checks xss
@@ -132,9 +132,9 @@ fuzzbucket https://target.tld/api --inject-header X-Api-Version --inject-cookie 
 
 Every captured parameter keeps its real value and only the injection point is swapped, so a request that needs a valid id, token or session field still works. `-p` chooses what to fuzz without dropping the rest.
 
-> To match sqlmap, `-r` is `--request` and `-p` is `--param`.
+> To match sqlmap, `-r` is `--request` and `-p` is `--param`. A saved request does not say whether it was HTTPS. FuzzBucket takes it for HTTPS when it is HTTP/2, names port 443, or has an `Origin` or `Referer` on `https://` of the same host. Add `--ssl` for the rest.
 
-**From an OpenAPI / Swagger spec.** No HTML links to an API, so a crawler cannot find it. `--openapi` reads a spec (OpenAPI 3 or Swagger 2, JSON or YAML, a file or a URL) and fuzzes every operation: query, header, cookie and path parameters, plus a JSON body built from the schema. Path parameters such as the `{id}` in `/users/{id}` become injection points too.
+**From an OpenAPI / Swagger spec.** No HTML links to an API, so a crawler cannot find it. `--openapi` reads a spec (OpenAPI 3 or Swagger 2, JSON or YAML, a file or a URL) and fuzzes every operation: query, header, cookie and path parameters, plus a JSON or form-urlencoded body built from the schema. A body of any other type (`multipart/form-data`, XML) is not built, and the run says so and exits `2`. Path parameters such as the `{id}` in `/users/{id}` become injection points too.
 
 ```bash
 fuzzbucket --openapi https://api.target.tld/openapi.json --checks sqli,xss,cmdi,ssti
@@ -204,9 +204,10 @@ fuzzbucket "https://target.tld/ping?host=127.0.0.1" --oob-host xyz.oast.pro --oo
 
 By default the console shows a findings table (confirmed and firm; tentative leads go in the report, or add `--report-all`). `--out DIR` writes a timestamped per-target folder:
 
-- `findings.json` — every finding with confidence and evidence
-- `findings.sarif` — SARIF 2.1.0, so results load into GitHub code scanning, DefectDojo, the VS Code SARIF viewer and other tools. One rule per finding type (with its CWE), and confidence maps to severity: confirmed = error, firm = warning, tentative = note. A web scanner has no source line, so each result's location is the URL that was tested.
-- `report.md` / `report.html` — readable reports, HTML coloured
+- `findings.json`: every finding with confidence and evidence
+- `findings.sarif`: SARIF 2.1.0, so results load into GitHub code scanning, DefectDojo, the VS Code SARIF viewer and other tools. One rule per finding type (with its CWE), and confidence maps to severity: confirmed = error, firm = warning, tentative = note. Tentative leads have rules of their own (`sqli_inj/lead`) with a low severity. A web scanner has no source line, so each result's location is the URL that was tested.
+- `report.md` / `report.html`: readable reports, HTML coloured
+- `crawl.json`: the endpoints and forms (field names, no values) of a run that only crawled
 - `requests.jsonl`: an audit log of every request sent, browser traffic included, with millisecond timestamps. Failed requests are logged as `error` or `timeout`, and requests the scope or denylist refused as `blocked`.
 
 XSS found by `xss`, `xss-forms` and `xss-stored` is firm, not confirmed: those checks read the response, and a Content-Security-Policy can still stop the script. Add `xss-dom` to have Chrome run it on URL parameters.
@@ -216,22 +217,27 @@ Each finding carries a confidence tier (confirmed / firm / tentative), the param
 ## Scope and safety
 
 - By default FuzzBucket never touches URLs or forms named logout/sign-out, delete, destroy, remove, drop, reset, password, setup, install, deactivate or unsubscribe, so it will not log itself out or submit a change-password form. In the URL path it also skips purge, wipe, erase, truncate, cancel, revoke, terminate, shutdown, reboot, transfer and pay. The host name is not matched. No flag needed.
-- `--scope REGEX` allowlist: only touch URLs whose `scheme://host/path` matches (repeatable). The query string is not considered, so `--scope /about` does not let in `/go?next=/about`. A pattern for a path only counts on the target host. For any other host the pattern has to match the whole name, so `target\.tld` lets in neither `target.tld.evil.example` nor `api.target.tld` (use `.*\.target\.tld` for subdomains). Scope applies to everything: the crawler (links, scripts, images), every check including path traversal, the active checks, OOB and header/cookie injection, and the browser. The one exception is what traversal payloads are for: the directory they start from must be in scope, but `../../etc/passwd` climbs out of a `--scope` path on that same host.
+- `--scope REGEX` allowlist: only touch URLs whose `scheme://host/path` matches (repeatable). The query string is not considered, so `--scope /about` does not let in `/go?next=/about`. A pattern for a path only counts on the target host. For any other host the pattern has to match the whole name, so `target\.tld` lets in neither `target.tld.evil.example` nor `api.target.tld` (use `.*\.target\.tld` for subdomains). Scope applies to everything: the crawler, every check including path traversal, the active checks, OOB and header/cookie injection, and the browser. The one exception is what traversal payloads are for: the directory they start from must be in scope, but `../../etc/passwd` climbs out of a `--scope` path on that same host.
 - `--exclude REGEX` extra denylist on top of the built-in one (repeatable).
 - `--allow REGEX` re-permit something the denylist blocks (e.g. a delete endpoint you are authorised to test). It only re-permits denylist blocks; it cannot widen `--scope`, so a URL outside the allowlist stays out even if `--allow` matches it.
 - An invalid regex in any of these stops the run before any request is sent (exit `2`).
 - Redirects are held to the same rules: any request follows a redirect only while it stays on the same host and port (plain `http` to `https` on the default ports is fine, never the reverse) and inside `--scope`/`--exclude`/the denylist, otherwise it stops at the 3xx.
-- The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. The active checks (cmdi/SSTI/open redirect/CRLF) and OOB run over crawled POST form bodies as well as GET query parameters, under the same gate. `--safe` stops crawler POSTs entirely, active checks included, and any targeted request that is not `GET`, `HEAD` or `OPTIONS`; `--allow` re-permits one.
+- The crawler submits same-site POST forms to find pages behind them, but never a form with a password field or a denylisted name. The denylist also reads what the form would send (hidden values, chosen options) and what its buttons say, and only one harmless button is sent, as a browser would. The active checks (cmdi/SSTI/open redirect/CRLF) and OOB run over crawled POST form bodies as well as GET query parameters, under the same gate. `--safe` stops crawler POSTs entirely, active checks included, and any targeted request that is not `GET`, `HEAD` or `OPTIONS`; `--allow` re-permits one.
+- **SQL payloads can change data.** A payload such as `' OR 1=1` makes a condition true for every row. In a search that lists more rows, but behind a form that updates or deletes it can hit the whole table, whatever the form is called. Test such forms on a copy, name the fields with `-p`, or use `--safe` to leave crawled POST forms out.
 - `--checks all` includes stored-XSS testing, which leaves payloads in the target's stored content. A notice says so at the start; leave `xss-stored` out for a read-only scan.
 - The browser (dynamic crawl, DOM XSS) is forced through a local filtering proxy, so its traffic gets the same scope, denylist, rate limit, audit log and `--proxy` as the rest of the tool. HTTPS is limited to what a tunnel shows; see [Install](#install).
-- On an authenticated run it detects a dropped session (a 401, a login redirect, or the login form reappearing). It never analyses the logged-out response, re-logs in and resends the request, or stops loudly with exit `2` if it cannot log back in. A password the target turns down is not tried again by later sessions and checks, so a typo does not lock the account (the browser's own login counts separately). The login itself only posts credentials to the target's own host, and never from HTTPS to HTTP.
-- Reports redact `Authorization`, `Cookie`, `Set-Cookie` and similar credential headers, any header you pass with `-H` (ordinary ones like `Accept` aside), and the value of URL, form and JSON fields named like a secret (`password`, `token`, `api_key`...). `requests.jsonl` leaves out the same URL values. It goes by name, so still read a report before you share it. A `user:pass@` in the target URL is moved into an `Authorization` header, so it is covered too. Pass `--no-redact` to keep them for replay.
+- On an authenticated run it detects a dropped session (a 401, a login redirect, or the login form in place of the page). It never analyses the logged-out response, re-logs in and resends the request, or stops loudly with exit `2` if it cannot log back in. A password the target turns down is not tried again by later sessions and checks, so a typo does not lock the account (the browser's own login counts separately). The login itself only posts credentials to the target's own host and port, and never from HTTPS to HTTP. The browser login checks the page, the form's action and its button the same way before it types anything. A login page without a form (a JavaScript login) cannot be checked over HTTP: pass the session with `--cookie` or `-H` instead.
+- Reports redact `Authorization`, `Cookie`, `Set-Cookie` and similar credential headers, any header you pass with `-H` (ordinary ones like `Accept` aside), and the value of URL, form, JSON, multipart, XML and HTML input fields named like a secret (`password`, `token`, `api_key`...). `requests.jsonl` leaves out the same URL values. It goes by name, so still read a report before you share it. A `user:pass@` in the target URL is moved into an `Authorization` header, so it is covered too. Pass `--no-redact` to keep them for replay.
 
 Pace it against fragile targets with `--max-rps` or `--rate-limit`; the throttle is shared across every thread and session, so the cap is a true per-host rate. Retries and adaptive back-off honour a server's `Retry-After` on `429`/`503` instead of pushing harder. One longer than `rate.penalty_cap_seconds` is not waited out: that request is given up and the run exits `2`. Only GET, HEAD and OPTIONS are retried on `429`/`503`; a POST is only resent when it never reached the server.
 
 ## Limits, dry run, authorisation and resume
 
-- **Hard ceilings.** `--max-requests N` and `--max-time 15m` (seconds, or `s`/`m`/`h`) stop the scan once hit: no further request leaves and the run exits `2`. The limit covers the crawler, every fuzzer and the browser, because it is enforced at the one point every request passes through. Retries count too, and an HTTPS tunnel from the browser counts as one request.
+- **Credentials stay on the target.** The login is only sent to the target's host. A `--login-path` on another host has to be named with `--scope`, and is part of the authorisation prompt. `-H`/`--cookie` go to an OpenAPI spec's own host only when `--base-url` or `--scope` names it. A `-r` file for one host is refused next to a target on another.
+- **Response size.** A response is read up to 10 MB (`http.max_response_mb` in the config). A longer one is cut off and reported, and the run exits `2`. The same goes for one that still trickles in after 60 seconds (`http.max_body_seconds`).
+- **Files.** Reports, `requests.jsonl`, the resume file and the log are readable by you only, also when the file was there before (not on Windows, which has no such mode).
+
+- **Hard ceilings.** `--max-requests N` and `--max-time 15m` (seconds, or `s`/`m`/`h`) stop the scan once hit: no further request leaves, a page that is still loading is dropped, and the run exits `2`. The limit covers the crawler, every fuzzer and the browser, because it is enforced at the one point every request passes through. Retries count too, and an HTTPS tunnel from the browser counts as one request.
 
 ```bash
 fuzzbucket https://target.tld --use-crawler --checks all --max-requests 5000 --max-time 20m
@@ -247,7 +253,7 @@ fuzzbucket "https://target.tld/item?id=1" --data "q=a" --checks sqli,xss --dry-r
 
 - **Anti-CSRF tokens.** A form carrying a `csrf`/`xsrf`/`_token`/`nonce` field is refetched before each submit, from the page the crawler found it on, and the token replaced with the current one, so single-use tokens do not reject every payload after the first. On by default for such forms; `--no-csrf-refresh` turns it off.
 
-- **Resume.** `--resume state.jsonl` records each completed request and skips the ones already done on a later run with the same file, so an interrupted scan does not resend everything. Stored-XSS submits and true/false SQLi pairs are always sent again, since they only mean something within one run. Findings from the earlier run are in that run's report; the resumed run reports the rest.
+- **Resume.** `--resume state.jsonl` records each completed request, and each active check that got all its answers, and skips the ones already done on a later run with the same file, so an interrupted scan does not resend everything. The login name and the names of the cookies and headers you pass are part of the record: a run as another user is tested in full, a new value of the same session cookie is not. Use another file for a second account with the same cookie name. Stored-XSS submits, true/false SQLi pairs, out-of-band payloads and the browser checks are always sent again, since they only mean something within one run. Findings from the earlier run are in that run's report; the resumed run reports the rest.
 
 ```bash
 fuzzbucket https://target.tld --use-crawler --checks all --resume run1.jsonl   # Ctrl-C, then re-run the same line
@@ -307,9 +313,9 @@ findings count; tentative leads are excluded.
 | Set | TP | FP | FN | Precision | Recall | F1 |
 |---|---|---|---|---|---|---|
 | Set 1 | 51 | 4 | 1 | 0.93 | 0.98 | 0.95 |
-| Set 2 | 47 | 7 | 3 | 0.87 | 0.94 | 0.90 |
+| Set 2 | 47 | 6 | 3 | 0.89 | 0.94 | 0.91 |
 
-The FuzzBucket scores are from 0.2.5. Ten of its eleven false positives are XSS
+The FuzzBucket scores are from 0.2.6. Its ten false positives are all XSS
 on endpoints that print the input back unescaped (nine command-injection, one
 redirect page): real XSS, but the answer key does not list it, so it counts
 against FuzzBucket.
@@ -319,7 +325,7 @@ against FuzzBucket.
 | Class | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |
 |---|---|---|---|---|
 | SQLi | 9 / 0 / 0 | 1.00 | 10 / 0 / 1 | 0.95 |
-| XSS | 21 / 4 / 1 | 0.89 | 12 / 7 / 1 | 0.75 |
+| XSS | 21 / 4 / 1 | 0.89 | 12 / 6 / 1 | 0.77 |
 | Path traversal | 5 / 0 / 0 | 1.00 | 7 / 0 / 0 | 1.00 |
 | Command injection | 4 / 0 / 0 | 1.00 | 5 / 0 / 1 | 0.91 |
 | SSTI | 4 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
@@ -339,7 +345,7 @@ against FuzzBucket.
 | Tier | Set 1 TP/FP/FN | Set 1 F1 | Set 2 TP/FP/FN | Set 2 F1 |
 |---|---|---|---|---|
 | 1 | 12 / 1 / 0 | 0.96 | 6 / 1 / 0 | 0.92 |
-| 2 | 12 / 1 / 0 | 0.96 | 10 / 3 / 0 | 0.87 |
+| 2 | 12 / 1 / 0 | 0.96 | 10 / 2 / 0 | 0.91 |
 | 3 | 12 / 1 / 0 | 0.96 | 14 / 2 / 2 | 0.88 |
 | 4 | 15 / 1 / 1 | 0.94 | 17 / 1 / 1 | 0.94 |
 
@@ -354,10 +360,10 @@ Where it still tails off:
   dalfox reports it on the raw reflection), and a double-URL-encoded SQLi that
   needs a single-encode to survive the WAF-then-decode (the engine does not
   yet escalate encodings on its own).
-- **False positives** are all XSS. The one that is wrong is `/t2/mirror` in set
-  2, a reflection escaped for a JavaScript string. The other ten are the
-  unescaped pages above. The page that always contains `root:x:0:0` and the one
-  that changes on every request used to be reported and no longer are.
+- **False positives** are all XSS, on the unescaped pages above. The page that
+  always contains `root:x:0:0`, the one that changes on every request and
+  `/t2/mirror` in set 2, a reflection escaped for a JavaScript string, used to
+  be reported and no longer are.
 
 **Against the specialist tools**
 
@@ -372,7 +378,7 @@ mined vulnerability as a baseline miss:
 | sqlmap | SQLi | 8 / 0 / 1 | 0.94 | 5 / 0 / 6 | 0.62 |
 | FuzzBucket | SQLi | 9 / 0 / 0 | 1.00 | 10 / 0 / 1 | 0.95 |
 | dalfox | XSS | 17 / 0 / 5 | 0.87 | 6 / 0 / 7 | 0.63 |
-| FuzzBucket | XSS | 21 / 4 / 1 | 0.89 | 12 / 7 / 1 | 0.75 |
+| FuzzBucket | XSS | 21 / 4 / 1 | 0.89 | 12 / 6 / 1 | 0.77 |
 | ffuf | Traversal | 4 / 0 / 1 | 0.89 | 4 / 0 / 3 | 0.73 |
 | FuzzBucket | Traversal | 5 / 0 / 0 | 1.00 | 7 / 0 / 0 | 1.00 |
 
@@ -384,13 +390,12 @@ fairer comparison:
 | sqlmap | SQLi | 8 / 0 / 0 | 1.00 | 5 / 0 / 2 | 0.83 |
 | FuzzBucket | SQLi | 8 / 0 / 0 | 1.00 | 6 / 0 / 1 | 0.92 |
 | dalfox | XSS | 17 / 0 / 0 | 1.00 | 6 / 0 / 0 | 1.00 |
-| FuzzBucket | XSS | 17 / 0 / 0 | 1.00 | 5 / 1 / 1 | 0.83 |
+| FuzzBucket | XSS | 17 / 0 / 0 | 1.00 | 5 / 0 / 1 | 0.91 |
 | ffuf | Traversal | 4 / 0 / 0 | 1.00 | 4 / 0 / 1 | 0.89 |
 | FuzzBucket | Traversal | 4 / 0 / 0 | 1.00 | 5 / 0 / 0 | 1.00 |
 
-On like-for-like endpoints the tools are close: dalfox is cleaner on XSS in
-set 2 (it caught the filtered reflector FuzzBucket skips and did not flag the
-escaped JS-string trap), FuzzBucket finds one more of the set-2 SQLi endpoints
+On like-for-like endpoints the tools are close: dalfox is ahead on XSS in
+set 2 (it caught the filtered reflector FuzzBucket skips), FuzzBucket finds one more of the set-2 SQLi endpoints
 than sqlmap, and it matches or leads on traversal. FuzzBucket's lead in the first table is from
 covering transports and classes the baselines were not pointed at, not from
 beating them at their own class. Two caveats on the baselines: sqlmap hit the

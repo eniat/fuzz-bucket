@@ -181,10 +181,7 @@ def banner(version=""):
 
     cols = shutil.get_terminal_size((80, 24)).columns
     if cols >= 94:
-        try:
-            return _art_banner(version)
-        except Exception:
-            pass
+        return _art_banner(version)
 
     rule = colorize(_RULE, "green")
     name = colorize("   F U Z Z ", "green", "bold") + colorize("B U C K E T", "yellow", "bold")

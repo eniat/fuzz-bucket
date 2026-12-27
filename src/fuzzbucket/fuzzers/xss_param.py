@@ -5,7 +5,10 @@ from uuid import uuid4
 
 from ..core.base_fuzzer import AbstractFuzzer
 from ..core.reporting import Finding
+from ..runtime import runstate
 from ..runtime.context import AppContext
+from ..runtime.throttle import SEND_ERRORS
+from .xss_context import prebuilt_context_payloads
 
 log = logging.getLogger(__name__)
 
@@ -76,39 +79,42 @@ class ParamXSSFuzzer(AbstractFuzzer):
         probe_url = f"{self.base_no_query}?{probe_query}"
         plow = probe.lower()
 
-        try:
-            res = self.session.get(
-                probe_url,
-                headers=self.headers,
-                timeout=self.cfg["http"]["timeout_get_seconds"],
-                allow_redirects=False
-            )
-            body = res.text or ""
-            body_low = body.lower()
-            if (plow not in body_low) and (unescape(body).lower().find(plow) == -1):
-                log.debug("Probe not reflected for %s", probe_url)
-                self.reflective = False
-                return
-            self.reflective = True
-            self.ready = True
-
-            # Context-aware: prepend break-out payloads tailored to where the
-            # probe was reflected (attribute, script string, href, ...).
+        self.ready = True
+        res = None
+        for _ in range(2):
             try:
-                from .xss_context import prebuilt_context_payloads
-                ctx_pays = prebuilt_context_payloads(body, probe, self.token)
-                if ctx_pays:
-                    tailored = [(marked, marked, enc) for _label, marked, enc in ctx_pays]
-                    self.prebuilt_payloads = tailored + self.prebuilt_payloads
-                    log.debug("Prepended %d context-aware payload(s) for %s",
-                              len(tailored), probe_url)
-            except Exception:
-                log.debug("Context payload build failed", exc_info=True)
-
-        except Exception:
-            log.debug("Probe request failed for %s", probe_url, exc_info=True)
+                res = self.session.get(
+                    probe_url,
+                    headers=self.headers,
+                    timeout=self.cfg["http"]["timeout_get_seconds"],
+                    allow_redirects=False
+                )
+                break
+            except SEND_ERRORS:
+                log.debug("Probe request attempt failed for %s", probe_url, exc_info=True)
+                res = None
+        if res is None:
+            # A dropped probe is not "not reflective": say the param was not tested
+            runstate.problem(f"the reflection probe for {probe_url} failed (see --log), so the parameter was not fuzzed")
             self.reflective = False
-            self.ready = True
+            return
+
+        body = res.text or ""
+        body_low = body.lower()
+        if (plow not in body_low) and (unescape(body).lower().find(plow) == -1):
+            log.debug("Probe not reflected for %s", probe_url)
+            self.reflective = False
+            return
+        self.reflective = True
+
+        # Context-aware: prepend break-out payloads tailored to where the
+        # probe was reflected (attribute, script string, href, ...).
+        ctx_pays = prebuilt_context_payloads(body, probe, self.token)
+        if ctx_pays:
+            tailored = [(marked, marked, enc) for _label, marked, enc in ctx_pays]
+            self.prebuilt_payloads = tailored + self.prebuilt_payloads
+            log.debug("Prepended %d context-aware payload(s) for %s",
+                      len(tailored), probe_url)
 
 
     def run(self, ctx=None):

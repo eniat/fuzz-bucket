@@ -1,5 +1,8 @@
+import logging
+import re
 from abc import ABC, abstractmethod
-from urllib.parse import parse_qs
+from typing import Any, NamedTuple
+from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
 
 from ..runtime import throttle
 from ..runtime.context import AppContext
@@ -7,6 +10,85 @@ from ..runtime.throttle import build_session
 from .utility import get_cfg
 
 cfg = get_cfg()
+log = logging.getLogger(__name__)
+
+
+def merge_value_set(valuesets, value_set, cap=3):
+    """
+        Add a query value-set to the list, merging it into a compatible one
+        (none of its shared parameters has a different value) so complementary
+        partial observations of one endpoint are unioned, while a parameter seen
+        with two different values is kept as a separate routing variant.
+    """
+    if not value_set:
+        return
+    for existing in valuesets:
+        if all(existing.get(k) == v for k, v in value_set.items() if k in existing):
+            existing.update(value_set)
+            return
+    if len(valuesets) < cap:
+        valuesets.append(dict(value_set))
+
+
+def absolute(page_url, link):
+    """
+        A link as an absolute URL without its #fragment, or None for one that
+        is no URL at all (http://[broken): one bad link must not end the crawl.
+    """
+    try:
+        url = urldefrag(urljoin(page_url, link))[0]
+        urlparse(url)
+        return url
+    except ValueError:
+        log.debug("ignoring the broken link %r on %s", link, page_url)
+        return None
+
+
+def store_form_value(values, name, value):
+    """Retain repeated successful controls as a multi-value form field."""
+    if name not in values:
+        values[name] = value
+        return
+    previous = values[name]
+    previous_values = previous if isinstance(previous, list) else [previous]
+    new_values = value if isinstance(value, list) else [value]
+    values[name] = previous_values + new_values
+
+
+class Control(NamedTuple):
+    """One control of a form: what a browser sends for it, and whether it would."""
+    name: str               # what to fuzz it as: its name, else an id or placeholder
+    kind: str               # text, password, fixed (hidden, select, box) or button
+    value: Any = None       # None when nothing was captured
+    label: str = ""         # the text on a button
+    sent: bool = True       # not for an unchecked, disabled or nameless one
+    target: bool = True     # not for a field named by a UI framework (junk_keywords)
+
+
+def record_form(forms, form, scope=None):
+    """
+        Keep a form to fuzz in forms, by address. Forms with the same address
+        are one target, as long as the gate judges them alike: the "Delete" form
+        of a page must not take its "Save" form off the list, or be merged into it.
+    """
+    key = (form["url"], form["method"])
+    known = forms.get(key)
+    if known is None:
+        forms[key] = {**form, "values": dict(form.get("values") or {})}
+        return
+    if scope is not None and scope.denies_fields(known) != scope.denies_fields(form):
+        if scope.denies_fields(known):
+            forms[key] = form
+        return
+    # One button is enough, and a second one would be fuzzed as a field
+    extra = set(form.get("submit_fields") or []) - set(known["submit_fields"]) if known["submit_fields"] else set()
+    known["submit_fields"] = known["submit_fields"] or form.get("submit_fields") or []
+    known["form_fields"] = sorted({*known["form_fields"], *form["form_fields"]} - extra)
+    known["labels"] = sorted({*(known.get("labels") or []), *(form.get("labels") or [])})
+    for name, value in (form.get("values") or {}).items():
+        if name not in extra:
+            known["values"].setdefault(name, value)
+
 
 class BaseCrawler(ABC):
 
@@ -31,7 +113,13 @@ class BaseCrawler(ABC):
         # Storage for results
         self.discovered_endpoints: list = []
         self.discovered_forms: list = []
+        self.forms: dict = {}           # (url, method) -> what record_form kept
         self.endpoint_values: dict = {}
+        # Distinct query value-sets seen per endpoint, so a routing parameter
+        # whose value selects different content (page=a vs page=b) is fuzzed
+        # with each value, not only the first one observed.
+        self.endpoint_valuesets: dict = {}
+        self.valueset_cap = 3
 
         mw = int(cfg["concurrency"]["max_workers"])
         # Shared throttled adapter: rate limiting, retries and 429 back off
@@ -49,6 +137,90 @@ class BaseCrawler(ABC):
         values = self.endpoint_values.setdefault((path, "GET"), {})
         for name, vals in found.items():
             values.setdefault(name, vals[0])
+        self._record_valueset((path, "GET"), {name: vals[0] for name, vals in found.items()})
+
+    def _record_valueset(self, key, value_set):
+        """Keep a bounded set of the distinct query value-sets seen for an endpoint."""
+        merge_value_set(self.endpoint_valuesets.setdefault(key, []), value_set, self.valueset_cap)
+
+    def build_endpoint_dicts(self, endpoints_map):
+        """
+            One endpoint dict per distinct observed value-set, so a parameter
+            whose value routes to different content is tested with each value.
+            Endpoints seen with a single value-set yield one dict, as before.
+        """
+        out = []
+        for (path, method), params in endpoints_map.items():
+            params = sorted(params)
+            base_values = dict(self.endpoint_values.get((path, method), {}))
+            sets = self.endpoint_valuesets.get((path, method)) or [base_values]
+            seen = set()
+            for value_set in sets:
+                values = {**base_values, **value_set}
+                key = tuple(sorted((p, values.get(p, "")) for p in params))
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"url": path, "method": method, "params": params, "values": values})
+        return out
+
+    def form_as_sent(self, url, method, controls):
+        """
+            The form as one visitor would send it. Only one button goes with a
+            form, so pick the first the denylist does not cover: "Save", not
+            "Save" and "Delete" together. Its text and the values nobody types
+            (hidden fields, chosen options) say what the form does, so the
+            scope gate gets them too, as labels.
+        """
+        scope = getattr(self.ctx, "scope", None)
+        buttons = [c for c in controls if c.kind == "button"]
+        button = next((b for b in buttons if scope is None or not scope.denies_text(f"{b.name} {b.label}")),
+                      buttons[0] if buttons else None)
+        controls = [c for c in controls if c.name and (c.kind != "button" or c is button)]
+
+        data: dict = {}         # what a browser sends
+        for c in controls:
+            if c.sent and c.value is not None:
+                store_form_value(data, c.name, c.value)
+        values = dict(data)
+        for c in controls:
+            # The fuzzer sends every field, so an unchecked one needs a value too
+            if c.value is not None:
+                values.setdefault(c.name, c.value)
+
+        # An address or a token says nothing about what the form does
+        fixed = [v for c in controls if c.kind == "fixed" and c.name in values
+                 for v in (values[c.name] if isinstance(values[c.name], list) else [values[c.name]])
+                 if re.fullmatch(r"[\w\-.: ]{1,40}", str(v))]
+        return {
+            "url": url, "method": method,
+            "form_fields": sorted({c.name for c in controls if c.target}),
+            "submit_fields": [button.name] if button and button.name else [],
+            "values": values,
+            "labels": sorted({*fixed, *([button.label] if button else [])}),
+        }, data
+
+    def keep_form(self, url, method, controls):
+        """
+            Record a form of a page. Returns (form, data a browser would send).
+        """
+        form, data = self.form_as_sent(url, method, controls)
+        record_form(self.forms, form, getattr(self.ctx, "scope", None))
+        return form, data
+
+    def form_address(self, action, method, page_url, domain):
+        """
+            The address a form is sent to, or None for another host. A POST
+            keeps its action's query (/do?act=save), a GET form replaces it.
+        """
+        target = absolute(page_url, action if action and not action.startswith("javascript:") else "")
+        if target is None or urlparse(target).netloc != domain:
+            return None
+        parts = urlparse(target)
+        url = f"{parts.scheme}://{parts.netloc}{parts.path or '/'}"
+        if method == "POST" and parts.query:
+            url += "?" + parts.query
+        return url
 
     def in_scope(self, url):
         """

@@ -10,7 +10,8 @@ log = logging.getLogger(__name__)
 # the field names. Override a specific case with --allow.
 DEFAULT_EXCLUDE = re.compile(
     r"(?i:log[\-_]?out|sign[\-_]?out|logoff|delete|destroy|"
-    r"reset|password|passwd|setup|install|deactivate|unsubscribe)|"
+    # but not /presets, /color-presets or /installments
+    r"(?<!(?<![a-z])p)reset|password|passwd|setup|install(?!ment)|deactivate|unsubscribe)|"
     # whole words, remove_user and removeUser included but not /dropdown
     r"(?<![A-Za-z])(?i:remove|drop)(?![a-z])"
 )
@@ -205,20 +206,25 @@ class Scope:
         text = " ".join(params or [])
         if not text or self._allowed_override(url) or self._allowed_override(text):
             return True
-        if self.default_exclude is not None and _matches(self.default_exclude, text):
-            return False
-        if any(_matches(r, text) for r in self.exclude):
-            return False
-        return True
+        return not self.denies_text(text)
 
     def is_logout(self, url):
         return bool(re.search(r"(?i)(log[\-_]?out|sign[\-_]?out|logoff)", url or ""))
 
-    def denies_fields(self, form):
-        """Whether the denylist matches one of the form's field names."""
-        text = " ".join(form.get("form_fields", []) or [])
+    def denies_text(self, text):
+        """Whether the denylist matches a field name or a button's text."""
         return bool((self.default_exclude is not None and _matches(self.default_exclude, text))
                     or any(_matches(r, text) for r in self.exclude))
+
+    @staticmethod
+    def _form_text(form):
+        # labels: button text and hidden values, for a form the crawler found
+        return " ".join([*(form.get("form_fields") or []), *(form.get("labels") or [])])
+
+    def denies_fields(self, form):
+        """Whether the denylist matches what the form's fields say it does."""
+        text = self._form_text(form)
+        return not self._allowed_override(text) and self.denies_text(text)
 
     def fuzz_allows_form(self, form):
         """
@@ -226,7 +232,7 @@ class Scope:
             gate, the denylist against field names, and --safe.
         """
         url = form.get("url", "") or ""
-        fields_text = " ".join(form.get("form_fields", []) or [])
+        fields_text = self._form_text(form)
 
         # Scope (via the URL gate) first, so --allow cannot re-permit a form
         # whose URL is out of --scope. --allow still re-permits the denylist.
@@ -234,7 +240,8 @@ class Scope:
             return False
         if self._allowed_override(url) or self._allowed_override(fields_text):
             return True
-        # Denylist also applies to the field names (catches new_password etc.)
+        # Denylist also applies to the field names (catches new_password etc.),
+        # to hidden values (action=delete) and to the button ("Delete account")
         if self.denies_fields(form):
             return False
         # --safe: send nothing that can change state (POST, PUT, DELETE...)

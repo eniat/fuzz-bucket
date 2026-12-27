@@ -23,13 +23,6 @@ def test_sqli_diff_ignores_identical_pages():
     assert not detection.detect_sqli_diff(BASE, BASE, payload=None)
 
 
-def test_sqli_diff_boolean_success_failure_divergence():
-    # True page shows a success marker, false page shows a failure marker
-    assert detection.detect_sqli_diff(
-        "your login failed", "welcome back user", is_not_sqli_blind=False
-    )
-
-
 def test_path_traversal_flags_passwd_indicator():
     resp = FakeResponse("root:x:0:0:root:/root:/bin/bash")
     verdict, indicator = detection.detect_path_traversal(resp)

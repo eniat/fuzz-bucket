@@ -25,6 +25,8 @@ def _per_param_urls(full_url, params, endpo, util):
         targets = [p for p in params if p in fuzz_only]
     else:
         targets = [p for p in params if util.is_fuzzable_field(p)]
+    # After a fragment the query would never be sent
+    full_url = full_url.split("#", 1)[0]
     out = []
     for target in targets:
         query = query_string({p: ("FUZZ" if p == target else vals.get(p, "1")) for p in params},
@@ -119,7 +121,7 @@ class EndpointsPhase (FuzzerPhase):
                 log.debug("Endpoint missing URL, skipping: %s", endpo)
                 return []
 
-            params = endpo.get("params", [])
+            params = [] if endpo.get("with_body") else endpo.get("params", [])
             full_url = raw_url if raw_url.startswith("http") else urljoin(base, raw_url)
 
             if self.run_paths and id(endpo) in self.path_endpoints:
@@ -269,16 +271,12 @@ class EndpointsPhase (FuzzerPhase):
 
         ctx.runtime.util.status("\n[+] Starting threaded fuzzing on discovered endpoints... \n")
         sess_pool: Sequence = []
-        try:
-            sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
-                                     desired_tasks=len(endpoints),
-                                     threads_per_sess=cfg["concurrency"]["threads_per_session"],
-                                     max_sess=cfg["concurrency"].get("max_sessions_cap", None),
-                                     pool_headroom=0.25
-                                     )
-            log.debug("Session pool size=%d (phase=endpoints)", len(sess_pool))
-        except Exception:
-            log.debug("Session pool build failed", exc_info=True)
+        sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
+                                 desired_tasks=len(endpoints),
+                                 threads_per_sess=cfg["concurrency"]["threads_per_session"],
+                                 max_sess=cfg["concurrency"].get("max_sessions_cap", None),
+                                 pool_headroom=0.25
+                                 )
 
         # No login, already reported: fuzzing logged-out pages proves nothing
         if session_guard.is_dead():
@@ -297,6 +295,7 @@ class EndpointsPhase (FuzzerPhase):
                         try:
                             resu = future.result()
                         except Exception:
+                            # One broken target must not cost the others
                             log.debug("Endpoint future failed", exc_info=True)
                             runstate.problem("a check crashed on one endpoint (see --log), so it was not fully tested")
                             bar.update()
@@ -308,10 +307,7 @@ class EndpointsPhase (FuzzerPhase):
         finally:
             if sess_pool:
                 for sess in sess_pool:
-                    try:
-                        sess.close()
-                    except Exception:
-                        log.debug("Session close failed", exc_info=True)
+                    sess.close()
                 del sess_pool
 
         return all_vulns

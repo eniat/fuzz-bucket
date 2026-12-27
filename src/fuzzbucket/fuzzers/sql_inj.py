@@ -39,8 +39,7 @@ class InjSQLFuzzer(ResponseSQLiFuzzer):
             return cached
 
         result = self.ctx.base.sqli_baseline(self.session, url, method, list(fields),
-                                             util=self.ctx.util, headers=self.headers,
-                                             values=values, target=target)
+                                             headers=self.headers, values=values, target=target)
         with self._fresh_lock:
             # setdefault: if another thread fetched it first, reuse that one.
             return self._fresh_baselines.setdefault(key, result)

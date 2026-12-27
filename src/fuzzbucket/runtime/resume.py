@@ -14,6 +14,7 @@ import threading
 from urllib.parse import parse_qsl
 
 from . import runstate
+from .private import open_private
 
 
 def _others(pairs, names):
@@ -29,9 +30,16 @@ def _others(pairs, names):
     return sorted([str(name), "" if name in tokens else str(value)] for name, value in pairs if name not in names)
 
 
+def _digest(parts):
+    return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode("utf-8", "ignore")).hexdigest()
+
+
 class Resume:
-    def __init__(self, path):
+    def __init__(self, path, who=None):
         self.path = path
+        # Who the run is to the target: what was tested logged out, or as
+        # another user, is still to do for this one
+        self.who = who
         self.lock = threading.Lock()
         self.done = set()
         if os.path.exists(path):
@@ -40,7 +48,7 @@ class Resume:
         self.loaded = len(self.done)
         # Not readable or writable raises: the run would send everything again,
         # or record nothing, without a word
-        self.fh = open(path, "a", encoding="utf-8")
+        self.fh = open_private(path, "a")
 
     @staticmethod
     def key(method, url, kwargs, meta=None):
@@ -69,13 +77,27 @@ class Resume:
                 names = {point} if isinstance(point, str) else set(point)
                 parts += [_others(pairs, names) for pairs in
                           (parse_qsl(query, keep_blank_values=True), kwargs.get("params"), kwargs.get("data"))]
-        return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode("utf-8", "ignore")).hexdigest()
+        return _digest(parts)
+
+    @staticmethod
+    def point_key(point, *test):
+        """
+            A stable id for one test of an injection point (an active check, or
+            one payload), next to the other parameters of its URL
+        """
+        path, _, query = (point.url or "").partition("?")
+        return _digest(["point", point.method.upper(), path, point.param,
+                        _others(parse_qsl(query, keep_blank_values=True), {point.param}), *test])
+
+    def _line(self, key):
+        return _digest([self.who, key]) if self.who else key
 
     def is_done(self, key):
         with self.lock:
-            return key in self.done
+            return self._line(key) in self.done
 
     def mark(self, key):
+        key = self._line(key)
         with self.lock:
             if key in self.done:
                 return

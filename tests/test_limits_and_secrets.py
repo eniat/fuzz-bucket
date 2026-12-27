@@ -1,5 +1,5 @@
 """
-    Regression tests for the 0.2.5 fixes to the request limits, the retries, the
+    Tests for the request limits, the retries, the
     credentials kept out of reports and logs, and the resume file.
 """
 import json
@@ -113,12 +113,9 @@ def test_reports_leave_out_secrets_in_urls_bodies_and_custom_headers():
 
 
 def test_no_redact_keeps_everything():
-    report.set_redaction(False)
-    try:
-        with engine.activate():
-            assert "url-s3cret" in json.dumps(_evidence(method="GET", url=URL + "?api_key=url-s3cret"))
-    finally:
-        report.set_redaction(True)
+    with engine.activate():
+        report.set_redaction(False)
+        assert "url-s3cret" in json.dumps(_evidence(method="GET", url=URL + "?api_key=url-s3cret"))
 
 
 def test_ordinary_names_are_not_redacted():

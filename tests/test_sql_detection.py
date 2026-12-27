@@ -1,6 +1,8 @@
 """
     Tests for SQL error-signature and blind-timing detection
 """
+import pytest
+
 from fuzzbucket.fuzzers import detection
 
 
@@ -29,19 +31,32 @@ def test_sql_error_handles_empty_body():
 
 
 def test_blind_timing_flags_slow_response():
-    # Well over both the 2x factor and the 700ms threshold
     assert detection.detect_sqli_blind(base_ms=100, test_ms=1200)
+    # A slow page is delayed by as much, not twice as long
+    assert detection.detect_sqli_blind(base_ms=1200, test_ms=2200)
 
 
 def test_blind_timing_ignores_fast_response():
     assert not detection.detect_sqli_blind(base_ms=100, test_ms=150)
 
 
-def test_blind_timing_requires_both_factor_and_threshold():
-    # 2x the baseline, but the absolute delta is far below 700ms.
+def test_blind_timing_needs_the_threshold():
+    # 2x the baseline, but the delay is far below 700ms.
     assert not detection.detect_sqli_blind(base_ms=50, test_ms=110)
 
 
 def test_blind_timing_respects_custom_arguments():
-    assert detection.detect_sqli_blind(base_ms=100, test_ms=250, threshold_ms=100, factor=2.0)
-    assert not detection.detect_sqli_blind(base_ms=100, test_ms=250, threshold_ms=100, factor=3.0)
+    assert detection.detect_sqli_blind(base_ms=100, test_ms=250, threshold_ms=100)
+    assert not detection.detect_sqli_blind(base_ms=100, test_ms=250, threshold_ms=200)
+
+
+@pytest.mark.parametrize("text,is_error", [
+    ("Incorrect syntax near 'x'.", True),
+    ("SQLSTATE[42000]: Syntax error or access violation", True),
+    ("SQLITE_ERROR: near \"x\": syntax error", True),
+    ("ORA-01756: quoted string not properly terminated", True),
+    ("org.postgresql.util.PSQLException: ERROR", True),
+    ("Incorrect syntax in the date field, use dd/mm/yyyy", False),
+])
+def test_sql_error_texts(text, is_error):
+    assert detection.detect_sql_error(text)[0] is is_error

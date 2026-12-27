@@ -5,6 +5,7 @@ from pathlib import Path
 
 from ..core.utility import get_cfg
 from .console import plain
+from .private import open_private
 
 cfg = get_cfg()
 
@@ -32,6 +33,18 @@ class PlainFormatter(logging.Formatter):
         return plain(super().format(record))
 
 
+class _PrivateFile(logging.FileHandler):
+    """The log holds URLs and errors from the target, so only its owner may read it."""
+
+    def _open(self):
+        return open_private(self.baseFilename, self.mode, encoding=self.encoding)
+
+
+class _PrivateRotating(RotatingFileHandler):
+    def _open(self):
+        return open_private(self.baseFilename, self.mode, encoding=self.encoding)
+
+
 def setup_logging (level="INFO", log_file="fuzzbucket.log", to_console=True, json_mode =False, max_bytes=0, back_up_count=1):
     """
         To configure the logging for the fuzzer
@@ -50,8 +63,8 @@ def setup_logging (level="INFO", log_file="fuzzbucket.log", to_console=True, jso
 
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
-        file_handler = (RotatingFileHandler(log_file, max_bytes=max_bytes, backupCount=back_up_count, encoding="utf-8")
-                       if max_bytes else logging.FileHandler(log_file, encoding="utf-8"))
+        file_handler = (_PrivateRotating(log_file, maxBytes=max_bytes, backupCount=back_up_count, encoding="utf-8")
+                       if max_bytes else _PrivateFile(log_file, encoding="utf-8"))
         file_handler.setFormatter(formatter)
         file_handler.setLevel(root.level)
         root.addHandler(file_handler)

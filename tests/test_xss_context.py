@@ -1,6 +1,8 @@
 """
     Tests for context-aware XSS payload selection.
 """
+from types import SimpleNamespace
+
 from fuzzbucket.fuzzers import xss_context as xc
 
 M = "xssprobeMARK"
@@ -73,3 +75,31 @@ def test_breakout_payload_is_detected_as_xss():
     page = '<input value="%s">' % marked  # reflected, breaking out of the attr
     ok, _indicator = detect_xss(page, TOK)
     assert ok
+
+
+# --- context-aware payloads for the generic injection transports -----------
+
+def test_context_probe_builds_breakouts_for_attribute_reflection():
+    token = "CANARY123"
+
+    def send(value):
+        # The probe lands inside a double-quoted attribute value.
+        return SimpleNamespace(text=f'<input value="{value}">')
+
+    payloads = xc.context_payloads_via_probe(send, token)
+    assert payloads, "expected tailored break-out payloads"
+    assert any(token in p for p in payloads)
+
+
+def test_context_probe_empty_when_not_reflected():
+    def send(value):
+        return SimpleNamespace(text="<html>nothing here</html>")
+
+    assert xc.context_payloads_via_probe(send, "CANARY123") == []
+
+
+def test_context_probe_empty_on_failed_request():
+    def send(value):
+        return None
+
+    assert xc.context_payloads_via_probe(send, "CANARY123") == []

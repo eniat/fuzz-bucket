@@ -5,8 +5,10 @@
 import logging
 from urllib.parse import urlparse
 
-from ...runtime import runstate, session_guard
+from ...runtime import engine, runstate, session_guard, throttle
 from .. import targeting
+from ..baseline import no_baseline
+from ..report import build_evidence
 from .active import (
     active_selected,
     guard_points,
@@ -159,10 +161,7 @@ def run_active_checks(app_ctx, args, spec, only_params):
     try:
         findings = run_active_on_points(app_ctx, selected, points)
     finally:
-        try:
-            session.close()
-        except Exception:
-            pass
+        session.close()
     return app_ctx.util.collapse_duplicates(findings)
 
 
@@ -176,12 +175,13 @@ def _request_cookies(spec, session):
     return {k: v for k, v in spec.cookies.items() if k not in held} or None
 
 
-def _targeted_injection_points(app_ctx, args, spec, only_params):
+def _targeted_injection_points(app_ctx, args, spec, only_params, query_only=False):
     """
         Build an InjectionPoint per query/body parameter of a targeted request,
         on a fresh session, logged in under --auth (returned so the caller can
         close it). Each point sets one value and sends the rest of the request
-        intact. No points come back if the login failed.
+        intact. query_only leaves the body fields out. No points come back if
+        the login failed.
     """
     from copy import deepcopy
 
@@ -195,10 +195,10 @@ def _targeted_injection_points(app_ctx, args, spec, only_params):
     json_leaves = []
     body_fields = []
     query_fields = [f for f in spec.query_values.keys() if not only or f in only]
-    if spec.json_body is not None:
+    if spec.json_body is not None and not query_only:
         json_leaves = [p for p in json_leaf_paths(spec.json_body)
                       if not only or json_path_str(p) in only]
-    else:
+    elif not query_only:
         body_fields = [f for f in spec.body_values.keys() if not only or f in only]
     if not (json_leaves or query_fields or body_fields):
         return [], None
@@ -223,6 +223,7 @@ def _targeted_injection_points(app_ctx, args, spec, only_params):
                 "cookies": _request_cookies(spec, session),
                 "timeout": cfg["http"]["timeout_get_seconds"],
                 "allow_redirects": allow_redirects,
+                "csrf_skip": [] if is_query else [field],
             }
             if params:
                 kw["params"] = params
@@ -232,7 +233,7 @@ def _targeted_injection_points(app_ctx, args, spec, only_params):
                 kw["json"] = spec.json_body
             try:
                 return session.request(method, send_url, **kw)
-            except Exception:
+            except throttle.SEND_ERRORS:
                 log.debug("targeted send failed for %s", send_url, exc_info=True)
                 return None
         return send
@@ -248,7 +249,7 @@ def _targeted_injection_points(app_ctx, args, spec, only_params):
                     cookies=_request_cookies(spec, session),
                     timeout=cfg["http"]["timeout_post_seconds"],
                     allow_redirects=allow_redirects)
-            except Exception:
+            except throttle.SEND_ERRORS:
                 log.debug("targeted json send failed for %s", send_url, exc_info=True)
                 return None
         return send
@@ -283,10 +284,7 @@ def run_oob_checks(app_ctx, args, spec, only_params):
     try:
         findings = run_oob_on_points(app_ctx, args, points)
     finally:
-        try:
-            session.close()
-        except Exception:
-            pass
+        session.close()
     return app_ctx.util.collapse_duplicates(findings)
 
 
@@ -329,7 +327,7 @@ def _path_injection_points(spec, path_meta, session, cfg):
                 kw["json"] = body
             try:
                 return session.request(method, url, **kw)
-            except Exception:
+            except throttle.SEND_ERRORS:
                 log.debug("path-param send failed for %s", url, exc_info=True)
                 return None
         return send
@@ -342,6 +340,95 @@ def _path_injection_points(spec, path_meta, session, cfg):
     return points
 
 
+def _fuzz_points(app_ctx, args, points, what, wl_sqli, wl_xss, wl_paths=None):
+    """
+        A SQLi and reflected XSS pass over injection points the phases cannot
+        reach, and path traversal when it is given a wordlist
+    """
+    from uuid import uuid4
+
+    from ...fuzzers import sqli_verify
+    from ...fuzzers._inject_common import analyze_injection, analyze_traversal
+
+    def load(wordlist, *wanted):
+        on = any(getattr(args, name, False) for name in (*wanted, "all"))
+        return app_ctx.util.load_wordlist(wordlist) if on and wordlist else []
+
+    sqli = load(wl_sqli, "fuzz_sqli")
+    xss = load(wl_xss, "xss_params", "xss_forms")
+    paths = load(wl_paths, "fuzz_params")
+    if not (sqli or xss or paths):
+        return []
+
+    app_ctx.util.status(f"[+] {what} checks on {len(points)} parameter(s)")
+    findings = []
+    resume = engine.current().resume
+    for point in points:
+        token = f"XSSCanary-{uuid4().hex[:8]}"
+        tries = [("sqli", raw, raw) for raw in sqli]
+        tries += [("xss", raw, app_ctx.util.canary(raw, token)) for raw in xss]
+        tries += [("traversal", raw, raw) for raw in paths]
+        if resume:
+            tries = [t for t in tries if not resume.is_done(resume.point_key(point, *t[:2]))]
+        if not tries:
+            continue
+
+        base = point.send("1")
+        base_text = (getattr(base, "text", "") or "") if base is not None else ""
+        base_status = getattr(base, "status_code", 0) if base is not None else 0
+        if base is None and (sqli or paths):
+            no_baseline(point.method, point.url)
+
+        pending = []
+        for kind, raw, value in tries:
+            resp = point.send(value)
+            if resp is None:
+                continue
+            if kind == "traversal":
+                found = analyze_traversal(app_ctx, resp, param=point.param, payload=raw, method=point.method,
+                                          baseline={"content": base_text, "status_code": base_status})
+            else:
+                found = analyze_injection(app_ctx, resp, kind=kind, param=point.param, payload=raw,
+                                          method=point.method, token=token, token_b=token.encode(),
+                                          base_text=base_text, base_status=base_status, base_url=point.url)
+            if found:
+                found.evidence = found.evidence or build_evidence(resp)
+                pending.append(found)
+            if resume and resp.status_code not in throttle.BACKOFF_STATUSES:
+                resume.mark(resume.point_key(point, kind, raw))
+        # Anything but a SQL error is re-tested with a plain control value
+        sqli_verify.verify_pending(pending, lambda _f, p=point, bs=base_status: (p.send, bs, p.param))
+        findings += pending
+        runstate.add_findings(pending)
+    return findings
+
+
+def fuzz_query_points(app_ctx, args, spec, only_params, wordlists):
+    """
+        The query parameters of a request that has a body (POST /api?id=1),
+        fuzzed in that same request. The phases would send them as a plain GET.
+    """
+    has_body = spec.json_body is not None or bool(spec.body_values)
+    if not has_body or not spec.query_values:
+        return []
+    fuzzed = [name for name in spec.query_values if not only_params or name in only_params]
+    if fuzzed and getattr(args, "fuzz_sqli_b", False):
+        runstate.problem(f"sqli-blind cannot test the query parameters of a request with a body, so "
+                         f"{', '.join(fuzzed)} was not checked for it")
+
+    wl_paths, wl_xss, wl_sqli = wordlists
+    if not any(getattr(args, name, False) for name in ("all", "fuzz_sqli", "xss_params", "xss_forms", "fuzz_params")):
+        return []
+    points, session = _targeted_injection_points(app_ctx, args, spec, only_params, query_only=True)
+    if not points:
+        return []
+    try:
+        findings = _fuzz_points(app_ctx, args, points, "Query-parameter", wl_sqli, wl_xss, wl_paths)
+    finally:
+        session.close()
+    return app_ctx.util.collapse_duplicates(findings)
+
+
 def run_path_param_checks(app_ctx, args, spec, path_meta, wl_sqli, wl_xss):
     """
         Fuzz OpenAPI path parameters (e.g. the {id} in /users/{id}): the active
@@ -351,11 +438,6 @@ def run_path_param_checks(app_ctx, args, spec, path_meta, wl_sqli, wl_xss):
     """
     if not path_meta or not (path_meta.get("values")):
         return []
-
-    from uuid import uuid4
-
-    from ...fuzzers import sqli_verify
-    from ...fuzzers._inject_common import analyze_injection
 
     only = set(split_params(getattr(args, "param", None)) or [])
     if only:
@@ -382,47 +464,7 @@ def run_path_param_checks(app_ctx, args, spec, path_meta, wl_sqli, wl_xss):
         if getattr(args, "oob_host", None):
             findings += run_oob_on_points(app_ctx, args, points)
 
-        want_sqli = bool(getattr(args, "fuzz_sqli", False) or getattr(args, "all", False))
-        want_xss = bool(getattr(args, "xss_params", False) or getattr(args, "xss_forms", False)
-                        or getattr(args, "all", False))
-        if want_sqli or want_xss:
-            app_ctx.util.status(f"[+] Path-parameter checks on {len(points)} parameter(s)")
-        for point in points:
-            base = point.send("1")
-            base_text = (getattr(base, "text", "") or "") if base is not None else ""
-            base_status = getattr(base, "status_code", 0) if base is not None else 0
-            pending = []
-            if want_sqli:
-                for raw in app_ctx.util.load_wordlist(wl_sqli) if wl_sqli else []:
-                    resp = point.send(raw)
-                    if resp is None:
-                        continue
-                    f = analyze_injection(app_ctx, resp, kind="sqli", param=point.param,
-                                          payload=raw, method=point.method, token="", token_b=b"",
-                                          base_text=base_text, base_status=base_status, base_url=point.url)
-                    if f:
-                        pending.append(f)
-            if want_xss:
-                token = f"XSSCanary-{uuid4().hex[:8]}"
-                token_b = token.encode()
-                for raw in app_ctx.util.load_wordlist(wl_xss) if wl_xss else []:
-                    value = app_ctx.util.canary(raw, token)
-                    resp = point.send(value)
-                    if resp is None:
-                        continue
-                    f = analyze_injection(app_ctx, resp, kind="xss", param=point.param,
-                                          payload=raw, method=point.method, token=token, token_b=token_b,
-                                          base_text=base_text, base_status=base_status, base_url=point.url)
-                    if f:
-                        pending.append(f)
-            # Anything but a SQL error is re-tested with a plain control value
-            sqli_verify.verify_pending(
-                pending, lambda _f, p=point, bs=base_status: (p.send, bs, p.param))
-            findings += pending
-            runstate.add_findings(pending)
+        findings += _fuzz_points(app_ctx, args, points, "Path-parameter", wl_sqli, wl_xss)
     finally:
-        try:
-            session.close()
-        except Exception:
-            pass
+        session.close()
     return app_ctx.util.collapse_duplicates(findings)

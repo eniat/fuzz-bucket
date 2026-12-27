@@ -69,3 +69,13 @@ def test_dry_run_shows_scope_and_budget(site, capsys):
     assert "only /item" in out
     assert "--safe" in out
     assert "at most 50 requests" in out
+
+
+def test_dry_run_exits_2_when_the_scan_would_not_start(site, capsys):
+    for argv in ([f"{site.url}/reset?id=1"], [f"{site.url}/a?new_password=1"],
+                 [f"{site.url}/a?id=1", "--scope", "http://other.test"],
+                 [f"{site.url}/reset", "--use-crawler", "-m", "static"],
+                 [f"{site.url}/a", "--data", "q=1", "--safe"]):
+        code, out = _run([*argv, "--checks", "xss"], capsys)
+        assert code == 2 and "would not start" in out
+    assert site.hits == 0

@@ -12,8 +12,9 @@
     no quote, digit, space or keyword). If the control gets the same reaction,
     it is input handling, not SQL, and the finding drops to tentative. If only
     the SQL payloads trigger it, it stays firm. A changed page is confirmed only
-    when the same payload with a false condition gives a different page. A real
-    SQL error signature is never touched by this module.
+    when the same payload with a false condition gives a different page, also
+    when both are made of the same characters. A real SQL error signature is
+    never touched by this module.
 """
 
 import logging
@@ -21,6 +22,7 @@ import random
 import re
 import string
 
+from ..runtime import runstate
 from . import detection
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,9 @@ log = logging.getLogger(__name__)
 # Marker set on a finding that still needs verifying: "server_error", "status_change" or "content_diff"
 _PENDING = "_sqli_verify"
 _OBSERVED = "_sqli_observed_status"
+
+# 1=1, 2>3 or '1'='1
+_COMPARISON = re.compile(r"(?<!\d)\d+(['\"]?)\s*[=<>]\s*(['\"]?)\d+(?!\d)")
 
 # Payloads re-tested per parameter before a content difference is given up on
 MAX_CONTENT_CHECKS = 6
@@ -77,9 +82,20 @@ def verify_server_error(send, base_status, base_value="1", rng=None):
     ctrl = _status(send(control_value(rng)))
     if ctrl is None:
         return "tentative", "server_error (unverified: control request failed)"
+
     if ctrl < 500:
-        return "firm", ("server_error (SQL payloads cause a 5xx; a plain non-SQL "
-                        "value returned %d)" % ctrl)
+        # A plain letters-only value is fine and only the SQL payloads 5xx. That
+        # alone is not proof: a template, shell or XML layer chokes on quotes
+        # too. Confirm with the quote-balance test: in SQL an unbalanced quote
+        # breaks the query while a balanced (escaped) one does not, but a parser
+        # that just rejects any quote errors on both.
+        one = _status(send("%s'" % base_value))
+        two = _status(send("%s''" % base_value))
+        if one is not None and two is not None and one >= 500 and two < 500:
+            return "firm", ("server_error (string context: an unbalanced quote errors, "
+                            "a balanced one does not)")
+        return "tentative", ("server_error (SQL payloads 5xx but a plain value returned "
+                             "%d and no SQL-specific check confirmed it)" % ctrl)
 
     # The plain value crashes too. Either the input is parsed as a number (an
     # int() crash), or it is a numeric SQL context with errors hidden. Only SQL
@@ -133,6 +149,49 @@ def _false_twin(payload):
     return twin if twin != text else None
 
 
+def reworded(payload, truth):
+    """
+        The payload with its comparison (1=1, 2>3, '1'='1) swapped for one that
+        is true or false, but made of the same characters either way. Only SQL
+        tells the two apart: a word search finds the same words in both, and a
+        filter on the text blocks both. None when there is no comparison.
+    """
+    def swap(m):
+        close, open_ = m.group(1), m.group(2)
+        if close or open_:
+            return f"1{close}<{open_}2" if truth else f"2{close}<{open_}1"
+        return "5=7-2" if truth else "7=5-2"
+
+    text, swapped = _COMPARISON.subn(swap, str(payload or ""), count=1)
+    return text if swapped else None
+
+
+def _broken(payload):
+    """
+        The payload with a syntax error added, so a database rejects it while
+        a filter that looks for words or quotes still sees all of them.
+    """
+    text = str(payload or "")
+    quote = re.search(r"['\"]", text)
+    at = quote.end() if quote else 0
+    return text[:at] + ")(" + text[at:]
+
+
+def _verify_without_condition(send, payload, hit, plain, rng=None):
+    """A payload with nothing to make false, such as a lone quote or a UNION."""
+    broken = send(_broken(payload))
+    if broken is not None and _unlike(hit, broken):
+        return "firm", "detected_sql_content (neither a plain value nor broken SQL changes the page this way)"
+    # With hidden errors the page changes because the query broke. A doubled
+    # quote mends it, a filter on quotes blocks that too.
+    value = control_value(rng)
+    one, two = send(value + "'"), send(value + "''")
+    if one is not None and two is not None and _unlike(one, two) and not _unlike(plain, two):
+        return "firm", "detected_sql_content (an unbalanced quote changes the page, a balanced one does not)"
+    return "tentative", ("content_change_not_sql (broken SQL gives the same page: "
+                         "a filter or block page, not SQL)")
+
+
 def verify_content_diff(send, payload, rng=None):
     """
         A payload changed the page itself. Returns (confidence, indicator).
@@ -147,13 +206,23 @@ def verify_content_diff(send, payload, rng=None):
         return "tentative", ("content_change_not_sql (a plain non-SQL value gives the "
                              "same page: input handling, not SQL)")
     twin = _false_twin(payload)
-    other = send(twin) if twin else None
+    if twin is None:
+        return _verify_without_condition(send, payload, hit, plain, rng)
+
+    other = send(twin)
     if other is None:
-        return "firm", "detected_sql_content (a plain value does not change the page this way)"
-    if _unlike(hit, other):
+        return "tentative", "content_change (unverified: control request failed)"
+    if not _unlike(hit, other):
+        return "tentative", ("content_change_not_sql (a false condition gives the same page: "
+                             "a filter or block page, not SQL)")
+    # 1=1 and 1=2 are also different words, and a filter may only know 1=1
+    true, false = send(reworded(payload, True)), send(reworded(payload, False))
+    if true is None or false is None:
+        return "tentative", "content_change (unverified: control request failed)"
+    if _unlike(true, false):
         return "confirmed", "detected_sql_content (a true and a false condition give different pages)"
-    return "tentative", ("content_change_not_sql (a false condition gives the same page: "
-                         "a filter or block page, not SQL)")
+    return "tentative", ("content_change_not_sql (a true and a false condition with the same "
+                         "characters give the same page: a search or a filter, not SQL)")
 
 
 _RANK = {"confirmed": 0, "firm": 1, "tentative": 2}
@@ -179,6 +248,19 @@ def _best_content_verdict(finding, send, key, cache, rng=None):
     return min(tried.values(), key=lambda v: _RANK[v[0]], default=("tentative", "content_change (unverified)"))
 
 
+def _verdict(finding, kind, send, base_status, key, observed, cache, rng=None):
+    """(confidence, indicator) for one pending finding, cached per signal."""
+    if kind == "content_diff":
+        return _best_content_verdict(finding, send, key, cache, rng)
+    ck = (key, kind, observed)
+    if ck not in cache:
+        if kind == "server_error":
+            cache[ck] = verify_server_error(send, base_status, rng=rng)
+        else:
+            cache[ck] = verify_status_change(send, base_status, observed, rng=rng)
+    return cache[ck]
+
+
 def verify_pending(findings, make_send, rng=None):
     """
         Verify every finding flagged by mark(). make_send(finding) returns
@@ -191,36 +273,20 @@ def verify_pending(findings, make_send, rng=None):
         kind = pending(f)
         if not kind:
             continue
-        made = None
-        try:
-            made = make_send(f)
-        except Exception:
-            log.debug("make_send failed for %s", getattr(f, "url", ""), exc_info=True)
+        made = make_send(f)
         if not made:
             f.confidence, f.indicator = "tentative", "%s (unverified)" % kind
             clear(f)
             continue
         send, base_status, key = made
         observed = getattr(f, _OBSERVED, None) or getattr(f, "status_code", None)
-        ck = (key, kind, observed)
-        if kind == "content_diff":
-            try:
-                f.confidence, f.indicator = _best_content_verdict(f, send, key, cache, rng)
-            except Exception:
-                log.debug("SQLi verification crashed", exc_info=True)
-                f.confidence, f.indicator = "tentative", "%s (unverified)" % kind
-            clear(f)
-            continue
-        if ck not in cache:
-            try:
-                if kind == "server_error":
-                    cache[ck] = verify_server_error(send, base_status, rng=rng)
-                else:
-                    cache[ck] = verify_status_change(send, base_status, observed, rng=rng)
-            except Exception:
-                log.debug("SQLi verification crashed", exc_info=True)
-                cache[ck] = ("tentative", "%s (unverified)" % kind)
-        f.confidence, f.indicator = cache[ck]
+        try:
+            f.confidence, f.indicator = _verdict(f, kind, send, base_status, key, observed, cache, rng)
+        except Exception:
+            # The finding is real enough to keep, only unproven
+            log.debug("SQLi verification crashed", exc_info=True)
+            runstate.problem("a SQLi finding could not be verified (see --log), so it is reported as tentative")
+            f.confidence, f.indicator = "tentative", "%s (unverified)" % kind
         clear(f)
         log.debug("SQLi %s on %s param=%s -> %s", kind, f.url, f.param, f.confidence)
     return findings

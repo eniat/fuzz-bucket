@@ -128,3 +128,12 @@ def test_denylist_covers_more_state_changing_verbs():
 def test_ordinary_button_names_do_not_block_a_form():
     form = {"url": "http://t/search", "method": "POST", "form_fields": ["q", "cancel"]}
     assert Scope().fuzz_allows_form(form)
+
+
+def test_denylist_words_inside_ordinary_words_are_testable():
+    s = Scope()
+    for ok in ("/presets", "/color-presets?id=1", "/installments/3"):
+        assert s.allows_url(f"http://t.test{ok}"), ok
+    for blocked in ("/reset", "/reset_password", "/resetPassword", "/account/passwordreset", "/user-reset",
+                    "/install", "/installer", "/install.php", "/uninstall", "/setup", "/api/v1/hardreset"):
+        assert not s.allows_url(f"http://t.test{blocked}"), blocked

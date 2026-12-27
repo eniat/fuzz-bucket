@@ -8,6 +8,8 @@ http:
   timeout_page_seconds: 15            # browser page load; Chrome's own default is 5 minutes
   crawl_get: 5
   crawl_post: 5
+  max_response_mb: 10                 # a longer response is cut off here and reported
+  max_body_seconds: 60                # and so is one that still trickles in after this long
   redirects:
     baseline_get: true
     baseline_post: true
@@ -19,7 +21,6 @@ http:
 concurrency:
   max_workers: 10
   batch_workers: 5          # cap per-fuzzer request concurrency so nested pools stay bounded
-  path_workers_recursive: 5
   threads_per_session: 2
   max_sessions_cap: 12
 
@@ -73,16 +74,19 @@ path_traversal:
   # Contents of a known file: the traversal worked
   indicators:
     - "root:x:0:0"
+    - "[boot loader]"
+    - "; for 16-bit app support"
+    - "multi(0)disk(0)rdisk(0)"
+  # Contents a normal page can have too: two of them prove it, one is a lead
+  weak_indicators:
     - "daemon:x"
     - "bin:x"
     - "/bin/bash"
-    - "[boot loader]"
     - "[extensions]"
     - "[fonts]"
     - "[mci extensions]"
-    - "; for 16-bit app support"
-    - "multi(0)disk(0)rdisk(0)"
     - "linux version"
+    - "smp"
   # Error texts and source fragments: the path reached a file call, or the page
   # just talks about files. Reported as tentative leads only.
   error_indicators:
@@ -126,7 +130,19 @@ sqli:
     - "warning: mysql"
     - "odbc sql server driver"
     - "quoted string not properly terminated"
-    - "incorrect syntax"
+    - "incorrect syntax near"
+    - "syntax error in query expression"
+    - "sqlstate["
+    - "sqlite_error"
+    - "sqlite3::"
+    - "sqlite3.operationalerror"
+    - "warning: pg_"
+    - "warning: sqlite3"
+    - "psqlexception"
+    - "psycopg2.errors"
+    - "ora-00933"
+    - "ora-00936"
+    - "ora-01756"
   blind_markers:
     - "sleep("
     - "benchmark("
@@ -136,17 +152,14 @@ sqli:
     - "dbms_pipe.receive_message"
   max_samples_per_group: 3
   timing_threshold_ms: 700
-  blind_timing_factor: 2.0
   blind_time: 1
   timeout_blind: 120
   timing_baseline_probes: 3
   timing_payload_trials: 2
-  timing_confirm_probes: 2
-  plain_preprobe_min_delta: 1
+  timing_confirm_probes: 2      # tries per delay (none, blind_time and 3x that) to confirm a hit
   confirm_min_size_delta: 200
   confirm_min_size_ratio: 0.3   # size delta must also be this fraction of the baseline
-  # Boolean-blind: on top of the success/failure keyword divergence, a
-  # true/false pair must also differ in HTTP status, or by at least this many
+  # Boolean-blind: a true/false pair must differ in HTTP status, or by at least this many
   # bytes AND this fraction of the larger page. The old 1-byte floor was
   # "extremely permissive" and let a noisy page that merely drifts a few bytes
   # read as a hit; the ratio also rejects small drift on a large dynamic page.
@@ -164,21 +177,6 @@ sqli:
     - "') AND ({cond})-- "
     - ") AND ({cond})-- "
     - "' or {cond};#"
-  boolean_success_keywords:
-    - "exists"
-    - "found"
-    - "valid"
-    - "success"
-    - "match"
-    - "logged in"
-    - "welcome"
-  boolean_failure_keywords:
-    - "missing"
-    - "not found"
-    - "invalid"
-    - "no results"
-    - "failed"
-    - "does not exist"
 
 active:
   # Blind command-injection timing: sleep this many seconds on the first probe

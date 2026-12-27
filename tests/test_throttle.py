@@ -250,3 +250,33 @@ def test_operation_headers_never_replace_the_operators_own():
     assert sess.cookies.get("lang") == "en"
     throttle.configure(_cfg())
     assert "X-Tenant" not in throttle.build_session().headers
+
+
+def test_retry_after_holds_back_every_thread(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(throttle.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(throttle.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    for interval in (0.0, 0.1):
+        rl = throttle.RateLimiter(min_interval=interval)
+        rl.acquire("h")
+        rl.penalise("h", 5, pause=True)
+        told = now[0]
+        rl.acquire("h")
+        assert now[0] - told >= 5
+        rl.acquire("other")         # another host is not held back
+        assert now[0] - told < 5.5
+
+
+def test_a_thread_already_waiting_still_honours_a_new_pause(monkeypatch):
+    now, rl = [0.0], throttle.RateLimiter(min_interval=1.0)
+    monkeypatch.setattr(throttle.time, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        if now[0] == 0.0:
+            rl.penalise("h", 10, pause=True)        # told by another thread meanwhile
+        now[0] += seconds
+
+    monkeypatch.setattr(throttle.time, "sleep", sleep)
+    rl.acquire("h")
+    rl.acquire("h")
+    assert now[0] >= 10

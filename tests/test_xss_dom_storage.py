@@ -5,14 +5,20 @@
     reflects it HTML-escaped (serialised the way Chrome does, quotes restored).
 """
 import re
+import threading
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
+from selenium.common.exceptions import (
+    UnexpectedAlertPresentException,
+    WebDriverException,
+)
 
 from fuzzbucket.core import probes
 from fuzzbucket.fuzzers import detection
 from fuzzbucket.fuzzers.xss_dom import _STORAGE_PROOF_JS, DomXSSFuzzer
+from fuzzbucket.runtime import browser, engine, runstate
 
 
 class _FakeDriver:
@@ -26,7 +32,7 @@ class _FakeDriver:
         u = urlparse(url)
         value = unquote((parse_qs(u.query).get("q") or [""])[0]) or unquote(u.fragment or "")
         self.flag = ""
-        if u.path == "/vuln" and value:
+        if u.path.endswith("/vuln") and value:
             # the injected script runs
             m = re.search(r"__XSS_CANARY__\s*=\s*[\"']([^\"']+)", value)
             if m:
@@ -57,7 +63,7 @@ class _FakeDriver:
         pass
 
 
-def _run(monkeypatch, paths, driver):
+def _run(monkeypatch, paths, driver, **options):
     browser = SimpleNamespace(driver=driver, close=lambda: None)
     monkeypatch.setattr("fuzzbucket.runtime.browser.start_browser", lambda *a, **k: browser)
     ctx = SimpleNamespace(
@@ -66,7 +72,8 @@ def _run(monkeypatch, paths, driver):
         util=SimpleNamespace(status=lambda *a, **k: None),
         auth=None,
     )
-    fz = DomXSSFuzzer(base_url="http://bench.local/", ctx=ctx)
+    fz = DomXSSFuzzer(base_url="http://bench.local/", ctx=ctx, **options)
+    fz.cfg["xss"]["dom_delay_seconds"] = 0
     eps = [{"url": "http://bench.local" + p, "params": ["q"]} for p in paths]
     return fz.run({"endpoints": eps, "forms": []})
 
@@ -100,3 +107,72 @@ def test_dom_xss_is_confirmed_only_when_a_script_ran(monkeypatch, indicator, tie
     monkeypatch.setattr(DomXSSFuzzer, "_fired", lambda self, driver, tok: indicator)
     found = _run(monkeypatch, ["/vuln"], _FakeDriver())
     assert found and {f.confidence for f in found} == {tier}
+
+
+# --- pages that were not tested, and what the report shows ----------------------
+
+class _DyingDriver(_FakeDriver):
+    """Chrome that fails on some page loads, and may never come back"""
+    def __init__(self, fails, dies=False):
+        super().__init__()
+        self.fails, self.dies, self.loads, self.dead = fails, dies, 0, False
+
+    @property
+    def current_url(self):
+        if self.dead:
+            raise WebDriverException("disconnected")
+        return "http://bench.local/"
+
+    def get(self, url):
+        self.loads += 1
+        if self.loads in self.fails or self.dead:
+            self.dead = self.dies
+            raise WebDriverException("unknown error")
+        super().get(url)
+
+
+@pytest.fixture
+def problems():
+    with engine.activate():
+        yield runstate.problems
+
+
+def test_chrome_dying_is_a_problem_and_ends_the_check(monkeypatch, problems):
+    driver = _DyingDriver({4}, dies=True)
+    _run(monkeypatch, ["/safe", "/other"], driver)
+    assert driver.loads == 4
+    assert any("Chrome stopped" in why and "not tested" in why for why in problems())
+
+
+def test_an_open_dialog_is_not_a_dead_chrome():
+    class Page:
+        @property
+        def current_url(self):
+            raise UnexpectedAlertPresentException("alert open")
+
+    assert browser.is_alive(Page())
+
+
+def test_a_page_that_fails_to_load_is_a_problem_but_the_rest_is_tested(monkeypatch, problems):
+    driver = _DyingDriver({2, 3})
+    found = _run(monkeypatch, ["/safe", "/vuln"], driver)
+    assert found and driver.loads > 10
+    assert any(why.startswith("2 of ") for why in problems())
+
+
+def test_bail_on_hit_goes_on_with_the_next_page(monkeypatch):
+    found = _run(monkeypatch, ["/vuln", "/vuln?page=2", "/safe"], _FakeDriver(), bail_event=threading.Event())
+    one = len(found)
+    both = {urlparse(f.url).path for f in _run(monkeypatch, ["/vuln", "/sub/../vuln"], _FakeDriver(),
+                                               bail_event=threading.Event())}
+    assert one == 1 and both == {"/vuln", "/sub/../vuln"}
+
+
+def test_dom_evidence_leaves_secrets_out(monkeypatch):
+    class Page(_FakeDriver):
+        def get(self, url):
+            super().get(url)
+            self.page_source += '<input type="hidden" name="csrf_token" value="s3cret-token">'
+
+    found = _run(monkeypatch, ["/vuln?api_key=s3cret-key"], Page())
+    assert found and "s3cret" not in str(found[0].evidence)
