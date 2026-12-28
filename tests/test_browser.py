@@ -33,6 +33,9 @@ class _FakeChrome:
     def set_page_load_timeout(self, seconds):
         self.page_timeout = seconds
 
+    def get_log(self, kind):
+        return []
+
     def quit(self):
         self.quit_called = True
 

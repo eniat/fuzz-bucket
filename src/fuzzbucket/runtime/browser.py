@@ -153,6 +153,7 @@ class Browser:
         self.without: set[str] = set()      # other hosts a page wanted a script from
         self.blocked: set[str] = set()      # scripts of the target the denylist or --scope keeps out
         self.unopened: set[str] = set()     # and pages to test
+        self.wanted: set[str] = set()       # other hosts a page wanted anything from
         self.status = status
         self.proxy = proxy
         self.headers = headers
@@ -167,8 +168,11 @@ class Browser:
         for entry in self.driver.get_log("performance"):
             event = json.loads(entry["message"])["message"]
             params = event.get("params") or {}
-            if event["method"] == "Network.requestWillBeSent" and params.get("type") in ("Document", "Script"):
-                asked.append((params["requestId"], params["type"], params["request"]["url"]))
+            if event["method"] == "Network.requestWillBeSent":
+                url = params["request"]["url"]
+                self.wanted.add((urlsplit(url).hostname or "").lower())
+                if params.get("type") in ("Document", "Script"):
+                    asked.append((params["requestId"], params["type"], url))
             elif event["method"] == "Network.loadingFailed" and params.get("blockedReason") == "inspector":
                 stopped.add(params["requestId"])        # one of deny_patterns()
         # A script that redirects is missing for the sake of where it went
@@ -208,6 +212,7 @@ class Browser:
             self.headers.close()
         try:
             if self.driver is not None:
+                self.forget()       # what the last page wanted still counts
                 self.driver.quit()
         except BROWSER_ERRORS:
             log.debug("driver.quit() failed", exc_info=True)
@@ -231,7 +236,10 @@ class Browser:
         if self.unopened:
             runstate.problem(f"{self.purpose} could not open {_some(self.unopened)}, which the denylist or --scope "
                              "blocks")
-        new = {host for host in self.proxy.refused - self.without if runstate.once(f"browser-host:{host}")}
+        # Chrome calls hosts of its own too (updates, accounts.google.com). They
+        # are refused as well, but no page asked for them.
+        new = {host for host in (self.proxy.refused & self.wanted) - self.without
+               if runstate.once(f"browser-host:{host}")}
         if new:
             self.status(f"[*] The browser stays on the target, so it loaded nothing from {_some(new)}. "
                         "If the pages need it to work, add --browser-host HOST.")

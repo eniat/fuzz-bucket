@@ -9,6 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from fuzzbucket.core.scope import Scope
+from fuzzbucket.runtime import runstate
+from fuzzbucket.runtime.browser import Browser
 from fuzzbucket.runtime.browser_proxy import BrowserProxy
 from offline import run_cli
 
@@ -60,6 +62,46 @@ def test_a_browser_host_never_gets_the_headers(scope):
     proxy = BrowserProxy(scope=scope)
     try:
         assert proxy.is_target("https://target.example/") and not proxy.is_target("https://cdn.example/lib.js")
+    finally:
+        proxy.close()
+
+
+class _Driver:
+    """A Chrome that opened one page with an image of cdn.example"""
+
+    def get_log(self, kind):
+        event = {"method": "Network.requestWillBeSent", "params": {
+            "requestId": "1", "type": "Image", "request": {"url": "http://cdn.example/a.png"}}}
+        return [{"message": json.dumps({"message": event})}]
+
+    def quit(self):
+        pass
+
+
+def test_the_hosts_chrome_calls_itself_are_not_blamed_on_the_page():
+    runstate.reset()
+    said = []
+    browser = Browser(_Driver(), BrowserProxy(scope=_scope()), status=said.append)
+    for url in ("http://cdn.example/a.png", "https://accounts.google.com/", "https://update.googleapis.com/"):
+        assert not browser.proxy._allowed(url)
+    browser.close()
+    assert len(said) == 1 and "loaded nothing from cdn.example. " in said[0]
+
+
+def test_a_connection_chrome_drops_prints_no_traceback(capfd):
+    proxy = BrowserProxy(scope=_scope())
+    try:
+        for error in (ConnectionResetError, BrokenPipeError):
+            try:
+                raise error
+            except OSError:
+                proxy.server.handle_error(None, ("127.0.0.1", 1))
+        assert capfd.readouterr().err == ""
+        try:
+            raise KeyError("a bug")
+        except KeyError:
+            proxy.server.handle_error(None, ("127.0.0.1", 1))
+        assert "a bug" in capfd.readouterr().err
     finally:
         proxy.close()
 

@@ -4,6 +4,7 @@ import logging
 import os
 import select
 import socket
+import sys
 import threading
 import time
 from base64 import b64encode
@@ -72,6 +73,13 @@ class _LocalServer(ThreadingHTTPServer):
             return True
         log.warning("browser proxy: refused a connection from user id %s", uid)
         return False
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """Chrome drops connections all the time, which is no error to print."""
+        if isinstance(sys.exc_info()[1], OSError):
+            log.debug("browser proxy: Chrome dropped a connection", exc_info=True)
+        else:
+            super().handle_error(request, client_address)
 
 
 class BrowserProxy:

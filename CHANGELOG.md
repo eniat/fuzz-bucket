@@ -117,6 +117,8 @@ had no flag.
   whatever its method. Only a GET without a body is taken now.
 - When an upstream `--proxy` refused a browser tunnel, the connection to it was
   left open.
+- Chrome dropping a connection during a browser check no longer prints a Python
+  traceback.
 
 ### CI
 - The tests ran only with Selenium installed: without it one file failed to
