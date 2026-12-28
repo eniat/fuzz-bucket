@@ -1,5 +1,6 @@
 import logging
 import re
+from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 log = logging.getLogger(__name__)
@@ -31,8 +32,8 @@ class ScopeError(ValueError):
     """
 
 
-def _remove_dot_segments(path):
-    out = []
+def _remove_dot_segments(path: str) -> str:
+    out: list[str] = []
     for seg in path.split("/"):
         if seg == "..":
             if len(out) > 1:
@@ -45,7 +46,7 @@ def _remove_dot_segments(path):
     return res or "/"
 
 
-def canonical(url):
+def canonical(url: str) -> str:
     """
         The URL as it will actually be requested: requests/urllib3 resolve
         '.' and '..' path segments before sending, so /about/../../etc/passwd
@@ -53,7 +54,7 @@ def canonical(url):
         plain dot and a backslash ends the host name, so both are read that way.
     """
     try:
-        head = re.match(r"[^?#]*", url or "").group()
+        head = re.split(r"[?#]", url or "", maxsplit=1)[0]
         url = head.replace("\\", "/") + (url or "")[len(head):]
         parts = urlsplit(url)
         path = re.sub("%2e", ".", parts.path, flags=re.I)
@@ -64,7 +65,7 @@ def canonical(url):
         return url or ""
 
 
-def _without_host(url):
+def _without_host(url: str) -> tuple[str, str]:
     """
         (path, path?query) of a URL, so reset.example.com or setup.lan as a
         host name does not put a whole target on the denylist.
@@ -76,7 +77,7 @@ def _without_host(url):
         return url or "", url or ""
 
 
-def _decoded(text):
+def _decoded(text: str) -> str:
     """
         The text with percent-encoding undone, repeated for double encoding:
         the server reads /%6cogout as /logout, so the denylist must too.
@@ -89,7 +90,7 @@ def _decoded(text):
     return text
 
 
-def _matches(pattern, text):
+def _matches(pattern: re.Pattern[str], text: str) -> bool:
     """Whether a denylist pattern is in the text, as written or decoded."""
     return bool(pattern.search(text) or pattern.search(_decoded(text)))
 
@@ -108,16 +109,19 @@ class Scope:
                    a targeted POST/PUT/PATCH/DELETE) unless --allow-ed.
     """
 
-    def __init__(self, scope=None, exclude=None, allow=None, safe=False, use_default_exclude=True):
+    def __init__(self, scope: list[str] | None = None, exclude: list[str] | None = None,
+                 allow: list[str] | None = None, safe: bool = False, use_default_exclude: bool = True) -> None:
         self.scope = self._compile(scope, "--scope")
         self.exclude = self._compile(exclude, "--exclude")
         self.allow = self._compile(allow, "--allow")
         self.safe = bool(safe)
         self.target_host = ""   # set by the controller, the host of the start URL
+        self.browser_hosts: set[str] = set()    # --browser-host, only the browser may load from these
+        self.page_host = ""     # the host of the OpenAPI operation being tested, when there is one
         self.default_exclude = DEFAULT_EXCLUDE if use_default_exclude else None
 
     @staticmethod
-    def _compile(patterns, flag="--scope"):
+    def _compile(patterns: list[str] | None, flag: str = "--scope") -> list[re.Pattern[str]]:
         out = []
         for p in (patterns or []):
             try:
@@ -126,10 +130,10 @@ class Scope:
                 raise ScopeError(f"invalid {flag} regex {p!r}: {e}") from None
         return out
 
-    def _allowed_override(self, text):
+    def _allowed_override(self, text: str) -> bool:
         return any(r.search(text) for r in self.allow)
 
-    def _scope_match(self, url, host_only=False):
+    def _scope_match(self, url: str, host_only: bool = False) -> bool:
         """
             Whether a --scope pattern covers this URL. The query string is left
             out, so /go?next=/about does not satisfy --scope /about. On a host
@@ -166,11 +170,11 @@ class Scope:
                     return True
         return False
 
-    def names_host(self, url):
+    def names_host(self, url: str) -> bool:
         """Whether a --scope pattern names this URL's host, not only a path."""
         return self._scope_match(canonical(url or ""), host_only=True)
 
-    def allows_url(self, url):
+    def allows_url(self, url: str) -> bool:
         """
             Whether this URL may be touched at all (crawl or fuzz).
 
@@ -182,20 +186,44 @@ class Scope:
         url = canonical(url or "")
         if self.scope and not self._scope_match(url):
             return False
+        return self._denylist_allows(url)
+
+    @property
+    def browser_home(self) -> str:
+        """The host the browser stays on. A spec can name another than its own."""
+        return self.page_host or self.target_host
+
+    def browser_allows(self, url: str) -> bool:
+        """
+            allows_url for Chrome, which also loads whatever a page names: the
+            scripts, images and frames of other hosts. Without a --scope only
+            the target counts, and a --browser-host always does. The target
+            itself is held to --scope, a --browser-host does not widen that.
+        """
+        host, home = (urlsplit(url).hostname or "").lower(), self.browser_home
+        if host in self.browser_hosts and host != home:
+            return self._denylist_allows(canonical(url))
+        if not self.scope and home and host != home:
+            return False
+        return self.allows_url(url)
+
+    def _denylist_allows(self, url: str) -> bool:
         if self._allowed_override(url):
             return True
         if self.default_exclude is not None:
             path, rest = _without_host(url)
             if _matches(self.default_exclude, rest) or _matches(_PATH_VERBS, path):
                 return False
-        if any(_matches(r, url) for r in self.exclude):
-            return False
-        return True
+        return not self.excluded(url)
+
+    def excluded(self, url: str) -> bool:
+        """Whether an --exclude of the operator names this URL."""
+        return any(_matches(r, url) for r in self.exclude)
 
     # The crawler shares the URL gate
     crawl_allows = allows_url
 
-    def fuzz_allows_endpoint(self, url, params=None):
+    def fuzz_allows_endpoint(self, url: str, params: list[str] | None = None) -> bool:
         """
             Whether an endpoint may be fuzzed: the URL gate, plus the denylist
             applied to its parameter names (an endpoint taking new_password or
@@ -208,25 +236,25 @@ class Scope:
             return True
         return not self.denies_text(text)
 
-    def is_logout(self, url):
+    def is_logout(self, url: str) -> bool:
         return bool(re.search(r"(?i)(log[\-_]?out|sign[\-_]?out|logoff)", url or ""))
 
-    def denies_text(self, text):
+    def denies_text(self, text: str) -> bool:
         """Whether the denylist matches a field name or a button's text."""
         return bool((self.default_exclude is not None and _matches(self.default_exclude, text))
                     or any(_matches(r, text) for r in self.exclude))
 
     @staticmethod
-    def _form_text(form):
+    def _form_text(form: dict[str, Any]) -> str:
         # labels: button text and hidden values, for a form the crawler found
         return " ".join([*(form.get("form_fields") or []), *(form.get("labels") or [])])
 
-    def denies_fields(self, form):
+    def denies_fields(self, form: dict[str, Any]) -> bool:
         """Whether the denylist matches what the form's fields say it does."""
         text = self._form_text(form)
         return not self._allowed_override(text) and self.denies_text(text)
 
-    def fuzz_allows_form(self, form):
+    def fuzz_allows_form(self, form: dict[str, Any]) -> bool:
         """
             Whether a discovered form may be submitted/fuzzed. Honours the URL
             gate, the denylist against field names, and --safe.

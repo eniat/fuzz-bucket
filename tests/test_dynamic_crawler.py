@@ -104,6 +104,12 @@ class _Browser:
         self.driver = _Driver()
         self.closed = False
 
+    def forget(self):
+        pass
+
+    def note_blocked(self, page):
+        pass
+
     def close(self):
         self.closed = True
 

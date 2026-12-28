@@ -171,11 +171,11 @@ def test_server_error_is_firm_only_with_sql_specific_evidence(monkeypatch, tmp_p
 # --- 8: the refresh never overwrites the field being fuzzed ------------------
 
 def test_csrf_skip_keeps_the_fuzzed_field_but_refreshes_the_others(monkeypatch, tmp_path):
-    from fuzzbucket.runtime import engine, throttle
+    from fuzzbucket.runtime import engine, sessions
     from offline import install
     with engine.activate():
         sent = install(monkeypatch, lambda r: (200, {}, '<input name="csrf" value="FRESH">'))
-        s = throttle.build_session()
+        s = sessions.build_session()
         s.post("http://t.test/x", data={"csrf": "payload9", "q": "a"}, csrf_skip=["csrf"])
         s.post("http://t.test/x", data={"csrf": "STALE", "q": "a"})
     posts = [form(r) for r in sent if r.method == "POST"]

@@ -66,6 +66,19 @@ jobs:
       - name: Run tests with coverage floor
         run: pytest -q --cov --cov-report=term
 
+  test-without-browser:
+    # The base install has no Selenium, and must work without it
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install package and test dependencies
+        run: pip install -e ".[dev]"
+      - name: Run tests
+        run: pytest -q
+
   version:
     # A tag must match the single version source, so a release can never
     # report a different version from the one it was tagged as.
@@ -86,7 +99,7 @@ jobs:
   release:
     # A pushed tag becomes a GitHub release, once every other job has passed
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [lint, types, audit, test, version]
+    needs: [lint, types, audit, test, test-without-browser, version]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -97,7 +110,7 @@ jobs:
           python-version: "3.12"
       - name: Build
         run: |
-          pip install build
+          pip install "build==1.6.1"
           python -m build
       - name: Publish with the CHANGELOG section as notes
         env:

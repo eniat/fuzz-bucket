@@ -1,15 +1,21 @@
+from __future__ import annotations
+
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ..runtime.context import AppContext
+from ..core.run_options import Options
+from ..runtime.context import AppContext, Config
+
+if TYPE_CHECKING:
+    from ..core.reporting import Finding
 
 
 @dataclass
 class PhaseContext:
-    args: Any
-    cfg: dict[str, Any]
+    args: Options
+    cfg: Config
     endpoints: list[dict]
     forms: list[dict]
     base_url: str
@@ -24,15 +30,15 @@ class FuzzerPhase(ABC):
 
     @property
     @abstractmethod
-    def name(self):
+    def name(self) -> str:
         ...
 
-    def prepare(self, ctx: PhaseContext):
+    def prepare(self, ctx: PhaseContext) -> None:
         return None
 
     @abstractmethod
-    def run (self, ctx:PhaseContext):
+    def run(self, ctx: PhaseContext) -> list[Finding]:
         ...
 
-    def teardown(self, ctx:PhaseContext):
+    def teardown(self, ctx: PhaseContext) -> None:
         return None

@@ -1,8 +1,14 @@
+from __future__ import annotations
+
 import logging
 import threading
+from typing import TYPE_CHECKING, Any
 
 from ..core.baseline import baseline_values
 from .sqli_common import ResponseSQLiFuzzer
+
+if TYPE_CHECKING:
+    from ..core.base_fuzzer import Found
 
 log = logging.getLogger(__name__)
 
@@ -13,24 +19,24 @@ class InjSQLFuzzer(ResponseSQLiFuzzer):
     """
     name: str = "sqli"
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # The second baseline is the same for every response of a target, so
         # it is fetched once per target and run, not once per response.
         self._fresh_baselines: dict = {}
         self._fresh_lock = threading.Lock()
 
-    def prepare(self, ctx):
+    def prepare(self, ctx: Found) -> None:
         with self._fresh_lock:
             self._fresh_baselines.clear()
         super().prepare(ctx)
 
-    def _fresh_baseline(self, meta):
+    def _fresh_baseline(self, meta: dict[str, Any]) -> tuple[str, int]:
         """
             The "second baseline" used to reject false positives, cached per
             (url, method, values sent)
         """
-        url, method, target = meta.get("origin_url"), meta.get("method"), meta.get("target")
+        url, method, target = meta["origin_url"], meta["method"], meta["target"]
         fields, values = meta.get("fields") or [], meta.get("values")
         key = (url, method, repr(sorted(baseline_values(fields, values, target).items())))
         with self._fresh_lock:
@@ -44,7 +50,7 @@ class InjSQLFuzzer(ResponseSQLiFuzzer):
             # setdefault: if another thread fetched it first, reuse that one.
             return self._fresh_baselines.setdefault(key, result)
 
-    def explained(self, signal, body, status_c, meta):
+    def explained(self, signal: str, body: str, status_c: int, meta: dict[str, Any]) -> bool:
         """
             A second baseline shows the same thing
         """

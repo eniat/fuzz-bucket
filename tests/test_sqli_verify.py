@@ -62,6 +62,22 @@ def test_numeric_context_hidden_error_stays_firm():
     assert conf == "firm" and "numeric" in ind
 
 
+def test_numeric_context_is_checked_with_the_parameters_own_value():
+    # No item 1 here, so the checks built on "1" met a 404 and gave up
+    def app(value):
+        found = re.fullmatch(r"(\d+)(?:-(\d+))?", value)
+        if not found:
+            return _R(500)
+        return _R(200 if int(found[1]) - int(found[2] or 0) == 7 else 404)
+
+    def verdict(*own):
+        f = Finding(type="sqli_inj", url="http://x/a", method="GET", param="id", payload="'", indicator="x")
+        sqli_verify.mark(f, "server_error", 500)
+        sqli_verify.verify_pending([f], lambda _f: (app, 404, "id", *own))
+        return f.confidence
+    assert verdict("7") == verdict(7) == verdict(["7", "8"]) == "firm"
+
+
 def test_parity_redirect_is_not_sqli():
     conf, ind = sqli_verify.verify_status_change(_parity_redirect, 200, 302)
     assert conf == "tentative" and "not_sql" in ind

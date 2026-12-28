@@ -14,7 +14,15 @@ from fuzzbucket.core import controller, openapi, report
 from fuzzbucket.core.reporting import Finding
 from fuzzbucket.fuzzers import xss_dom
 from fuzzbucket.fuzzers.sql_iparam import ParamSQLFuzzer
-from fuzzbucket.runtime import console, engine, runstate, throttle
+from fuzzbucket.runtime import (
+    console,
+    engine,
+    pacing,
+    redirects,
+    runstate,
+    sessions,
+    throttle,
+)
 from fuzzbucket.runtime.browser_proxy import BrowserProxy
 from fuzzbucket.runtime.logging_setup import PlainFormatter
 from fuzzbucket.runtime.resume import Resume
@@ -66,7 +74,7 @@ def test_a_report_that_cannot_be_kept_is_exit_2(app, tmp_path, monkeypatch):
     ("http://t.test/a", "http://u.test/a", False), ("http://t.test/a", "http://t.test:99999/", False),
 ])
 def test_redirects_stay_on_the_same_service(src, dst, ok):
-    assert throttle.scope_redirect_guard(None)(src, dst) is ok
+    assert redirects.scope_redirect_guard(None)(src, dst) is ok
 
 
 def test_openapi_merges_all_of():
@@ -141,7 +149,7 @@ def test_an_upstream_proxy_is_sent_the_host_that_was_checked(monkeypatch):
     monkeypatch.setattr("socket.create_connection", lambda addr, **kw: Upstream())
     with engine.activate():
         throttle.configure({})
-        monkeypatch.setitem(throttle._conf(), "proxies", {"https": "http://127.0.0.1:8080"})
+        monkeypatch.setitem(engine.settings(), "proxies", {"https": "http://127.0.0.1:8080"})
         BrowserProxy(scope=None)._connect(SimpleNamespace(path="other.test@t.test:443/x", command="CONNECT", headers={},
                                                           send_error=lambda *a: None))
     assert sent == [b"CONNECT t.test:443 HTTP/1.1\r\nHost: t.test:443\r\n\r\n"]
@@ -173,10 +181,10 @@ def test_a_404_lets_the_pace_recover(monkeypatch):
     monkeypatch.setattr(throttle.time, "sleep", lambda s: None)
     with engine.activate():
         throttle.configure({})
-        throttle.limiter().penalise("t.test", 8)
-        before = dict(throttle.limiter().penalty)
-        throttle.build_session().get("http://t.test/missing")
-        assert throttle.limiter().penalty["t.test"] < before["t.test"]
+        pacing.limiter().penalise("t.test", 8)
+        before = dict(pacing.limiter().penalty)
+        sessions.build_session().get("http://t.test/missing")
+        assert pacing.limiter().penalty["t.test"] < before["t.test"]
 
 
 def test_a_spec_with_all_of_still_loads(tmp_path):

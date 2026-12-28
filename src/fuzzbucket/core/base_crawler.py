@@ -1,19 +1,27 @@
+from __future__ import annotations
+
 import logging
 import re
 from abc import ABC, abstractmethod
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urldefrag, urljoin, urlparse
 
-from ..runtime import throttle
+from ..runtime import pacing, runstate
 from ..runtime.context import AppContext
-from ..runtime.throttle import build_session
+from ..runtime.sessions import build_session
 from .utility import get_cfg
+
+if TYPE_CHECKING:
+    from ..core.scope import Scope
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
 
+# (URL, its parameters) and the parameters seen on it
+EndpointsMap = dict[tuple[str, str], set[str]]
 
-def merge_value_set(valuesets, value_set, cap=3):
+
+def merge_value_set(valuesets: list[dict[str, str]], value_set: dict[str, str], cap: int = 3) -> None:
     """
         Add a query value-set to the list, merging it into a compatible one
         (none of its shared parameters has a different value) so complementary
@@ -30,7 +38,7 @@ def merge_value_set(valuesets, value_set, cap=3):
         valuesets.append(dict(value_set))
 
 
-def absolute(page_url, link):
+def absolute(page_url: str, link: str) -> str | None:
     """
         A link as an absolute URL without its #fragment, or None for one that
         is no URL at all (http://[broken): one bad link must not end the crawl.
@@ -44,7 +52,7 @@ def absolute(page_url, link):
         return None
 
 
-def store_form_value(values, name, value):
+def store_form_value(values: dict[str, Any], name: str, value: str | list[str]) -> None:
     """Retain repeated successful controls as a multi-value form field."""
     if name not in values:
         values[name] = value
@@ -65,7 +73,8 @@ class Control(NamedTuple):
     target: bool = True     # not for a field named by a UI framework (junk_keywords)
 
 
-def record_form(forms, form, scope=None):
+def record_form(forms: dict[tuple[str, str], dict[str, Any]], form: dict[str, Any],
+                scope: Scope | None = None) -> None:
     """
         Keep a form to fuzz in forms, by address. Forms with the same address
         are one target, as long as the gate judges them alike: the "Delete" form
@@ -92,17 +101,19 @@ def record_form(forms, form, scope=None):
 
 class BaseCrawler(ABC):
 
-    def __init__(self, *, max_pages=None, rate_limit=None, headless=None, auth=False, login_username=None, login_password=None, login_path=None, ctx: AppContext | None = None):
-        self.ctx = ctx
-        if self.ctx is None:
+    def __init__(self, *, max_pages: int | None = None, rate_limit: int | None = None, headless: bool | None = None,
+                 auth: bool = False, login_username: str | None = None, login_password: str | None = None,
+                 login_path: str | None = None, ctx: AppContext | None = None) -> None:
+        if ctx is None:
             raise ValueError("Crawler requires an AppContext")
+        self.ctx = ctx
 
         # Crawler settings
         self.max_pages = max_pages if max_pages is not None else cfg["crawler"]["max_pages_default"]
         resolved_rate = rate_limit if rate_limit is not None else cfg["crawler"]["rate_limit_default"]
         # The shared adapter already paces every request when a global rate is
         # set, so drop the crawler's own per-page sleep then to avoid doubling it.
-        self.rate_limit = 0.0 if throttle.limiter().min_interval > 0 else resolved_rate
+        self.rate_limit = 0.0 if pacing.limiter().min_interval > 0 else resolved_rate
         self.headless = headless if headless is not None else cfg["crawler"]["headless_default"]
 
         self.auth = auth
@@ -126,7 +137,7 @@ class BaseCrawler(ABC):
         self.session = build_session(pool_size=mw)
 
 
-    def note_endpoint(self, endpoints_map, path, query):
+    def note_endpoint(self, endpoints_map: EndpointsMap, path: str, query: str) -> None:
         """
             Record a GET endpoint with its query parameters and the first value
             seen for each, so fuzzing one parameter keeps the others real
@@ -139,11 +150,11 @@ class BaseCrawler(ABC):
             values.setdefault(name, vals[0])
         self._record_valueset((path, "GET"), {name: vals[0] for name, vals in found.items()})
 
-    def _record_valueset(self, key, value_set):
+    def _record_valueset(self, key: tuple[str, str], value_set: dict[str, str]) -> None:
         """Keep a bounded set of the distinct query value-sets seen for an endpoint."""
         merge_value_set(self.endpoint_valuesets.setdefault(key, []), value_set, self.valueset_cap)
 
-    def build_endpoint_dicts(self, endpoints_map):
+    def build_endpoint_dicts(self, endpoints_map: EndpointsMap) -> list[dict[str, Any]]:
         """
             One endpoint dict per distinct observed value-set, so a parameter
             whose value routes to different content is tested with each value.
@@ -151,20 +162,20 @@ class BaseCrawler(ABC):
         """
         out = []
         for (path, method), params in endpoints_map.items():
-            params = sorted(params)
+            names = sorted(params)
             base_values = dict(self.endpoint_values.get((path, method), {}))
             sets = self.endpoint_valuesets.get((path, method)) or [base_values]
             seen = set()
             for value_set in sets:
                 values = {**base_values, **value_set}
-                key = tuple(sorted((p, values.get(p, "")) for p in params))
+                key = tuple(sorted((p, values.get(p, "")) for p in names))
                 if key in seen:
                     continue
                 seen.add(key)
-                out.append({"url": path, "method": method, "params": params, "values": values})
+                out.append({"url": path, "method": method, "params": names, "values": values})
         return out
 
-    def form_as_sent(self, url, method, controls):
+    def form_as_sent(self, url: str, method: str, controls: list[Control]) -> tuple[dict[str, Any], dict[str, Any]]:
         """
             The form as one visitor would send it. Only one button goes with a
             form, so pick the first the denylist does not cover: "Save", not
@@ -200,7 +211,7 @@ class BaseCrawler(ABC):
             "labels": sorted({*fixed, *([button.label] if button else [])}),
         }, data
 
-    def keep_form(self, url, method, controls):
+    def keep_form(self, url: str, method: str, controls: list[Control]) -> tuple[dict[str, Any], dict[str, Any]]:
         """
             Record a form of a page. Returns (form, data a browser would send).
         """
@@ -208,7 +219,7 @@ class BaseCrawler(ABC):
         record_form(self.forms, form, getattr(self.ctx, "scope", None))
         return form, data
 
-    def form_address(self, action, method, page_url, domain):
+    def form_address(self, action: str, method: str, page_url: str, domain: str) -> str | None:
         """
             The address a form is sent to, or None for another host. A POST
             keeps its action's query (/do?act=save), a GET form replaces it.
@@ -217,12 +228,16 @@ class BaseCrawler(ABC):
         if target is None or urlparse(target).netloc != domain:
             return None
         parts = urlparse(target)
+        if parts.scheme == "http" and urlparse(page_url).scheme == "https":
+            # Its fields and the session would go out in the clear
+            runstate.problem("a form on an https page is sent over http, so it was not tested")
+            return None
         url = f"{parts.scheme}://{parts.netloc}{parts.path or '/'}"
         if method == "POST" and parts.query:
             url += "?" + parts.query
         return url
 
-    def in_scope(self, url):
+    def in_scope(self, url: str) -> bool:
         """
             Whether the crawler may follow/submit this URL. Honours scope
             include/exclude and always avoids logout links.
@@ -231,8 +246,7 @@ class BaseCrawler(ABC):
         return sc.crawl_allows(url) if sc is not None else True
 
     @ abstractmethod
-    def run(self, start_url, ctx):
+    def run(self, start_url: str, ctx: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """
             Returns the endpoints and forms after crawling
         """
-        return

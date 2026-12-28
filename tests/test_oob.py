@@ -95,3 +95,15 @@ def test_run_oob_only_confirms_seen_tokens():
     # confirmed findings only for the nslookup (cmdi) tokens
     assert findings
     assert all(f.indicator.startswith("oob_callback (cmdi)") for f in findings)
+
+
+def test_a_callback_in_mixed_case_is_still_seen():
+    server = _VulnServer()
+    point = InjectionPoint(send=server.send, param="host", method="GET", url="http://t/ping")
+
+    class Resolver:
+        def poll(self):
+            return " ".join(f"{t.swapcase()}.OOB.example" for t in server.seen)
+
+    findings, corr = oob.run_oob([point], "oob.example", client=Resolver(), classes=["cmdi"])
+    assert len(findings) == len(corr) > 0

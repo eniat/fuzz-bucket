@@ -6,8 +6,8 @@
     carry no network or browser dependency. The crawler feeds them page HTML and
     the bodies of linked scripts; the results widen the set of things to fuzz.
 """
-
 import re
+from collections.abc import Iterable
 from urllib.parse import urljoin, urlparse
 
 # Parameter names worth fuzzing: 1-40 chars, not purely numeric.
@@ -49,7 +49,7 @@ _SINKS = (
 )
 
 
-def _clean_params(names):
+def _clean_params(names: Iterable[str]) -> set[str]:
     out = set()
     for n in names:
         if not n:
@@ -60,13 +60,13 @@ def _clean_params(names):
     return out
 
 
-def mine_params(*texts, links=True):
+def mine_params(*texts: str, links: bool = True) -> set[str]:
     """
         Candidate parameter names found across the given HTML/JS blobs.
         links=False leaves out query keys of URLs in the text (those belong to
         the linked endpoint, not to the page the link sits on).
     """
-    found = set()
+    found: set[str] = set()
     for text in texts:
         if not text:
             continue
@@ -78,13 +78,13 @@ def mine_params(*texts, links=True):
     return _clean_params(found)
 
 
-def mine_endpoints(*texts, base=None, same_host_only=True):
+def mine_endpoints(*texts: str, base: str | None = None, same_host_only: bool = True) -> set[str]:
     """
         Candidate endpoint URLs/paths found in HTML/JS. Resolved against `base`
         when given; restricted to the base host when same_host_only.
     """
     base_host = urlparse(base).netloc.lower() if base else None
-    raw = set()
+    raw: set[str] = set()
     for text in texts:
         if not text:
             continue
@@ -110,7 +110,7 @@ def mine_endpoints(*texts, base=None, same_host_only=True):
     return out
 
 
-def dom_taint_leads(*js_texts, window=160):
+def dom_taint_leads(*js_texts: str, window: int = 160) -> list[dict[str, str]]:
     """
         Coarse DOM-XSS leads: a dangerous sink with an untrusted source nearby.
         Returns [{source, sink, snippet}], de-duplicated by (source, sink).

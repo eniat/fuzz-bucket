@@ -16,14 +16,22 @@
     when both are made of the same characters. A real SQL error signature is
     never touched by this module.
 """
+from __future__ import annotations
 
 import logging
 import random
 import re
 import string
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
+
+import requests
 
 from ..runtime import runstate
 from . import detection
+
+if TYPE_CHECKING:
+    from ..core.reporting import Finding
 
 log = logging.getLogger(__name__)
 
@@ -38,13 +46,13 @@ _COMPARISON = re.compile(r"(?<!\d)\d+(['\"]?)\s*[=<>]\s*(['\"]?)\d+(?!\d)")
 MAX_CONTENT_CHECKS = 6
 
 
-def control_value(rng=None):
+def control_value(rng: random.Random | None = None) -> str:
     """A harmless value with nothing SQL can react to: letters only."""
-    rng = rng or random
-    return "fzctl" + "".join(rng.choice(string.ascii_lowercase) for _ in range(8))
+    pick = rng or random
+    return "fzctl" + "".join(pick.choice(string.ascii_lowercase) for _ in range(8))
 
 
-def mark(finding, kind, observed_status=None):
+def mark(finding: Finding, kind: str, observed_status: int | None = None) -> None:
     """Flag a finding as resting on a weak signal that run() must verify."""
     setattr(finding, _PENDING, kind)
     setattr(finding, _OBSERVED, observed_status)
@@ -52,33 +60,43 @@ def mark(finding, kind, observed_status=None):
     finding.bail = False
 
 
-def clear(finding):
+def clear(finding: Finding) -> None:
     """A stronger signal (SQL error text) was seen."""
     setattr(finding, _PENDING, None)
 
 
-def pending(finding):
+def pending(finding: Finding) -> str | None:
     return getattr(finding, _PENDING, None)
 
 
-def _status(resp):
+def _status(resp: requests.Response | None) -> int | None:
     if resp is None:
         return None
     return getattr(resp, "status_code", 0) or 0
 
 
-def _as_int(value):
+def _as_int(value: Any) -> int | None:
     try:
         return int(str(value).strip())
     except (TypeError, ValueError):
         return None
 
 
-def verify_server_error(send, base_status, base_value="1", rng=None):
+def _plain_value(value: Any) -> str:
+    """The parameter's own value as text, or "1" when none was captured."""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    return "1" if value is None or value == "" else str(value)
+
+
+def verify_server_error(send: Callable[..., Any], base_status: int, base_value: Any = "1",
+                        rng: random.Random | None = None) -> tuple[str, str]:
     """
         A payload produced a 5xx with no SQL error text. Returns
-        (confidence, indicator).
+        (confidence, indicator). The checks are built on the parameter's own
+        value: an app that knows no item 1 answers them all the same.
     """
+    base_value = _plain_value(base_value)
     ctrl = _status(send(control_value(rng)))
     if ctrl is None:
         return "tentative", "server_error (unverified: control request failed)"
@@ -103,7 +121,9 @@ def verify_server_error(send, base_status, base_value="1", rng=None):
     n = _as_int(base_value)
     if n is not None:
         arith = _status(send("%d-1" % (n + 1)))
-        if arith is not None and arith < 500 and arith == base_status:
+        # The baseline was taken with a "1", which can be another page
+        plain = base_status if n == 1 else _status(send(base_value))
+        if arith is not None and arith < 500 and arith == plain:
             return "firm", ("server_error (numeric context: '%d-1' was evaluated "
                             "like %d)" % (n + 1, n))
 
@@ -111,7 +131,8 @@ def verify_server_error(send, base_status, base_value="1", rng=None):
                          "returns %d: input validation, not SQL)" % ctrl)
 
 
-def verify_status_change(send, base_status, changed_status, rng=None):
+def verify_status_change(send: Callable[..., Any], base_status: int, changed_status: int | None,
+                         rng: random.Random | None = None) -> tuple[str, str]:
     """
         A payload changed the response status with no content difference.
         Returns (confidence, indicator).
@@ -129,7 +150,7 @@ def verify_status_change(send, base_status, changed_status, rng=None):
                          "plain value %s)" % (base_status, changed_status, ctrl))
 
 
-def _unlike(a, b):
+def _unlike(a: requests.Response | None, b: requests.Response | None) -> bool:
     """Whether two responses differ by as much as a content hit has to."""
     if _status(a) != _status(b):
         return True
@@ -137,7 +158,7 @@ def _unlike(a, b):
     return detection.detect_sqli_diff(one, two) or detection.detect_sqli_diff(two, one)
 
 
-def _false_twin(payload):
+def _false_twin(payload: str) -> str | None:
     """
         The payload with its one always-true comparison made false (1=1 to
         1=2), or None when it has none to flip.
@@ -149,14 +170,14 @@ def _false_twin(payload):
     return twin if twin != text else None
 
 
-def reworded(payload, truth):
+def reworded(payload: str, truth: bool) -> str | None:
     """
         The payload with its comparison (1=1, 2>3, '1'='1) swapped for one that
         is true or false, but made of the same characters either way. Only SQL
         tells the two apart: a word search finds the same words in both, and a
         filter on the text blocks both. None when there is no comparison.
     """
-    def swap(m):
+    def swap(m: re.Match[str]) -> str:
         close, open_ = m.group(1), m.group(2)
         if close or open_:
             return f"1{close}<{open_}2" if truth else f"2{close}<{open_}1"
@@ -166,7 +187,7 @@ def reworded(payload, truth):
     return text if swapped else None
 
 
-def _broken(payload):
+def _broken(payload: str) -> str:
     """
         The payload with a syntax error added, so a database rejects it while
         a filter that looks for words or quotes still sees all of them.
@@ -177,7 +198,8 @@ def _broken(payload):
     return text[:at] + ")(" + text[at:]
 
 
-def _verify_without_condition(send, payload, hit, plain, rng=None):
+def _verify_without_condition(send: Callable[..., Any], payload: str, hit: requests.Response,
+                              plain: requests.Response, rng: random.Random | None = None) -> tuple[str, str]:
     """A payload with nothing to make false, such as a lone quote or a UNION."""
     broken = send(_broken(payload))
     if broken is not None and _unlike(hit, broken):
@@ -192,7 +214,7 @@ def _verify_without_condition(send, payload, hit, plain, rng=None):
                          "a filter or block page, not SQL)")
 
 
-def verify_content_diff(send, payload, rng=None):
+def verify_content_diff(send: Callable[..., Any], payload: str, rng: random.Random | None = None) -> tuple[str, str]:
     """
         A payload changed the page itself. Returns (confidence, indicator).
     """
@@ -228,7 +250,8 @@ def verify_content_diff(send, payload, rng=None):
 _RANK = {"confirmed": 0, "firm": 1, "tentative": 2}
 
 
-def _best_content_verdict(finding, send, key, cache, rng=None):
+def _best_content_verdict(finding: Finding, send: Callable[..., Any], key: tuple | str, cache: dict[Any, Any],
+                          rng: random.Random | None = None) -> tuple[str, str]:
     """
         Try the finding's payloads until one holds up. A parameter costs at
         most MAX_CONTENT_CHECKS payloads, however many hits it had.
@@ -248,27 +271,30 @@ def _best_content_verdict(finding, send, key, cache, rng=None):
     return min(tried.values(), key=lambda v: _RANK[v[0]], default=("tentative", "content_change (unverified)"))
 
 
-def _verdict(finding, kind, send, base_status, key, observed, cache, rng=None):
+def _verdict(finding: Finding, kind: str, send: Callable[..., Any], base_status: int, key: tuple | str,
+             observed: int | None, cache: dict[Any, Any], rng: random.Random | None = None,
+             base_value: Any = "1") -> tuple[str, str]:
     """(confidence, indicator) for one pending finding, cached per signal."""
     if kind == "content_diff":
         return _best_content_verdict(finding, send, key, cache, rng)
     ck = (key, kind, observed)
     if ck not in cache:
         if kind == "server_error":
-            cache[ck] = verify_server_error(send, base_status, rng=rng)
+            cache[ck] = verify_server_error(send, base_status, base_value, rng=rng)
         else:
             cache[ck] = verify_status_change(send, base_status, observed, rng=rng)
     return cache[ck]
 
 
-def verify_pending(findings, make_send, rng=None):
+def verify_pending(findings: Iterable[Finding], make_send: Callable[..., tuple | None],
+                   rng: random.Random | None = None) -> Iterable[Finding]:
     """
         Verify every finding flagged by mark(). make_send(finding) returns
-        (send, base_status, key) or None; send(value) returns a response or
-        None. Results are cached per (key, kind, observed status), so many
+        (send, base_status, key[, the parameter's own value]) or None;
+        send(value) returns a response or None. Results are cached per (key, kind, observed status), so many
         hits on one parameter cost one set of control requests.
     """
-    cache = {}
+    cache: dict = {}
     for f in list(findings or []):
         kind = pending(f)
         if not kind:
@@ -278,10 +304,11 @@ def verify_pending(findings, make_send, rng=None):
             f.confidence, f.indicator = "tentative", "%s (unverified)" % kind
             clear(f)
             continue
-        send, base_status, key = made
+        send, base_status, key, *own = made
         observed = getattr(f, _OBSERVED, None) or getattr(f, "status_code", None)
         try:
-            f.confidence, f.indicator = _verdict(f, kind, send, base_status, key, observed, cache, rng)
+            f.confidence, f.indicator = _verdict(f, kind, send, base_status, key, observed, cache, rng,
+                                                 base_value=own[0] if own else "1")
         except Exception:
             # The finding is real enough to keep, only unproven
             log.debug("SQLi verification crashed", exc_info=True)

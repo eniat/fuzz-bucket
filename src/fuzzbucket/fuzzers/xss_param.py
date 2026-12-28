@@ -1,12 +1,19 @@
+from __future__ import annotations
+
 import logging
+import threading
 from html import unescape
+from pathlib import Path
+from typing import Any
 from urllib.parse import quote, unquote_plus, urlparse
 from uuid import uuid4
 
-from ..core.base_fuzzer import AbstractFuzzer
+import requests
+
+from ..core.base_fuzzer import AbstractFuzzer, Found
 from ..core.reporting import Finding
 from ..runtime import runstate
-from ..runtime.context import AppContext
+from ..runtime.context import AppContext, Config
 from ..runtime.throttle import SEND_ERRORS
 from .xss_context import prebuilt_context_payloads
 
@@ -18,12 +25,17 @@ class ParamXSSFuzzer(AbstractFuzzer):
     """
     name: str = "xss_param"
 
-    def __init__(self, base_url, wordlist_path=None,session=None, bail_event=None, cfg=None,auth=False, login_username=None,login_password=None, login_path=None, token=None, headers=None, param=None, ctx: AppContext | None = None):
+    def __init__(self, base_url: str, wordlist_path: str | Path | None = None,
+                 session: requests.Session | None = None, bail_event: threading.Event | None = None,
+                 cfg: Config | None = None, auth: bool | None = False, login_username: str | None = None,
+                 login_password: str | None = None, login_path: str | None = None, token: str | None = None,
+                 headers: dict[str, str] | None = None, param: str | None = None,
+                 ctx: AppContext | None = None) -> None:
         super().__init__(base_url=base_url, session=session, headers=headers, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
-        self.ctx=ctx
-        self.param = param
-        if self.ctx is None:
+        if ctx is None:
             raise ValueError("XSS Param Fuzzer requires an AppContext")
+        self.ctx = ctx
+        self.param = param
 
         if self.cfg["http"]["add_referer"]:
             self.headers["Referer"] = self.base_url
@@ -36,13 +48,13 @@ class ParamXSSFuzzer(AbstractFuzzer):
 
         self.ready = False
         self.reflective = False
-        self.base_no_query = None
-        self.original_query = None
+        self.base_no_query = ""
+        self.original_query = ""
         self.prebuilt_payloads: list = []
 
         self.use_login(auth, login_username, login_password, login_path, "XSSFuzzer")
 
-    def prepare(self, ctx):
+    def prepare(self, ctx: Found) -> None:
         """
             Check FUZZ in in query, build payloads and probe reflexivity
         """
@@ -117,7 +129,7 @@ class ParamXSSFuzzer(AbstractFuzzer):
                       len(tailored), probe_url)
 
 
-    def run(self, ctx=None):
+    def run(self, ctx: Found = None) -> list[Finding]:
         """
             Build batch and execute via run_batch
         """
@@ -133,7 +145,7 @@ class ParamXSSFuzzer(AbstractFuzzer):
 
         for raw, marked, enc in self.prebuilt_payloads:
             # If bail on first then bail
-            if self.bail_event and self.bail_event.is_set():
+            if self.bailed():
                 break
             # Replace FUZZ with the payload, uniquely mark it, encode it for URL injection
             fuzzed_query = self.original_query.replace("FUZZ", enc)
@@ -153,7 +165,7 @@ class ParamXSSFuzzer(AbstractFuzzer):
         return findings
 
 
-    def analyze_response(self, response, meta):
+    def analyze_response(self, response: requests.Response, meta: dict[str, Any]) -> Finding | None:
         """
             analyze the response for reflected XSS
         """

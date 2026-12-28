@@ -3,6 +3,7 @@ import re
 import shutil
 import sys
 import threading
+from typing import Any, Literal, TextIO
 
 # Visual layer: colour, an ASCII banner and a thread safe live progress bar.
 # Everything degrades to plain text when output is not a TTY or when disabled,
@@ -32,7 +33,7 @@ CODES = {
 _CONTROL = re.compile("(" + "|".join(re.escape(code) for code in CODES.values()) + r")|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def plain(text, colour=False):
+def plain(text: Any, colour: bool = False) -> str:
     """
         Text that is safe to print. URLs, parameter names and errors come from
         the target, which could otherwise move the cursor, retitle the window
@@ -41,14 +42,15 @@ def plain(text, colour=False):
     return _CONTROL.sub(lambda m: m.group(1) if colour and m.group(1) else "?", str(text))
 
 
-def _auto_color(stream):
+def _auto_color(stream: TextIO) -> bool:
     # Respect the NO_COLOR convention and only colour a real terminal
     if os.environ.get("NO_COLOR") is not None:
         return False
     return bool(getattr(stream, "isatty", lambda: False)())
 
 
-def configure(color=None, progress=None, banner=True, verbose=False, stream=None):
+def configure(color: bool | None = None, progress: bool | None = None, banner: bool = True, verbose: bool = False,
+              stream: TextIO | None = None) -> None:
     """
         Decide colour/progress/banner/verbose once, from CLI flags and whether
         stdout is a terminal. color/progress None means auto-detect.
@@ -63,11 +65,11 @@ def configure(color=None, progress=None, banner=True, verbose=False, stream=None
     _VERBOSE = bool(verbose)
 
 
-def is_verbose():
+def is_verbose() -> bool:
     return _VERBOSE
 
 
-def verbose(text):
+def verbose(text: str) -> None:
     """
         Print only when -v/--verbose is on (routed above any active bar).
     """
@@ -75,11 +77,11 @@ def verbose(text):
         emit(plain(text, colour=True))
 
 
-def color_enabled():
+def color_enabled() -> bool:
     return _COLOR
 
 
-def colorize(text, *styles):
+def colorize(text: str, *styles: str) -> str:
     """
         Wrap text in ANSI styles, or return it unchanged when colour is off
     """
@@ -105,7 +107,7 @@ TYPE_STYLES = {
 }
 
 
-def style_type(typ):
+def style_type(typ: str | None) -> tuple[str, ...]:
     return TYPE_STYLES.get((typ or "").lower(), ("yellow",))
 
 
@@ -119,7 +121,7 @@ _TAGLINE = "AUTOMATED WEB SCANNER / FUZZER"
 _ART_RGB = {"g": (64, 200, 176), "a": (248, 128, 24)}
 
 
-def _colour_art_line(chars, cmap):
+def _colour_art_line(chars: str, cmap: str) -> str:
     """
         Colour an art row by its per-cell colour map ('g' green, 'a' amber).
         Each cell gets its own colour code, alternating the blue channel by one
@@ -148,7 +150,7 @@ def _colour_art_line(chars, cmap):
     return "".join(out)
 
 
-def _art_banner(version):
+def _art_banner(version: str) -> str:
     """
         The FuzzBucket logo in braille: goblin, laptop and bug bucket above the
         bracketed two-colour wordmark, then a spaced tagline rule and the version.
@@ -170,7 +172,7 @@ def _art_banner(version):
     return "\n".join(out) + "\n"
 
 
-def banner(version=""):
+def banner(version: str = "") -> str:
     """
         Return the FuzzBucket banner (coloured if enabled, empty if suppressed).
         Shows the full braille logo on wide terminals (94+ columns), a compact
@@ -189,14 +191,14 @@ def banner(version=""):
     return f"\n{rule}\n{name}\n{sub}\n{rule}\n"
 
 
-def print_banner(version="", stream=None):
+def print_banner(version: str = "", stream: TextIO | None = None) -> None:
     text = banner(version)
     if text:
         (stream or sys.stdout).write(text + "\n")
         (stream or sys.stdout).flush()
 
 
-def emit(text, stream=None):
+def emit(text: str, stream: TextIO | None = None) -> None:
     """
         Print a status line. If a progress bar owns the terminal line, print
         above it and redraw so the two never fight.
@@ -215,7 +217,7 @@ class Progress:
         while it advances. A disabled bar is a quiet no-op.
     """
 
-    def __init__(self, total, label="", enabled=False, stream=None):
+    def __init__(self, total: int, label: str = "", enabled: bool = False, stream: TextIO | None = None) -> None:
         self.total = max(0, int(total or 0))
         self.done = 0
         self.label = label
@@ -224,30 +226,30 @@ class Progress:
         self.lock = threading.RLock()
 
     # context manager so the active bar is always cleared on exit
-    def __enter__(self):
+    def __enter__(self) -> "Progress":
         global _ACTIVE
         _ACTIVE = self
         self._render()
         return self
 
-    def __exit__(self, *_exc_info):
+    def __exit__(self, *_exc_info: Any) -> Literal[False]:
         global _ACTIVE
         self.close()
         if _ACTIVE is self:
             _ACTIVE = None
         return False
 
-    def update(self, n=1):
+    def update(self, n: int = 1) -> None:
         with self.lock:
             self.done += n
             self._render()
 
-    def set_label(self, label):
+    def set_label(self, label: str) -> None:
         with self.lock:
             self.label = label
             self._render()
 
-    def log(self, msg):
+    def log(self, msg: str) -> None:
         with self.lock:
             if self.enabled:
                 self.stream.write("\r\x1b[K")
@@ -255,13 +257,13 @@ class Progress:
             self._render()
             self.stream.flush()
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             if self.enabled:
                 self.stream.write("\r\x1b[K")
                 self.stream.flush()
 
-    def _render(self):
+    def _render(self) -> None:
         if not self.enabled:
             return
         width = shutil.get_terminal_size((80, 20)).columns
@@ -281,7 +283,7 @@ class Progress:
         self.stream.flush()
 
 
-def progress(total, label=""):
+def progress(total: int, label: str = "") -> "Progress":
     """
         Build a Progress honouring the configured enabled state
     """

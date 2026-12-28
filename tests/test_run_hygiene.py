@@ -15,7 +15,14 @@ from urllib3.response import HTTPResponse
 from fuzzbucket.core import report, utility
 from fuzzbucket.core.base_fuzzer import AbstractFuzzer
 from fuzzbucket.fuzzers import active_checks
-from fuzzbucket.runtime import engine, logging_setup, runstate, session_guard, throttle
+from fuzzbucket.runtime import (
+    engine,
+    logging_setup,
+    runstate,
+    session_guard,
+    sessions,
+    throttle,
+)
 from fuzzbucket.runtime.resume import Resume
 from offline import query, scan
 
@@ -81,7 +88,7 @@ def test_a_huge_response_is_cut_off_and_reported(monkeypatch):
     monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
     with engine.activate():
         throttle.configure({"http": {"max_response_mb": 1}})
-        assert len(throttle.build_session().get("http://t.test/big?k=1").content) == 1024 * 1024
+        assert len(sessions.build_session().get("http://t.test/big?k=1").content) == 1024 * 1024
         assert ["http://t.test/big" in why for why in runstate.problems()] == [True]
 
 

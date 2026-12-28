@@ -2,6 +2,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import Any
 
 from ..core.utility import get_cfg
 from .console import plain
@@ -16,7 +17,7 @@ class JsonFormatter(logging.Formatter):
         on the first quote, newline or traceback in a message.
     """
 
-    def format(self, record):
+    def format(self, record: logging.LogRecord) -> str:
         entry = {"ts": self.formatTime(record, self.datefmt), "level": record.levelname, "logger": record.name,
                  "msg": record.getMessage(), "file": record.filename,
                  "line": record.lineno}
@@ -29,23 +30,24 @@ class PlainFormatter(logging.Formatter):
     """
         For the terminal: text from the target cannot control it
     """
-    def format(self, record):
+    def format(self, record: logging.LogRecord) -> str:
         return plain(super().format(record))
 
 
 class _PrivateFile(logging.FileHandler):
     """The log holds URLs and errors from the target, so only its owner may read it."""
 
-    def _open(self):
+    def _open(self) -> Any:
         return open_private(self.baseFilename, self.mode, encoding=self.encoding)
 
 
 class _PrivateRotating(RotatingFileHandler):
-    def _open(self):
+    def _open(self) -> Any:
         return open_private(self.baseFilename, self.mode, encoding=self.encoding)
 
 
-def setup_logging (level="INFO", log_file="fuzzbucket.log", to_console=True, json_mode =False, max_bytes=0, back_up_count=1):
+def setup_logging(level: str = "INFO", log_file: str = "fuzzbucket.log", to_console: bool = True,
+                  json_mode: bool = False, max_bytes: int = 0, back_up_count: int = 1) -> None:
     """
         To configure the logging for the fuzzer
     """
@@ -76,4 +78,4 @@ def setup_logging (level="INFO", log_file="fuzzbucket.log", to_console=True, jso
         console_handler.setLevel(root.level)
         root.addHandler(console_handler)
 
-    root._uf_configured = True
+    root._uf_configured = True      # type: ignore[attr-defined]

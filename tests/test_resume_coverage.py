@@ -50,7 +50,7 @@ def test_a_hit_found_on_resume_is_reported(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("who", [["--cookie", "session=abc"], ["-H", "Authorization: Bearer x"],
-                                 ["--auth", "-u", "bob", "--password", "pw"]])
+                                 ["--auth", "-u", "bob", "--password", "pw", "--login-path", "/login"]])
 def test_another_user_of_the_target_is_tested_in_full(monkeypatch, tmp_path, who):
     def app(req):
         if req.method == "POST" and "password" in form(req):
@@ -59,7 +59,7 @@ def test_another_user_of_the_target_is_tested_in_full(monkeypatch, tmp_path, who
             return 200, {}, '<form method="post"><input name="username"><input type="password" name="password"></form>'
         return _ok(req)
 
-    argv = ["http://t.test/p?id=5", "--checks", "sqli,crlf", "--login-path", "/login",
+    argv = ["http://t.test/p?id=5", "--checks", "sqli,crlf",
             "--resume", str(tmp_path / "state.jsonl")]
     first = scan(monkeypatch, tmp_path, app, argv)
     fuzzed = [r for r in first.sent if "id=" in r.url]

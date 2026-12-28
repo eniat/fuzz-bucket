@@ -85,7 +85,8 @@ def _from_chrome(srv):
 
 def test_the_run_headers_reach_https_pages_of_the_target_only(sites):
     target, other = sites
-    _crawl(target.url + "/", "-H", "Authorization: Bearer s3cret", "-H", "X-Team: red")
+    _crawl(target.url + "/", "-H", "Authorization: Bearer s3cret", "-H", "X-Team: red",
+           "--browser-host", "localhost")
     seen = _from_chrome(target)
     assert {"/", "/own.js", "/next"} <= set(seen)
     assert {h.get("authorization") for h in seen.values()} == {"Bearer s3cret"}
@@ -124,6 +125,7 @@ def test_a_browser_that_cannot_send_the_headers_is_a_problem(monkeypatch):
         throttle.configure({}, headers={"Authorization": "x"})
         scope = Scope()
         scope.target_host = "t.test"
+        scope.browser_hosts = {"cdn.test"}
         proxy = BrowserProxy(scope=scope)
         try:
             monkeypatch.setattr("socket.create_connection", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))

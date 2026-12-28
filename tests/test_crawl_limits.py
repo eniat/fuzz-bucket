@@ -34,6 +34,7 @@ def test_images_and_scripts_do_not_use_up_the_pages(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("step", ["add_run_cookies", "login"])
 def test_chrome_is_closed_when_the_crawl_fails_before_the_first_page(monkeypatch, step):
+    pytest.importorskip("selenium")
     closed = []
 
     def broken(*args, **kwargs):

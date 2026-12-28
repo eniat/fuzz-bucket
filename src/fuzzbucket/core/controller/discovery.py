@@ -2,7 +2,17 @@
     Parameter/endpoint mining (--mine) over crawled pages and scripts.
 """
 import logging
+import re
+from typing import Any
 from urllib.parse import parse_qs, urljoin, urlparse
+
+import requests
+
+from ...runtime import runstate, sessions, throttle
+from ...runtime.context import AppContext
+from .. import mining
+from ..reporting import Finding
+from ..run_options import Options
 
 log = logging.getLogger(__name__)
 
@@ -16,167 +26,178 @@ _BINARY_ASSET_EXT = (
 # The above plus scripts: valid to read for mining, but pointless to fuzz.
 _FUZZ_SKIP_EXT = _BINARY_ASSET_EXT + (".js", ".mjs", ".ts")
 
+_SCRIPT_SRC = re.compile(r"""(?i)<script\b[^>]+src\s*=\s*["']([^"']+)""")
 
-def _url_ext(url):
+
+def _url_ext(url: str) -> str:
     path = urlparse(url).path.lower()
     dot = path.rfind(".")
     slash = path.rfind("/")
     return path[dot:] if dot > slash else ""
 
 
-def _is_binary_asset(url):
+def _is_binary_asset(url: str) -> bool:
     return _url_ext(url) in _BINARY_ASSET_EXT
 
 
-def _is_fuzz_skippable_asset(url):
+def _is_fuzz_skippable_asset(url: str) -> bool:
     return _url_ext(url) in _FUZZ_SKIP_EXT
 
 
-def run_mining(app_ctx, args, endpoints, base):
+class _Mine:
+    """
+        What the crawled pages and their scripts give away. Params are attached
+        only where they were found: a page's own params to that page, a
+        script's params to the pages that load it and to the endpoints the
+        script references. Spraying every mined param onto every endpoint
+        multiplied traffic about tenfold for no extra coverage.
+    """
+    MAX_SCRIPTS = 25
+
+    def __init__(self, app_ctx: AppContext, session: requests.Session, base: str) -> None:
+        self.scope = app_ctx.scope
+        self.timeout = app_ctx.cfg["http"]["timeout_get_seconds"]
+        self.session = session
+        self.base = base
+        self.page_params: dict = {}     # page url (no query) -> params mined for it
+        self.ep_params: dict = {}       # mined endpoint (no query) -> params from the same source
+        self.endpoints: set = set()
+        self.leads: list = []
+        self.scripts: set = set()
+
+    def in_reach(self, url: str) -> bool:
+        """Whether this is on the target's own host and in scope"""
+        return urlparse(url).netloc.lower() == urlparse(self.base).netloc.lower() and self.scope.allows_url(url)
+
+    def pages(self, endpoints: list[dict[str, Any]]) -> list[str]:
+        """The pages of the crawl worth reading, the start page always first"""
+        # Endpoint URLs may be site-relative
+        urls = dict.fromkeys(urljoin(self.base, ep["url"]) for ep in endpoints if ep.get("url"))
+        # Images, fonts and styles yield nothing to mine
+        pages = [u for u in urls if not _is_binary_asset(u) and self.in_reach(u)]
+        if self.base not in pages and self.scope.allows_url(self.base):
+            pages.insert(0, self.base)
+        return pages
+
+    def _fetch(self, url: str) -> str:
+        try:
+            return self.session.get(url, timeout=self.timeout, allow_redirects=True).text or ""
+        except throttle.SEND_ERRORS:
+            log.debug("mining fetch failed: %s", url, exc_info=True)
+            return ""
+
+    def _note(self, text: str, url: str, page: str) -> None:
+        """
+            Record what a page, or a script the page loads, mentions
+        """
+        params = mining.mine_params(text, links=False)
+        found = mining.mine_endpoints(text, base=self.base)
+        self.page_params.setdefault(page, set()).update(params)
+        for u in found:
+            self.ep_params.setdefault(u.split("?", 1)[0], set()).update(params)
+        self.endpoints |= found
+        self.leads += [{**lead, "url": url} for lead in mining.dom_taint_leads(text)]
+
+    def read(self, url: str) -> None:
+        """
+            Fetch one page and the scripts of this host it loads
+        """
+        html = self._fetch(url)
+        if not html:
+            return
+        page = url.split("?", 1)[0]
+        self._note(html, url, page)
+        for m in _SCRIPT_SRC.finditer(html):
+            js_url = urljoin(url, m.group(1))
+            if js_url in self.scripts or not self.in_reach(js_url):
+                continue
+            if len(self.scripts) >= self.MAX_SCRIPTS:
+                break
+            self.scripts.add(js_url)
+            js = self._fetch(js_url)
+            if js:
+                self._note(js, js_url, page)
+
+    def attach_params(self, endpoints: list[dict[str, Any]], cap: int) -> int:
+        """
+            Add the mined params to the endpoints they were found on. Returns
+            how many.
+        """
+        added = 0
+        for ep in endpoints:
+            have = list(ep.get("params") or [])
+            extra = sorted(self.page_params.get(self._key(ep), set()) - set(have))[:cap]
+            if extra:
+                ep["params"] = have + extra
+                added += len(extra)
+        return added
+
+    def new_endpoints(self, endpoints: list[dict[str, Any]], cap: int) -> tuple[list[dict[str, Any]], int]:
+        """
+            The mined endpoints the crawl did not have, and how many of their
+            params were not in the address itself
+        """
+        existing = {self._key(ep) for ep in endpoints}
+        new, params = [], 0
+        for u in sorted(self.endpoints):
+            bare = u.split("?", 1)[0]
+            full = urljoin(self.base, bare)
+            # Scripts, styles and images are not fuzzed
+            if _is_fuzz_skippable_asset(bare) or full in existing or not self.in_reach(full):
+                continue
+            values = {k: v[0] for k, v in parse_qs(urlparse(u).query, keep_blank_values=True).items()}
+            extra = sorted(self.ep_params.get(bare, set()) - set(values))[:cap]
+            if values or extra:
+                new.append({"url": bare, "method": "GET", "params": [*values, *extra], "values": values})
+                existing.add(full)
+                params += len(extra)
+        return new, params
+
+    def _key(self, ep: dict[str, Any]) -> str:
+        return urljoin(self.base, ep.get("url") or "").split("?", 1)[0]
+
+    def findings(self) -> list[Finding]:
+        """The DOM-XSS source to sink leads, to look at by hand"""
+        return [Finding(type="dom_taint", url=lead["url"], method="GET",
+                        param=None, payload=None,
+                        indicator="%s -> %s" % (lead["source"], lead["sink"]),
+                        status_code=None, count=1, payload_samples=[],
+                        response_snippet=lead.get("snippet", ""), confidence="tentative")
+                for lead in self.leads]
+
+
+def run_mining(app_ctx: AppContext, args: Options, endpoints: list[dict[str, Any]],
+               base: str) -> tuple[list[dict[str, Any]], list[Finding]]:
     """
         Discovery pass: fetch discovered pages and their same-host scripts, mine
         extra params and endpoints out of the HTML/JS, attach them to the
         endpoint set, and flag DOM-XSS source->sink leads. Returns
         (augmented_endpoints, dom_findings).
     """
-    from ...runtime import throttle
-    from .. import mining
-    from ..reporting import Finding
-
-    cfg = app_ctx.cfg
-    cap_pages = max(1, int(getattr(args, "max_pages", 50) or 50))
-    cap_js = 25
-
-    scope = getattr(app_ctx, "scope", None)
-    session = throttle.build_session()
-    timeout = cfg["http"]["timeout_get_seconds"]
-    base_host = urlparse(base).netloc.lower()
-
-    # Reuse the run's auth: a fresh session is not logged in, so an authenticated
-    # scan would otherwise mine login pages instead of the real app.
-    if getattr(args, "auth", False) and getattr(args, "username", None) and getattr(args, "password", None):
-        ok = app_ctx.auth.http_login(session, start_url=base, username=args.username,
-                                     password=args.password, login_path=getattr(args, "login_path", None),
-                                     selectors=None, headers=None)
-        if not ok:
-            app_ctx.util.status("[!] Mining: login failed; mining the app as an anonymous user")
-
-    def fetch(url):
-        try:
-            r = session.get(url, timeout=timeout, allow_redirects=True)
-            return r.text or ""
-        except throttle.SEND_ERRORS:
-            log.debug("mining fetch failed: %s", url, exc_info=True)
-            return ""
-
-    import re as _re
-    script_src = _re.compile(r"""(?i)<script\b[^>]+src\s*=\s*["']([^"']+)""")
-
-    page_urls = []
-    seen_pages = set()
-    for ep in endpoints:
-        u = ep.get("url")
-        if not u:
-            continue
-        u = urljoin(base, u)  # endpoint URLs may be site-relative
-        if urlparse(u).netloc.lower() != base_host:
-            continue
-        if _is_binary_asset(u):            # images/fonts/styles yield nothing to mine
-            continue
-        if scope is not None and not scope.allows_url(u):
-            continue
-        if u not in seen_pages:
-            seen_pages.add(u)
-            page_urls.append(u)
-    if base not in seen_pages and (scope is None or scope.allows_url(base)):
-        page_urls.insert(0, base)
-
-    mined_eps, leads = set(), []
-    # Params are attached only where they were found: a page's own params to
-    # that page, a script's params to the pages that load it and to the
-    # endpoints the script references. Spraying every mined param onto every
-    # endpoint multiplied traffic about tenfold for no extra coverage.
-    page_params = {}        # page url (no query) -> params mined for it
-    ep_params = {}          # mined endpoint (no query) -> params from the same source
-    cap = max(1, int(getattr(args, "mine_cap", 10) or 10))
-    js_seen = set()
-
-    def note(text, owner_pages):
-        params = mining.mine_params(text, links=False)
-        eps = mining.mine_endpoints(text, base=base)
-        for page in owner_pages:
-            page_params.setdefault(page, set()).update(params)
-        for u in eps:
-            ep_params.setdefault(u.split("?", 1)[0], set()).update(params)
-        return eps
-
+    session = sessions.build_session()
+    mine = _Mine(app_ctx, session, base)
     try:
-        for url in page_urls[:cap_pages]:
-            html = fetch(url)
-            if not html:
-                continue
-            page_key = url.split("?", 1)[0]
-            mined_eps |= note(html, [page_key])
-            leads += [{**lead, "url": url} for lead in mining.dom_taint_leads(html)]
-            for m in script_src.finditer(html):
-                js_url = urljoin(url, m.group(1))
-                if urlparse(js_url).netloc.lower() not in ("", base_host):
-                    continue
-                if scope is not None and not scope.allows_url(js_url):
-                    continue
-                if js_url in js_seen:
-                    continue
-                js_seen.add(js_url)
-                if len(js_seen) > cap_js:
-                    break
-                js = fetch(js_url)
-                if not js:
-                    continue
-                mined_eps |= note(js, [page_key])
-                leads += [{**lead, "url": js_url} for lead in mining.dom_taint_leads(js)]
+        # Reuse the run's auth: a fresh session is not logged in, so an authenticated
+        # scan would otherwise mine login pages instead of the real app.
+        if args.auth and args.username and args.password:
+            ok = app_ctx.auth.http_login(session, start_url=base, username=args.username,
+                                         password=args.password, login_path=args.login_path,
+                                         selectors=None, headers=None)
+            if not ok:
+                runstate.problem("the login failed for --mine, so it only saw the pages without a login")
+
+        for url in mine.pages(endpoints)[:max(1, int(app_ctx.cfg["crawler"]["max_pages_default"]))]:
+            mine.read(url)
     finally:
         session.close()
 
-    new_total = 0
-    for ep in endpoints:
-        abs_key = urljoin(base, ep.get("url") or "").split("?", 1)[0]
-        have = list(ep.get("params") or [])
-        extra = sorted(page_params.get(abs_key, set()) - set(have))[:cap]
-        if extra:
-            ep["params"] = have + extra
-            new_total += len(extra)
+    cap = max(1, int(args.mine_cap or 10))
+    attached = mine.attach_params(endpoints, cap)
+    new, new_params = mine.new_endpoints(endpoints, cap)
+    endpoints.extend(new)
+    findings = mine.findings()
 
-    existing = {urljoin(base, ep.get("url") or "").split("?", 1)[0] for ep in endpoints}
-    added = 0
-    for u in sorted(mined_eps):
-        bare = u.split("?", 1)[0]
-        if _is_fuzz_skippable_asset(bare):   # don't fuzz scripts/styles/images
-            continue
-        if urlparse(urljoin(base, bare)).netloc.lower() != base_host:
-            continue
-        if scope is not None and not scope.allows_url(urljoin(base, bare)):
-            continue
-        q = urlparse(u).query
-        qp = [k for k in parse_qs(q, keep_blank_values=True)] if q else []
-        extra = sorted(ep_params.get(bare, set()) - set(qp))[:cap]
-        allp = list(dict.fromkeys(qp + extra))
-        if urljoin(base, bare) not in existing and allp:
-            endpoints.append({"url": bare, "method": "GET", "params": allp,
-                              "values": {k: v[0] for k, v in parse_qs(q, keep_blank_values=True).items()}})
-            existing.add(urljoin(base, bare))
-            added += 1
-            new_total += len(extra)
-
-    findings = []
-    for lead in leads:
-        f = Finding(type="dom_taint", url=lead.get("url", base), method="GET",
-                    param=None, payload=None,
-                    indicator="%s -> %s" % (lead["source"], lead["sink"]),
-                    status_code=None, count=1, payload_samples=[],
-                    response_snippet=lead.get("snippet", ""), confidence="tentative")
-        findings.append(f)
-
-    app_ctx.util.status(f"[+] Mining: {new_total} param(s) attached where they were found, "
-                       f"{added} new endpoint(s) added ({len(mined_eps)} seen), "
+    app_ctx.util.status(f"[+] Mining: {attached + new_params} param(s) attached where they were found, "
+                       f"{len(new)} new endpoint(s) added ({len(mine.endpoints)} seen), "
                        f"{len(findings)} DOM-XSS lead(s)")
     return endpoints, findings

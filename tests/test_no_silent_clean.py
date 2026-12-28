@@ -6,11 +6,12 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 from fuzzbucket.core import controller
 from fuzzbucket.core.controller import orchestrate, plan
-from fuzzbucket.runtime import runstate, throttle
-from offline import run_cli
+from fuzzbucket.runtime import pacing, runstate, throttle
+from offline import query, run_cli, scan
 
 
 @pytest.mark.parametrize("argv,why", [
@@ -23,6 +24,9 @@ from offline import run_cli
     (["{url}/item?id=1", "--checks", "sqli", "--tamper", "space2coment"], "unknown --tamper"),
     (["{url}/item?id=1", "--oob-host", "oob.test", "--oob-classes", "ssfr"], "unknown --oob-classes"),
     (["{url}/", "--use-crawler", "--checks", "xss", "-p", "id"], "no effect with --use-crawler"),
+    (["{url}/", "--use-crawler", "--checks", "sqli", "--inject-header", "X-Api"], "--inject-header: only for a targeted"),
+    (["{url}/", "--use-crawler", "--checks", "sqli", "--inject-cookie", "sid"], "--inject-cookie: only for a targeted"),
+    (["{url}/", "--use-crawler", "--checks", "sqli", "--data", "a=1", "-X", "PUT"], "--data, -X/--method: only for"),
     (["{url}/api", "--data", '{"a": 1', "--checks", "sqli"], "does not parse"),
     (["{url}/item", "--checks", "sqli"], "no request was sent"),
     (["{url}/item?id=1", "--checks", "sqli", "-p", "idd"], "no such parameter"),
@@ -44,6 +48,25 @@ def test_partly_wrong_param_names_are_reported(app):
     assert app.log      # id was still tested
 
 
+@pytest.mark.parametrize("extra", [
+    ["--checks", "cmdi"],
+    ["--checks", "sqli,redirect"],
+    ["--checks", "traversal"],
+    ["--checks", "sqli", "--oob-host", "oob.test"],
+])
+@pytest.mark.parametrize("flag", ["--inject-header", "--inject-cookie"])
+def test_a_check_that_cannot_test_a_header_is_reported(app, capsys, flag, extra):
+    # It was one line on the console and exit 0
+    assert run_cli([f"{app.url}/item?id=1", flag, "X-Api", *extra]) == 2
+    assert "cannot test --inject-header/--inject-cookie" in capsys.readouterr().out
+
+
+def test_every_check_with_a_header_runs_what_applies(app, monkeypatch):
+    monkeypatch.setattr("fuzzbucket.phases.dom.DomXSSPhase.run", lambda self, ctx: [])
+    monkeypatch.setattr("fuzzbucket.fuzzers.sql_iblind.BlindSQLiFuzzer.run", lambda self, ctx: [])
+    assert run_cli([f"{app.url}/item?id=1", "--inject-header", "X-Api", "--checks", "all"]) == 0
+
+
 def test_clean_run_still_exits_0(app):
     assert run_cli([f"{app.url}/item?id=1", "--checks", "xss,sqli"]) == 0
 
@@ -62,8 +85,8 @@ def test_fuzz_marker_runs_every_check_that_supports_it(app):
 
 def test_mostly_failed_requests_are_a_problem(app, monkeypatch):
     def dispatch(args, app_ctx):
-        throttle.stats().add_request(2)
-        throttle.stats().add_error(12)
+        pacing.stats().add("requests", 2)
+        pacing.stats().add("errors", 12)
         return []
     monkeypatch.setattr(orchestrate, "_dispatch", dispatch)
     assert run_cli([f"{app.url}/item?id=1", "--checks", "xss"]) == 2
@@ -153,3 +176,87 @@ def test_skipped_operations_are_a_problem(app, tmp_path):
 def test_operations_without_parameters_send_nothing(app, tmp_path):
     spec = _spec(tmp_path, app.url, {"/ping": {"get": {}}})
     assert run_cli(["--openapi", spec, "--checks", "xss"]) == 2
+
+
+# --- requests that got no answer ---------------------------------------------------
+
+def _drops(when, error=requests.exceptions.ReadTimeout):
+    """An app that answers, but not to the requests when() picks."""
+    def app(req):
+        if when(req):
+            raise error("lost")
+        return 200, {}, f"<html>{query(req).get('id', '')}</html>"
+    return app
+
+
+@pytest.mark.parametrize("check,part", [("xss", "<svg"), ("sqli", "UNION"), ("cmdi", "&& echo"),
+                                        ("traversal-params", "....")])
+def test_a_lost_payload_is_not_clean(monkeypatch, tmp_path, check, part):
+    # Only when most requests failed was it a problem
+    run = scan(monkeypatch, tmp_path, _drops(lambda req: part in query(req).get("id", "")),
+               ["http://t.test/item?id=1", "--checks", check])
+    assert run.code == 2
+    assert any("got no answer" in why and "GET http://t.test/item" in why for why in run.incomplete)
+
+
+def test_a_get_that_times_out_once_is_sent_again(monkeypatch, tmp_path):
+    seen = set()
+
+    def first_time(req):
+        new = "script" in req.url and req.url not in seen and len(seen) < 2
+        seen.update([req.url] if new else [])
+        return new
+    run = scan(monkeypatch, tmp_path, _drops(first_time), ["http://t.test/item?id=1", "--checks", "xss"])
+    assert len(seen) == 2 and not run.incomplete
+
+
+def test_a_page_that_keeps_timing_out_is_not_sent_everything_twice(monkeypatch, tmp_path):
+    def payload(req):
+        return "root" in req.url or "etc" in req.url or "win" in req.url
+    run = scan(monkeypatch, tmp_path, _drops(payload), ["http://t.test/item?id=1", "--checks", "traversal-params",
+                                                        "--max-workers", "1"])
+    lost = [r.url for r in run.sent if payload(r)]
+    assert run.code == 2 and len(lost) - len(set(lost)) <= 3
+
+
+def test_a_post_that_times_out_is_not_sent_again(monkeypatch, tmp_path):
+    run = scan(monkeypatch, tmp_path, _drops(lambda req: "script" in (req.body or "")),
+               ["http://t.test/item", "--data", "id=1", "--checks", "sqli"])
+    assert run.code == 0
+
+
+def test_a_payload_that_fits_in_no_header_is_not_a_lost_request(monkeypatch, tmp_path):
+    words = tmp_path / "w.txt"
+    words.write_text(" ' OR 1=1\n'\n")
+    run = scan(monkeypatch, tmp_path, _drops(lambda req: False),
+               ["http://t.test/item?id=1", "--inject-header", "X-Id", "--checks", "sqli", "--swordlist", str(words)])
+    assert run.code == 0
+
+
+def test_the_request_limit_is_not_reported_as_lost_requests(monkeypatch, tmp_path):
+    run = scan(monkeypatch, tmp_path, _drops(lambda req: False),
+               ["http://t.test/item?id=1", "--checks", "sqli", "--max-requests", "5"])
+    assert run.code == 2 and not any("got no answer" in why for why in run.incomplete)
+
+
+@pytest.mark.parametrize("argv,pages", [
+    (["http://t.test/files/FUZZ", "--checks", "traversal"], 3),     # and the directories above it
+    (["--openapi", "{spec}", "--base-url", "http://t.test", "--checks", "sqli"], 1),
+], ids=["path", "openapi"])
+def test_a_page_that_hangs_is_not_asked_twice_for_every_payload(monkeypatch, tmp_path, argv, pages):
+    # The payload is part of the path here, and each one counted as a page
+    def app(req):
+        if "etc" in req.url:
+            raise requests.exceptions.ReadTimeout()
+        return 200, {}, "<p>ok</p>"
+
+    spec, words = tmp_path / "spec.json", tmp_path / "words.txt"
+    spec.write_text(json.dumps({"openapi": "3.0.0", "info": {"title": "t", "version": "1"}, "paths": {
+        "/files/{name}": {"get": {"parameters": [{"name": "name", "in": "path", "required": True,
+                                                  "schema": {"type": "string"}}], "responses": {}}}}}))
+    words.write_text("".join(f"..%2fetc%2f{n}\n" for n in range(20)))
+    run = scan(monkeypatch, tmp_path, app,
+               [*(a.replace("{spec}", str(spec)) for a in argv), "-w", str(words), "--max-workers", "1"])
+    lost = [r.url for r in run.sent if "etc" in r.url]
+    assert run.code == 2 and len(set(lost)) == 20 * pages
+    assert len(lost) - len(set(lost)) == throttle._SECOND_TRIES * pages

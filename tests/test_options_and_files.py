@@ -12,8 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from fuzzbucket.core import report, targeting, utility
-from fuzzbucket.core.controller import options
+from fuzzbucket.core.controller import options, plan
 from fuzzbucket.core.reporting import Finding
+from fuzzbucket.core.run_options import Options
 from fuzzbucket.core.sarif import build_sarif
 from fuzzbucket.runtime import engine, throttle
 from fuzzbucket.runtime.browser_proxy import BrowserProxy
@@ -148,3 +149,22 @@ def test_a_lead_is_not_as_severe_as_a_proven_finding():
     assert severity[0] == 9.8 and max(severity[1:]) <= 3
     assert [rules[r["ruleIndex"]]["id"] for r in run["results"]] == [r["ruleId"] for r in run["results"]]
     assert "cwe-22" in str(rules[run["results"][2]["ruleIndex"]])
+
+
+@pytest.mark.parametrize("check", ["sqli", "sqli-blind", "xss", "xss-stored", "xss-dom", "traversal",
+                                   "traversal-params", "cmdi", "ssti", "redirect", "crlf"])
+def test_the_plan_names_a_check_as_checks_does(check):
+    args = Options(checks=[check])
+    options.apply_checks(args)
+    assert plan.selected_checks(args) == [check]
+
+
+def test_a_merged_finding_keeps_the_status_of_its_proof():
+    def hit(status, confidence):
+        return Finding(type="xss_reflected", url="http://t/x", method="GET", param="q", payload=f"p{status}",
+                       indicator="i", status_code=status, count=1, confidence=confidence)
+
+    merged, = utility.collapse_duplicates([hit(200, "confirmed"), hit(500, "tentative")])
+    assert (merged.payload, merged.status_code) == ("p200", 200)
+    merged, = utility.collapse_duplicates([hit(500, "tentative"), hit(200, "confirmed")])
+    assert (merged.payload, merged.status_code) == ("p200", 200)

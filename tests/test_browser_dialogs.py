@@ -30,15 +30,13 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(PAGE)
 
 
-def test_a_page_with_dialogs_is_still_tested(tmp_path):
+def test_a_page_with_dialogs_is_still_tested():
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    words = tmp_path / "xss.txt"
-    words.write_text("<img src=x onerror=alert(1)>\n<b>nothing</b>\n")
     try:
         code = controller.run(build_parser().parse_args(
-            [f"http://127.0.0.1:{srv.server_address[1]}/?q=1", "--checks", "xss-dom", "--xwordlist", str(words),
+            [f"http://127.0.0.1:{srv.server_address[1]}/?q=1", "--checks", "xss-dom",
              "--max-rps", "0", "--no-banner", "--no-progress", "--no-color"]))
     finally:
         srv.shutdown()

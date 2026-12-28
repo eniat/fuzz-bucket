@@ -15,7 +15,6 @@ http:
     baseline_post: true
     fuzz_get: false
     fuzz_post: false
-    stored_xss: True
     submit: true
 
 concurrency:
@@ -36,7 +35,6 @@ rate:
   penalty_cap_seconds: 30.0   # ceiling for the adaptive 429/503 slow down
 
 crawler:
-  mode_default: "both"
   max_pages_default: 50
   rate_limit_default: 0.2
   headless_default: true
@@ -209,7 +207,6 @@ auth:
   selenium_wait_seconds:
     short: 2
     medium: 5
-    long: 10
 
   # Fallback selectors only. The HTTP login auto-detects the username, password
   # and submit fields from the login form; these are used when detection cannot

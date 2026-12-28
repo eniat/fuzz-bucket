@@ -72,9 +72,19 @@ def test_cooldown_skips_duplicate_relogin():
     session_guard.configure(_args())
     engine.current().session["cooldown"] = 1000.0
     ctx = _Ctx(login_result=True)
-    assert session_guard.recover(object(), ctx) is True   # first does the login
-    assert session_guard.recover(object(), ctx) is True   # within cooldown, skipped
+    session = object()
+    assert session_guard.recover(session, ctx) is True   # first does the login
+    assert session_guard.recover(session, ctx) is True   # within cooldown, skipped
     assert ctx.auth.calls == 1
+
+
+def test_a_new_session_is_not_taken_for_one_that_is_gone():
+    # Python gives the id of a freed object to the next one
+    session_guard.configure(_args())
+    ctx = _Ctx(login_result=True)
+    for _ in range(3):
+        assert session_guard.recover(object(), ctx) is True
+    assert ctx.auth.calls == 3
 
 
 # --- looks_logged_out boundary ---------------------------------------------

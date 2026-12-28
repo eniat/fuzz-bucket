@@ -71,7 +71,10 @@ def test_denylist_is_also_blocked_inside_chrome():
     try:
         cdp = dict(_FakeChrome.instances[0].cdp)
         assert "Network.enable" in cdp
-        assert "https://*/*logout*" in cdp["Network.setBlockedURLs"]["urls"]
+        urls = cdp["Network.setBlockedURLs"]["urls"]
+        # Chrome minds the case here
+        for word in ("logout", "Logout", "LogOut", "logOut", "LOGOUT", "Delete", "DELETE", "Sign-Out"):
+            assert f"https://*/*{word}*" in urls
     finally:
         b.close()
 
@@ -81,7 +84,7 @@ def test_allow_only_lifts_its_own_word_inside_chrome():
     b = browser.start_browser(_ctx(Scope(allow=[r"/admin/delete"])))
     try:
         urls = dict(_FakeChrome.instances[0].cdp)["Network.setBlockedURLs"]["urls"]
-        assert "https://*/*delete*" not in urls
+        assert not [u for u in urls if "delete" in u.lower()]
         assert "https://*/*logout*" in urls
     finally:
         b.close()

@@ -13,19 +13,27 @@
     without it the token->injection-point map is written to the report so the
     operator can check their collaborator by hand.
 """
+from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
+
+import requests
 
 from ..core.reporting import Finding
 from ..runtime import runstate
 from ..runtime.throttle import SEND_ERRORS
 
+if TYPE_CHECKING:
+    from ..fuzzers.active_checks import InjectionPoint
+
 log = logging.getLogger(__name__)
 
 
-def mint_token(prefix="fz"):
+def mint_token(prefix: str = "fz") -> str:
     """A short, unique, DNS-safe correlation token."""
     return prefix + uuid4().hex[:12]
 
@@ -33,7 +41,7 @@ def mint_token(prefix="fz"):
 CLASSES = ("cmdi", "ssrf", "sqli")
 
 
-def oob_payloads(fqdn, classes=None):
+def oob_payloads(fqdn: str, classes: list[str] | None = None) -> list[tuple[str, str]]:
     """
         Payloads that make a vulnerable target reach out to `fqdn`, grouped by
         class. Returns [(class, payload), ...].
@@ -66,7 +74,9 @@ def oob_payloads(fqdn, classes=None):
 
 class NullOOBClient:
     """No collaborator poll endpoint: nothing is ever auto-confirmed."""
-    def poll(self):
+    wait_seconds = 0.0          # never waited for: it is asked once
+
+    def poll(self) -> set[Any]:
         return set()
 
 
@@ -80,12 +90,12 @@ class HTTPOOBClient:
     polls = 3           # a callback can arrive a moment after the request
     wait_seconds = 2.0
 
-    def __init__(self, url, session, timeout=10):
+    def __init__(self, url: str, session: requests.Session, timeout: float = 10) -> None:
         self.url = url
         self.session = session
         self.timeout = timeout
 
-    def poll(self):
+    def poll(self) -> str | None:
         """The collaborator's answer, or None when it could not be read."""
         try:
             resp = self.session.get(self.url, timeout=self.timeout)
@@ -101,13 +111,15 @@ class HTTPOOBClient:
         return text
 
 
-def _seen(poll_result, token):
+def _seen(poll_result: Any, token: str) -> bool:
+    """Names have no case, and some resolvers mix it on purpose (0x20 encoding)."""
     if isinstance(poll_result, (set, list, tuple)):
-        return any(token in str(x) for x in poll_result)
-    return token in str(poll_result or "")
+        return any(token.lower() in str(x).lower() for x in poll_result)
+    return token.lower() in str(poll_result or "").lower()
 
 
-def run_oob(points, host, client=None, classes=None):
+def run_oob(points: list[InjectionPoint], host: str, client: NullOOBClient | HTTPOOBClient | None = None,
+            classes: list[str] | None = None) -> tuple[list[Finding], list[dict[str, Any]]]:
     """
         Fire OOB payloads at every injection point, record token->point, then
         ask the client which tokens were seen.
@@ -162,7 +174,7 @@ def run_oob(points, host, client=None, classes=None):
     return findings, correlation
 
 
-def _poll(client, tokens):
+def _poll(client: NullOOBClient | HTTPOOBClient, tokens: Mapping[str, dict[str, Any]]) -> list[str]:
     """
         Everything the collaborator reports, asked a few times since a callback
         can be late. If no poll could be read, the run is not a clean one.

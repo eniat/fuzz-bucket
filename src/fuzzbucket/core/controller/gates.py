@@ -2,16 +2,24 @@
     What has to be true before anything is sent: the target and its fields are
     in scope and off the denylist, and a public host is confirmed.
 """
+from __future__ import annotations
+
 import sys
+from typing import TYPE_CHECKING
 
 from ...runtime import runstate
+from ...runtime.context import AppContext
 from .. import targeting
+from ..run_options import Options
 from .options import hosts_needing_authorisation
 
+if TYPE_CHECKING:
+    from ...core.targeting import RequestSpec
 
-def target_allowed(app_ctx, url):
-    scope = getattr(app_ctx, "scope", None)
-    if scope is None or scope.allows_url(url):
+
+def target_allowed(app_ctx: AppContext, url: str) -> bool:
+    scope = app_ctx.scope
+    if scope.allows_url(url):
         return True
     app_ctx.util.status(f"[!] Target {url} is out of --scope or on the safety denylist "
                        "(logout/delete/reset/password/...); nothing was sent. "
@@ -20,14 +28,12 @@ def target_allowed(app_ctx, url):
     return False
 
 
-def fields_allowed(app_ctx, spec):
+def fields_allowed(app_ctx: AppContext, spec: RequestSpec) -> bool:
     """
         The form gate for a targeted request, query fields and JSON leaves
         included. It was named outright, so say when nothing is sent to it.
     """
-    scope = getattr(app_ctx, "scope", None)
-    if scope is None:
-        return True
+    scope = app_ctx.scope
     body = ([targeting.json_path_str(p) for p in targeting.json_leaf_paths(spec.json_body)]
             if spec.json_body is not None else list(spec.body_values))
     form = {"url": spec.url, "method": spec.method, "form_fields": [*spec.query_values, *body]}
@@ -40,7 +46,7 @@ def fields_allowed(app_ctx, spec):
     return False
 
 
-def confirm_authorisation(app_ctx, args):
+def confirm_authorisation(app_ctx: AppContext, args: Options) -> bool:
     """
         True if the run may proceed. A public target needs one confirmation
         that it is in scope; --yes gives it up front. With no terminal to ask
@@ -49,9 +55,9 @@ def confirm_authorisation(app_ctx, args):
     return confirm_hosts(app_ctx, args, hosts_needing_authorisation(args))
 
 
-def confirm_hosts(app_ctx, args, hosts):
+def confirm_hosts(app_ctx: AppContext, args: Options, hosts: list[str]) -> bool:
     """The prompt itself, also used for a server that an OpenAPI spec names."""
-    if not hosts or getattr(args, "yes", False):
+    if not hosts or args.yes:
         return True
 
     line = ", ".join(hosts)

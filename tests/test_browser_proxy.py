@@ -5,6 +5,7 @@
     written to the audit log. Driven with plain requests, no browser needed.
 """
 import json
+import os
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +14,14 @@ import pytest
 import requests
 
 from fuzzbucket.core.scope import Scope
-from fuzzbucket.runtime import runstate, throttle
+from fuzzbucket.runtime import (
+    audit,
+    browser_proxy,
+    engine,
+    redirects,
+    runstate,
+    throttle,
+)
 from fuzzbucket.runtime.browser_proxy import BLOCK_BODY, BrowserProxy
 
 HITS = []
@@ -48,12 +56,12 @@ def upstream():
 
 
 @pytest.fixture
-def audit(tmp_path):
+def audit_log(tmp_path):
     path = tmp_path / "requests.jsonl"
     throttle.configure({"rate": {}})
-    throttle.set_audit_log(str(path))
+    audit.set_audit_log(str(path))
     yield path
-    throttle.set_audit_log(None)
+    audit.set_audit_log(None)
 
 
 def _proxy(scope=None):
@@ -69,7 +77,7 @@ def _audit_lines(path):
     return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
 
-def test_in_scope_get_is_forwarded_and_audited(upstream, audit):
+def test_in_scope_get_is_forwarded_and_audited(upstream, audit_log):
     HITS.clear()
     proxy = _proxy(Scope(scope=[r"127\.0\.0\.1"]))
     try:
@@ -82,10 +90,10 @@ def test_in_scope_get_is_forwarded_and_audited(upstream, audit):
     assert HITS and HITS[0][1] == "/page?q=1"
     # hop-by-hop headers are not passed upstream
     assert "Proxy-Connection" not in HITS[0][2]
-    assert any(e["url"].endswith("/page?q=1") and e["status"] == 200 for e in _audit_lines(audit))
+    assert any(e["url"].endswith("/page?q=1") and e["status"] == 200 for e in _audit_lines(audit_log))
 
 
-def test_post_body_is_forwarded(upstream, audit):
+def test_post_body_is_forwarded(upstream, audit_log):
     proxy = _proxy()
     try:
         res = _via(proxy, "POST", f"{upstream}/form", data={"a": "b"})
@@ -95,7 +103,7 @@ def test_post_body_is_forwarded(upstream, audit):
     assert res.text == "upstream ok got:a=b"
 
 
-def test_head_has_no_body(upstream, audit):
+def test_head_has_no_body(upstream, audit_log):
     proxy = _proxy()
     try:
         res = _via(proxy, "HEAD", f"{upstream}/x")
@@ -104,7 +112,7 @@ def test_head_has_no_body(upstream, audit):
     assert res.status_code == 200 and res.content == b""
 
 
-def test_denylisted_url_is_blocked_before_leaving_the_machine(upstream, audit):
+def test_denylisted_url_is_blocked_before_leaving_the_machine(upstream, audit_log):
     HITS.clear()
     proxy = _proxy(Scope())          # default safety denylist only
     try:
@@ -115,10 +123,10 @@ def test_denylisted_url_is_blocked_before_leaving_the_machine(upstream, audit):
     assert res.content == BLOCK_BODY
     assert HITS == [], "a denylisted URL reached the upstream"
     assert any(e["status"] == "blocked" and e["url"].endswith("/account/logout")
-               for e in _audit_lines(audit))
+               for e in _audit_lines(audit_log))
 
 
-def test_out_of_scope_url_is_blocked(upstream, audit):
+def test_out_of_scope_url_is_blocked(upstream, audit_log):
     HITS.clear()
     proxy = _proxy(Scope(scope=[r"/allowed/"]))
     try:
@@ -129,7 +137,7 @@ def test_out_of_scope_url_is_blocked(upstream, audit):
     assert [h[1] for h in HITS] == ["/allowed/page"]
 
 
-def test_relative_request_line_is_rejected(audit):
+def test_relative_request_line_is_rejected(audit_log):
     proxy = _proxy()
     try:
         with socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
@@ -140,7 +148,7 @@ def test_relative_request_line_is_rejected(audit):
     assert head.startswith(b"HTTP/1.1 400")
 
 
-def test_unreachable_upstream_gives_502(audit):
+def test_unreachable_upstream_gives_502(audit_log):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         dead = s.getsockname()[1]    # closed once the with ends
@@ -178,7 +186,7 @@ def _connect(proxy, hostport):
     return s, s.recv(4096)
 
 
-def test_connect_tunnels_in_scope_host(echo_server, audit):
+def test_connect_tunnels_in_scope_host(echo_server, audit_log):
     proxy = _proxy(Scope(scope=[r"127\.0\.0\.1"]))
     try:
         s, head = _connect(proxy, f"127.0.0.1:{echo_server}")
@@ -188,10 +196,10 @@ def test_connect_tunnels_in_scope_host(echo_server, audit):
             assert s.recv(1024) == b"echo:ping"
     finally:
         proxy.close()
-    assert any(e["method"] == "CONNECT" and e["status"] == "tunnel" for e in _audit_lines(audit))
+    assert any(e["method"] == "CONNECT" and e["status"] == "tunnel" for e in _audit_lines(audit_log))
 
 
-def test_connect_to_out_of_scope_host_is_blocked(audit):
+def test_connect_to_out_of_scope_host_is_blocked(audit_log):
     proxy = _proxy(Scope(scope=[r"in-scope\.example"]))
     try:
         s, head = _connect(proxy, "other.example:443")
@@ -199,10 +207,10 @@ def test_connect_to_out_of_scope_host_is_blocked(audit):
     finally:
         proxy.close()
     assert head.startswith(b"HTTP/1.1 403")
-    assert any(e["method"] == "CONNECT" and e["status"] == "blocked" for e in _audit_lines(audit))
+    assert any(e["method"] == "CONNECT" and e["status"] == "blocked" for e in _audit_lines(audit_log))
 
 
-def test_https_blocked_by_a_path_scope_is_a_problem(audit):
+def test_https_blocked_by_a_path_scope_is_a_problem(audit_log):
     # Paths inside the tunnel cannot be checked, so the host stays blocked,
     # but an empty crawl because of it must not look clean
     scope = Scope(scope=[r"target\.example/app"])
@@ -218,7 +226,7 @@ def test_https_blocked_by_a_path_scope_is_a_problem(audit):
         proxy.close()
 
 
-def test_connect_failure_gives_502(audit):
+def test_connect_failure_gives_502(audit_log):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         dead = s.getsockname()[1]
@@ -231,7 +239,7 @@ def test_connect_failure_gives_502(audit):
     assert head.startswith(b"HTTP/1.1 502")
 
 
-def test_connect_goes_through_upstream_proxy_when_set(echo_server, audit, monkeypatch):
+def test_connect_goes_through_upstream_proxy_when_set(echo_server, audit_log, monkeypatch):
     # --proxy (Burp/ZAP): the tunnel is opened by CONNECTing through it
     seen = []
     up = socket.socket()
@@ -247,7 +255,7 @@ def test_connect_goes_through_upstream_proxy_when_set(echo_server, audit, monkey
             conn.sendall(b"burp:" + data)
 
     threading.Thread(target=fake_burp, daemon=True).start()
-    monkeypatch.setitem(throttle._conf(), "proxies",
+    monkeypatch.setitem(engine.settings(), "proxies",
                         {"https": f"http://127.0.0.1:{up.getsockname()[1]}"})
     proxy = _proxy()
     try:
@@ -276,7 +284,7 @@ class _Redirector(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def test_browser_never_gets_a_redirect_the_run_policy_blocks(audit):
+def test_browser_never_gets_a_redirect_the_run_policy_blocks(audit_log):
     # Chrome follows a 3xx itself as a new request, which the scope gate
     # alone would let through with no --scope set. The proxy holds the 3xx
     # to the same redirect policy as every other session.
@@ -284,7 +292,7 @@ def test_browser_never_gets_a_redirect_the_run_policy_blocks(audit):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     scope = Scope()
-    throttle.set_redirect_guard(throttle.scope_redirect_guard(scope))
+    redirects.set_redirect_guard(redirects.scope_redirect_guard(scope))
     proxy = _proxy(scope)
     try:
         away = _via(proxy, "GET", f"{base}/away", allow_redirects=False)
@@ -292,11 +300,37 @@ def test_browser_never_gets_a_redirect_the_run_policy_blocks(audit):
     finally:
         proxy.close()
         srv.shutdown()
-        throttle.set_redirect_guard(None)
+        redirects.set_redirect_guard(None)
     assert away.status_code == 403
     assert away.content == BLOCK_BODY
     assert "Location" not in away.headers
     # A same-host, in-scope redirect still reaches the browser
     assert inside.status_code == 302
     assert inside.headers["Location"] == "/landing"
-    assert any(e["url"].endswith("/away") and e["status"] == "blocked" for e in _audit_lines(audit))
+    assert any(e["url"].endswith("/away") and e["status"] == "blocked" for e in _audit_lines(audit_log))
+
+
+# --- other users of the machine ---------------------------------------------------
+
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"), reason="only Linux tells who holds a connection")
+def test_the_owner_of_a_connection_is_found():
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        with socket.create_connection(server.getsockname()) as client:
+            assert browser_proxy._client_uid(client.getsockname()[1], server.getsockname()[1]) == os.getuid()
+        assert browser_proxy._client_uid(1, server.getsockname()[1]) is None
+
+
+@pytest.mark.parametrize("uid,served", [(None, True), (os.getuid(), True), (os.getuid() + 1, False)])
+def test_another_user_cannot_use_the_proxy(upstream, audit_log, monkeypatch, uid, served):
+    monkeypatch.setattr(browser_proxy, "_client_uid", lambda *ports: uid)
+    HITS.clear()
+    proxy = _proxy()
+    try:
+        if served:
+            assert _via(proxy, "GET", f"{upstream}/x").status_code == 200
+        else:
+            with pytest.raises(requests.RequestException):
+                _via(proxy, "GET", f"{upstream}/x")
+    finally:
+        proxy.close()
+    assert bool(HITS) == served

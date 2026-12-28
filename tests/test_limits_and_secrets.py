@@ -12,7 +12,16 @@ from fuzzbucket.core import report
 from fuzzbucket.core.base_fuzzer import AbstractFuzzer
 from fuzzbucket.core.scope import Scope
 from fuzzbucket.core.utility import get_cfg
-from fuzzbucket.runtime import engine, runstate, session_guard, throttle
+from fuzzbucket.runtime import (
+    audit,
+    budget,
+    engine,
+    pacing,
+    runstate,
+    session_guard,
+    sessions,
+    throttle,
+)
 from fuzzbucket.runtime.browser_proxy import BrowserProxy
 
 URL = "http://target.test/item"
@@ -38,27 +47,27 @@ def wire(monkeypatch):
 
 
 def test_retries_count_against_max_requests(wire):
-    throttle.set_budget(max_requests=2)
+    budget.set_budget(max_requests=2)
     wire.codes = [503] * 10
-    with pytest.raises(throttle.BudgetExceeded):
-        throttle.build_session().get(URL)
+    with pytest.raises(budget.BudgetExceeded):
+        sessions.build_session().get(URL)
     assert len(wire.sent) == 2
 
 
 @pytest.mark.parametrize("status", [429, 503])
 def test_a_post_is_never_sent_twice(wire, status):
     wire.codes = [status] * 10
-    assert throttle.build_session().post(URL, data={"a": "1"}).status_code == status
+    assert sessions.build_session().post(URL, data={"a": "1"}).status_code == status
     assert len(wire.sent) == 1
-    assert throttle.stats().snapshot()["refused"] == 1
+    assert pacing.stats().snapshot()["refused"] == 1
 
 
 @pytest.mark.parametrize("status", [429, 503])
 def test_a_get_still_refused_after_the_retries_is_counted(wire, status):
     wire.codes = [status] * 50
-    throttle.build_session().get(URL)
+    sessions.build_session().get(URL)
     assert len(wire.sent) > 1
-    assert throttle.stats().snapshot()["refused"] == 1
+    assert pacing.stats().snapshot()["refused"] == 1
 
 
 def test_a_browser_tunnel_counts_against_the_budget(monkeypatch):
@@ -66,8 +75,8 @@ def test_a_browser_tunnel_counts_against_the_budget(monkeypatch):
     monkeypatch.setattr("socket.create_connection", lambda *a, **k: dialled.append(a) or 1 / 0)
     with engine.activate():
         throttle.configure({})
-        throttle.set_budget(max_requests=1)
-        assert throttle.take_budget() is None
+        budget.set_budget(max_requests=1)
+        assert budget.take_budget() is None
         handler = SimpleNamespace(path="target.test:443", command="CONNECT", headers={},
                                   send_error=lambda code, *a: errors.append(code))
         BrowserProxy(scope=None)._connect(handler)
@@ -125,13 +134,15 @@ def test_ordinary_names_are_not_redacted():
 
 def test_the_request_log_leaves_out_secrets(wire, tmp_path):
     log = tmp_path / "requests.jsonl"
-    throttle.set_audit_log(str(log))
-    throttle.build_session().get(URL + "?token=s3cret&id=1")
-    throttle.set_audit_log(None)
+    audit.set_audit_log(str(log))
+    sessions.build_session().get(URL + "?token=s3cret&id=1")
+    audit.set_audit_log(None)
     assert "s3cret" not in log.read_text() and "id=1" in log.read_text()
 
 
 class _Fuzzer(AbstractFuzzer):
+    ctx = None
+
     def __init__(self, answers):
         self.cfg, self.bail_event, self.headers = get_cfg(), None, {}
         self.answers = answers

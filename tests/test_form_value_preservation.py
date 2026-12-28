@@ -198,6 +198,12 @@ def test_dynamic_crawler_preserves_form_values_without_selenium_install(monkeypa
     class Browser:
         driver = Driver()
 
+        def forget(self):
+            pass
+
+        def note_blocked(self, page):
+            pass
+
         def close(self):
             pass
 

@@ -11,8 +11,9 @@
     It is a front-loaded shortlist, not a replacement for the wordlist: the
     tailored payloads are tried first, the wordlist still follows.
 """
-
 import re
+from collections.abc import Callable, Iterable
+from typing import Any
 from urllib.parse import quote
 
 from ..core.utility import get_cfg
@@ -30,7 +31,7 @@ COMMENT = "comment"
 HREF_JS = "href_js"
 
 
-def _in_script(before):
+def _in_script(before: str) -> bool:
     """True if the last <script> before the marker is still open."""
     opens = [m.end() for m in re.finditer(r"(?i)<script\b[^>]*>", before)]
     closes = [m.end() for m in re.finditer(r"(?i)</script\s*>", before)]
@@ -39,11 +40,11 @@ def _in_script(before):
     return last_open > last_close
 
 
-def _in_comment(before):
+def _in_comment(before: str) -> bool:
     return before.rfind("<!--") > before.rfind("-->")
 
 
-def _attr_quote(before):
+def _attr_quote(before: str) -> str:
     """
         Looking back from the marker inside a tag, is the value double-quoted,
         single-quoted or unquoted? Returns '"', "'" or ''.
@@ -56,7 +57,7 @@ def _attr_quote(before):
     return ""
 
 
-def _classify(before, after):
+def _classify(before: str, after: str) -> str:
     if _in_comment(before):
         return COMMENT
     if _in_script(before):
@@ -84,7 +85,7 @@ def _classify(before, after):
     return HTML_TEXT
 
 
-def detect_contexts(html, marker):
+def detect_contexts(html: str, marker: str) -> set[str]:
     """
         The set of contexts in which `marker` appears in `html`. Empty if the
         marker is not found (not reflected).
@@ -98,12 +99,12 @@ def detect_contexts(html, marker):
     return contexts
 
 
-def _js(token):
+def _js(token: str) -> str:
     """The executable fragment carrying the token (single-quoted inside)."""
     return "window.__XSS_CANARY__='%s'" % token
 
 
-def _breakouts(context, token):
+def _breakouts(context: str, token: str) -> list[str]:
     j = _js(token)
     # Event handlers are double-quoted so the detector's on<handler>="...token..."
     # rule confirms them.
@@ -122,7 +123,7 @@ def _breakouts(context, token):
     }.get(context, [])
 
 
-def context_payloads(contexts, token):
+def context_payloads(contexts: Iterable[str], token: str) -> list[tuple[str, str]]:
     """
         Break-out payloads for the detected contexts as (label, marked) pairs,
         the token already embedded. De-duplicated, order preserved.
@@ -143,11 +144,11 @@ def context_payloads(contexts, token):
     return out
 
 
-def _tamper_chain():
+def _tamper_chain() -> list[str]:
     return list((get_cfg().get("mutate") or {}).get("tamper") or [])
 
 
-def prebuilt_context_payloads(html, marker, token):
+def prebuilt_context_payloads(html: str, marker: str, token: str) -> list[tuple[str, str, str]]:
     """
         Convenience for the fuzzers: detect contexts in `html` (where `marker`
         was reflected) and return (label, marked, url_encoded) tuples ready to
@@ -157,7 +158,7 @@ def prebuilt_context_payloads(html, marker, token):
     return [(label, marked, quote(marked, safe="")) for label, marked in context_payloads(contexts, token)]
 
 
-def context_payloads_via_probe(send, token, probe=None):
+def context_payloads_via_probe(send: Callable[..., Any], token: str, probe: str | None = None) -> list[str]:
     """
         Send a harmless probe through `send(value) -> response`, find where it
         is reflected, and return the context-tailored break-out payloads as

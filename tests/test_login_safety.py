@@ -16,7 +16,7 @@ from fuzzbucket.auth.auth import login
 from fuzzbucket.core import controller
 from fuzzbucket.core.cli import build_parser
 from fuzzbucket.core.utility import get_cfg, reset_cfg
-from fuzzbucket.runtime import runstate, throttle
+from fuzzbucket.runtime import runstate, sessions, throttle
 
 FORM = "<form method='post' action='{}'><input name='user'><input type='password' name='pass'></form>"
 SEARCH = "<form action='/search'><input name='q'></form>"
@@ -107,7 +107,7 @@ def test_dropped_login_request_is_sent_once_more(app, monkeypatch):
             raise requests.exceptions.ConnectionError("connection reset")
         return real(self, request, **kw)
     monkeypatch.setattr(throttle.HTTPAdapter, "send", flaky)
-    assert login(throttle.build_session(), app.url, "admin", "s3cret", "/login")
+    assert login(sessions.build_session(), app.url, "admin", "s3cret", "/login")
 
 
 # --- which form, which host -------------------------------------------------
@@ -115,21 +115,21 @@ def test_dropped_login_request_is_sent_once_more(app, monkeypatch):
 def test_login_uses_the_form_with_the_password_field(make_app):
     # A search box in the page header used to be picked as the login form
     app = make_app(SEARCH + FORM.format("/login"))
-    assert login(throttle.build_session(), app.url, "admin", "s3cret", "/login")
+    assert login(sessions.build_session(), app.url, "admin", "s3cret", "/login")
 
 
 def test_login_prefers_the_login_form_over_a_register_form(make_app):
     register = ("<form method='post' action='/register'><input name='email'><input type='password' name='p1'>"
                 "<input type='password' name='p2'></form>")
     app = make_app(register + FORM.format("/login"))
-    assert login(throttle.build_session(), app.url, "admin", "s3cret", "/login")
+    assert login(sessions.build_session(), app.url, "admin", "s3cret", "/login")
     assert not [r for r in app.log if r[1].startswith("/register")]
 
 
 def test_credentials_are_not_sent_to_another_host(make_app):
     other = make_app()
     app = make_app(FORM.format(other.url.replace("127.0.0.1", "localhost") + "/login"))
-    assert not login(throttle.build_session(), app.url, "admin", "s3cret", "/login")
+    assert not login(sessions.build_session(), app.url, "admin", "s3cret", "/login")
     assert other.log == []
     assert any("credentials were not sent" in p for p in runstate.problems())
 
@@ -137,11 +137,11 @@ def test_credentials_are_not_sent_to_another_host(make_app):
 def test_credentials_are_not_sent_to_another_port(make_app):
     other = make_app()
     app = make_app(FORM.format(other.url + "/login"))
-    assert not login(throttle.build_session(), app.url, "admin", "s3cret", "/login")
+    assert not login(sessions.build_session(), app.url, "admin", "s3cret", "/login")
     assert other.log == []
     # Naming it as the login page is another matter
-    assert login(throttle.build_session(), app.url, "admin", "s3cret", app.url + "/login") is False
-    assert login(throttle.build_session(), app.url, "admin", "s3cret", other.url + "/login")
+    assert login(sessions.build_session(), app.url, "admin", "s3cret", app.url + "/login") is False
+    assert login(sessions.build_session(), app.url, "admin", "s3cret", other.url + "/login")
 
 
 def test_login_never_moves_from_https_to_http():

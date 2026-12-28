@@ -7,9 +7,9 @@
     payload class (SQLi, XSS, traversal, ...). A transform that does not apply
     to a given payload just returns it unchanged.
 """
-
 import random
 import re
+from collections.abc import Callable
 from urllib.parse import quote
 
 # SQL keywords we know how to pad / recase. Kept short on purpose: these are the
@@ -21,63 +21,63 @@ _SQL_KEYWORDS = (
 )
 
 
-def urlencode(p):
+def urlencode(p: str) -> str:
     """Percent-encode everything that is not strictly unreserved."""
     return quote(p, safe="")
 
 
-def doubleurlencode(p):
+def doubleurlencode(p: str) -> str:
     """Percent-encode, then percent-encode the result again."""
     return quote(quote(p, safe=""), safe="")
 
 
-def charencode(p):
+def charencode(p: str) -> str:
     """Percent-encode every byte, reserved or not (sqlmap 'charencode')."""
     return "".join("%%%02X" % b for b in p.encode("utf-8", "surrogatepass"))
 
 
-def htmlencode(p):
+def htmlencode(p: str) -> str:
     """Turn each character into a decimal HTML entity (&#NN;)."""
     return "".join("&#%d;" % ord(c) for c in p)
 
 
-def htmlencodehex(p):
+def htmlencodehex(p: str) -> str:
     """Turn each character into a hex HTML entity (&#xNN;)."""
     return "".join("&#x%x;" % ord(c) for c in p)
 
 
-def randomcase(p):
+def randomcase(p: str) -> str:
     """Randomly upper/lower each alpha character. Non-deterministic by design."""
     return "".join(random.choice((c.upper(), c.lower())) if c.isalpha() else c for c in p)
 
 
-def uppercase(p):
+def uppercase(p: str) -> str:
     return p.upper()
 
 
-def lowercase(p):
+def lowercase(p: str) -> str:
     return p.lower()
 
 
-def space2comment(p):
+def space2comment(p: str) -> str:
     """Replace run-of-the-mill spaces with an empty SQL inline comment."""
     return re.sub(r" +", "/**/", p)
 
 
-def space2plus(p):
+def space2plus(p: str) -> str:
     return p.replace(" ", "+")
 
 
-def space2newline(p):
+def space2newline(p: str) -> str:
     """Swap spaces for an encoded newline (dodges 'space' signatures)."""
     return p.replace(" ", "%0a")
 
 
-def space2tab(p):
+def space2tab(p: str) -> str:
     return p.replace(" ", "%09")
 
 
-def inlinecomment(p):
+def inlinecomment(p: str) -> str:
     """
         Drop an empty inline comment between adjacent SQL keywords, e.g.
         'UNION SELECT' -> 'UNION/**/SELECT'. Only touches known keyword pairs so
@@ -88,22 +88,22 @@ def inlinecomment(p):
     return pattern.sub(lambda m: m.group(1) + "/**/", p)
 
 
-def equaltolike(p):
+def equaltolike(p: str) -> str:
     """Rewrite '=' comparisons as ' LIKE ' (survives '=' blacklists)."""
     return re.sub(r"\s*=\s*", " LIKE ", p)
 
 
-def appendnull(p):
+def appendnull(p: str) -> str:
     """Append an encoded NUL byte (old path/string truncation trick)."""
     return p + "%00"
 
 
-def apostrophemask(p):
+def apostrophemask(p: str) -> str:
     """Replace ASCII apostrophes with the UTF-8 fullwidth apostrophe (U+FF07)."""
     return p.replace("'", "%EF%BC%87")
 
 
-def versionedcomment(p):
+def versionedcomment(p: str) -> str:
     """Wrap SQL keywords in MySQL versioned comments: SELECT -> /*!SELECT*/."""
     kw = "|".join(_SQL_KEYWORDS)
     return re.sub(r"(?i)\b(%s)\b" % kw, lambda m: "/*!%s*/" % m.group(1), p)
@@ -132,11 +132,11 @@ TAMPERS = {
 }
 
 
-def get(name):
+def get(name: str) -> Callable[[str], str] | None:
     """Return the transform function for a tamper name, or None."""
     entry = TAMPERS.get(name)
     return entry[0] if entry else None
 
 
-def names():
+def names() -> list[str]:
     return list(TAMPERS.keys())

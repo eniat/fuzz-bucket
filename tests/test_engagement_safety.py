@@ -16,6 +16,7 @@ from fuzzbucket.core import controller, report
 from fuzzbucket.core.base_fuzzer import AbstractFuzzer
 from fuzzbucket.core.cli import build_parser
 from fuzzbucket.core.reporting import Finding
+from fuzzbucket.core.run_options import Options
 from fuzzbucket.runtime import session_guard
 
 LOG = []
@@ -176,6 +177,7 @@ def test_evidence_redacts_credentials():
 
 class _Fuzzer(AbstractFuzzer):
     """Minimal fuzzer that answers from a scripted list of responses."""
+    ctx = None
 
     def __init__(self, responses):
         super().__init__(base_url="http://127.0.0.1/", session=requests.Session())
@@ -213,18 +215,15 @@ def test_runbatch_analyses_error_responses():
 
 
 def test_logged_out_response_is_never_analysed(monkeypatch):
-    class Args:
-        auth, username, password, login_path, start_url = True, "u", "p", "/login", "http://127.0.0.1/"
-    session_guard.configure(Args)
+    session_guard.configure(Options(auth=True, username="u", password="p", login_path="/login",
+                                    start_url="http://127.0.0.1/"))
     monkeypatch.setattr(session_guard, "recover", lambda session, ctx: False)
     try:
         f = _Fuzzer([_resp(302, "/login")])
         f.run_batch([("GET", "http://127.0.0.1/x", {}, {})], concurrency=1)
         assert f.seen == [], "a logged-out redirect was analysed as the app's answer"
     finally:
-        class Off:
-            auth, username = False, None
-        session_guard.configure(Off)
+        session_guard.configure(Options())
 
 
 def test_collapse_merges_contexts_and_keeps_confidence():
@@ -298,22 +297,22 @@ def test_targeted_requests_still_follow_in_scope_redirect(app, tmp_path):
 
 def test_session_redirect_guard_stops_at_the_blocked_hop(app):
     from fuzzbucket.core.scope import Scope
-    from fuzzbucket.runtime import throttle
+    from fuzzbucket.runtime import engine, redirects, sessions, throttle
 
     throttle.configure({})
     try:
-        throttle.set_redirect_guard(throttle.scope_redirect_guard(Scope(scope=["/public"])))
-        res = throttle.build_session().get(f"{app}/public/redirect-out", timeout=5)
+        redirects.set_redirect_guard(redirects.scope_redirect_guard(Scope(scope=["/public"])))
+        res = sessions.build_session().get(f"{app}/public/redirect-out", timeout=5)
         # The 3xx comes back to the caller instead of the out-of-scope page
         assert res.status_code == 302
         assert res.headers["Location"] == "/admin/redirected"
-        assert throttle.build_session().get(f"{app}/public/redirect-in", timeout=5).status_code == 200
+        assert sessions.build_session().get(f"{app}/public/redirect-in", timeout=5).status_code == 200
         # The denylist applies to redirect targets too
-        guard = throttle.scope_redirect_guard(Scope())
+        guard = redirects.scope_redirect_guard(Scope())
         assert not guard("http://t/a", "http://t/logout")
         assert guard("http://t/a", "https://t/b")
         assert not guard("http://t/a", "http://evil.test/b")
     finally:
         throttle.configure({})
     # configure() starts every run without a policy
-    assert throttle._conf()["redirect_guard"] is None
+    assert engine.settings()["redirect_guard"] is None

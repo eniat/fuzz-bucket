@@ -153,6 +153,49 @@ def test_query_and_fragment_are_tested_in_one_load():
         assert in_query in urlparse(url).query and in_fragment in urlparse(url).fragment
 
 
+def _dom_queries(form=None, **endpoint):
+    from fuzzbucket.fuzzers.xss_dom import DomXSSFuzzer
+    fuzzer = DomXSSFuzzer("http://t/", ctx=controller.build_ctx(SimpleNamespace()))
+    fuzzer.prepare({"forms": [form] if form else [], "endpoints": [endpoint] if endpoint else []})
+    assert len(fuzzer.candidates) % len(fuzzer.pre_payloads) == 0
+    # The parameters that carry a payload, and the values of the others
+    out = {}
+    for url, _raw, canaries in fuzzer.candidates:
+        query = {k: v[0] for k, v in parse_qs(urlparse(url).query, keep_blank_values=True).items()}
+        hit = tuple(n for n, v in query.items() if any(token in v for _label, token in canaries))
+        out.setdefault(hit, []).append({n: v for n, v in query.items() if n not in hit})
+    return {hit: others[0] for hit, others in out.items()}
+
+
+def test_dom_payload_goes_in_one_parameter_and_the_others_keep_their_value():
+    # In every parameter at once, ?page= no longer opened the page
+    assert _dom_queries(url="/", params=["page", "q"], values={"page": "search"}) == {
+        ("page",): {"q": "1"}, ("q",): {"page": "search"}}
+
+
+def test_dom_check_honours_param_and_the_skip_list():
+    values = {"page": "search", "q": "a", "csrf_token": "t0k"}
+    only = {"form_fields": sorted(values), "values": values, "fuzz_only": {"q"}}
+    assert _dom_queries(url="/", params=sorted(values), values=values, fuzz_only={"q"}) == {
+        ("q",): {"page": "search", "csrf_token": "t0k"}}
+    assert _dom_queries(form={"url": "/", "method": "GET", **only}) == {
+        ("q",): {"page": "search", "csrf_token": "t0k"}}
+    assert set(_dom_queries(url="/", params=sorted(values), values=values)) == {("page",), ("q",)}
+
+
+def test_dom_fragment_is_tested_when_no_parameter_can_be():
+    assert _dom_queries(url="/", params=["token"], values={"token": "t0k"}) == {(): {"token": "t0k"}}
+
+
+def test_dom_check_of_a_targeted_get_is_not_doubled():
+    # It is handed over as an endpoint and as a form
+    from fuzzbucket.fuzzers.xss_dom import DomXSSFuzzer
+    fuzzer = DomXSSFuzzer("http://t/", ctx=controller.build_ctx(SimpleNamespace()))
+    fuzzer.prepare({"forms": [{"url": "http://t/", "method": "GET", "form_fields": ["q"], "values": {"q": "a"}}],
+                    "endpoints": [{"url": "http://t/", "params": ["q"], "values": {"q": "a"}}]})
+    assert len(fuzzer.candidates) == len(fuzzer.pre_payloads)
+
+
 # --- stored XSS ----------------------------------------------------------------
 
 class _Guestbook(BaseHTTPRequestHandler):

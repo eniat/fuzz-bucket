@@ -11,11 +11,12 @@ from fuzzbucket.auth import auth
 from fuzzbucket.core import controller
 from fuzzbucket.core.controller import targeted
 from fuzzbucket.core.reporting import Finding
+from fuzzbucket.core.run_options import Options
 from fuzzbucket.core.utility import collapse_duplicates
 from fuzzbucket.fuzzers import oob
 from fuzzbucket.fuzzers._inject_common import analyze_injection
 from fuzzbucket.fuzzers.active_checks import InjectionPoint
-from fuzzbucket.runtime import engine, runstate, throttle
+from fuzzbucket.runtime import engine, runstate, sessions, throttle
 
 SQL_ERROR = "You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version"
 CANARY = "XSSCanary-1"
@@ -94,7 +95,7 @@ def test_naming_one_path_parameter_keeps_the_others(monkeypatch):
     spec = SimpleNamespace(method="GET", url="http://t.test/o/7/u/9", query_values={}, json_body=None)
     meta = {"base": "http://t.test", "template": "/o/{org}/u/{id}", "values": {"org": 7, "id": 9}}
     with engine.activate():
-        targeted.run_path_param_checks(ctx, SimpleNamespace(param=["id"], fuzz_ssti=True), spec, meta, None, None)
+        targeted.run_path_param_checks(ctx, Options(param=["id"], fuzz_ssti=True), spec, meta, None, None)
     assert [p.param for p in seen] == ["path:id"]
     seen[0].send("Z")
     assert sent[-1] == "http://t.test/o/7/u/Z"
@@ -126,8 +127,8 @@ def test_a_csrf_token_is_read_from_the_page_the_form_was_on(monkeypatch):
     monkeypatch.setattr(throttle.requests.Session, "request", request)
     with engine.activate():
         throttle.configure({})
-        throttle.note_form_page("http://t.test/save", "http://t.test/form")
-        throttle.build_session().post("http://t.test/save", data={"csrf": "stale", "q": "1"})
+        sessions.note_form_page("http://t.test/save", "http://t.test/form")
+        sessions.build_session().post("http://t.test/save", data={"csrf": "stale", "q": "1"})
     assert [g[:2] for g in got] == [("GET", "http://t.test/form"), ("POST", "http://t.test/save")]
     assert got[-1][2]["csrf"] == "fresh"
 
@@ -188,7 +189,7 @@ def test_a_collaborator_is_asked_again_and_a_dead_one_is_a_problem(monkeypatch):
 def test_a_check_that_cannot_test_json_is_not_a_clean_scan():
     ctx = SimpleNamespace(util=SimpleNamespace(status=lambda *a: None))
     spec = SimpleNamespace(json_body={"a": 1}, url="http://t.test/", method="POST")
-    args = SimpleNamespace(fuzz_sqli=False, xss_params=False, xss_forms=False, fuzz_sqli_b=True)
+    args = Options(fuzz_sqli=False, xss_params=False, xss_forms=False, fuzz_sqli_b=True)
     with engine.activate():
         assert targeted.run_json_target(ctx, args, spec, None, None, None) == []
         assert any("sqli-blind" in p for p in runstate.problems())

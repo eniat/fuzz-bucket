@@ -117,6 +117,9 @@ class _Browser:
     def _get(self, url):
         raise self._exc
 
+    def forget(self):
+        pass
+
     def close(self):
         self.closed = True
 

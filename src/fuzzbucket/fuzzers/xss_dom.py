@@ -1,17 +1,28 @@
+from __future__ import annotations
+
 import logging
 import shlex
+import threading
 import time
-from urllib.parse import quote, urlparse
+from collections.abc import Collection, Iterator
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, quote, urlparse
 from uuid import uuid4
 
+import requests
 from requests.cookies import RequestsCookieJar
 
-from ..core.base_fuzzer import AbstractFuzzer
+from ..core.base_fuzzer import AbstractFuzzer, Found, given
 from ..core.report import redact_body, redact_url
 from ..core.reporting import Finding
+from ..core.utility import is_fuzzable_field, query_string
 from ..runtime import runstate
-from ..runtime.browser import BROWSER_ERRORS, is_alive, open_page
-from ..runtime.context import AppContext
+from ..runtime.browser import BROWSER_ERRORS, Browser, is_alive, open_page
+from ..runtime.context import AppContext, Config
+
+if TYPE_CHECKING:
+    from selenium.webdriver.remote.webdriver import WebDriver
+
 
 log = logging.getLogger(__name__)
 
@@ -29,25 +40,44 @@ return ls || ss;
 """
 
 
-def _new_token():
+def _new_token() -> str:
     return f"XSSCanary-{uuid4().hex[:8]}"
 
 
-def _candidate(url, params, raw):
+def _candidates(url: str, fields: list[str], payloads: list[str], values: dict[str, Any] | None = None,
+                fuzz_only: Collection[str] | None = None) -> Iterator[tuple[str, str, list[tuple[str, str]], tuple]]:
     """
-        One page load that tests both sources: the payload in every query
-        parameter and in the #fragment, each with its own canary.
-        Returns (url, raw payload, [(label, canary), ...]).
+        The page loads that test one page: every payload in one parameter at a
+        time, the others at their captured value (or '1'), so a page that
+        routes on ?page=x still opens. The #fragment is a source of its own and
+        goes with the first parameter. Every payload has its own canary:
+        localStorage and sessionStorage outlive the page load, so a shared one
+        that a vulnerable page stored would "confirm" every later page.
+        Yields (url, raw payload, [(label, canary), ...], key), where the key
+        is the same for the same test of the same page.
     """
-    in_query, in_fragment = _new_token(), _new_token()
-    query = "&".join(f"{p}={quote(raw.replace('{CANARY}', in_query), safe='')}" for p in params)
-    fragment = quote(raw.replace("{CANARY}", in_fragment), safe="")
-    sep = "&" if "?" in url else "?"
-    return (f"{url.split('#', 1)[0]}{sep}{query}#{fragment}", raw,
-            [(",".join(params), in_query), ("#fragment", in_fragment)])
+    parts = urlparse(url)
+    page = parts._replace(query="", fragment="").geturl()
+    there = {name: (v[0] if len(v) == 1 else v) for name, v in parse_qs(parts.query, keep_blank_values=True).items()}
+    known = {**there, **(values or {})}
+    sent = {**there, **{f: known.get(f, "1") for f in fields}}
+    targets = [f for f in fields if (f in fuzz_only if fuzz_only else is_fuzzable_field(f))]
+    # Nothing but a token in the query: the fragment is still tested
+    for number, target in enumerate(targets or ([] if fuzz_only else [None])):
+        others = tuple(sorted((name, str(value)) for name, value in sent.items() if name != target))
+        for raw in payloads:
+            query, fragment, canaries = dict(sent), "", []
+            if target is not None:
+                canaries.append((target, _new_token()))
+                query[target] = raw.replace("{CANARY}", canaries[-1][1])
+            if number == 0:
+                canaries.append(("#fragment", _new_token()))
+                fragment = "#" + quote(raw.replace("{CANARY}", canaries[-1][1]), safe="")
+            yield (f"{page}?{query_string(query, quote_keys=True)}{fragment}", raw, canaries,
+                   (page, raw, target, others))
 
 
-def _cookie_domain(domain, host):
+def _cookie_domain(domain: str, host: str) -> str | None:
     """
         The domain to give Chrome for a session cookie: "" for one that belongs
         to this host alone, None for a cookie of another host.
@@ -65,11 +95,15 @@ class DomXSSFuzzer(AbstractFuzzer):
     """
     name: str = "xss_dom"
 
-    def __init__(self, base_url, session=None, bail_event=None, cfg=None, auth=False, login_username=None, login_password=None, login_path=None, token=None, headers=None, headless=True, ctx: AppContext | None = None):
+    def __init__(self, base_url: str, session: requests.Session | None = None,
+                 bail_event: threading.Event | None = None, cfg: Config | None = None, auth: bool = False,
+                 login_username: str | None = None, login_password: str | None = None, login_path: str | None = None,
+                 token: str | None = None, headers: dict[str, str] | None = None, headless: bool = True,
+                 ctx: AppContext | None = None) -> None:
         super().__init__(base_url=base_url, session=session, headers=headers, bail_event=bail_event, cfg=cfg)
-        self.ctx = ctx
-        if self.ctx is None:
+        if ctx is None:
             raise ValueError("XSS Dom Fuzzer requires an AppContext")
+        self.ctx = ctx
 
         if self.cfg["http"]["add_referer"]:
             self.headers["Referer"] = self.base_url
@@ -88,7 +122,7 @@ class DomXSSFuzzer(AbstractFuzzer):
         self.auth = auth
 
 
-    def prepare(self, ctx):
+    def prepare(self, ctx: Found) -> None:
         """
             Build payloads and candidates
         """
@@ -96,79 +130,122 @@ class DomXSSFuzzer(AbstractFuzzer):
             self.candidates = []
             return
 
-        if isinstance(ctx, dict):
-            forms = ctx.get("forms")
-            endpoints = ctx.get("endpoints")
-        else:
-            forms = getattr(ctx, "forms", None)
-            endpoints = getattr(ctx, "endpoints", None)
-
         parsed = urlparse(self.base_url)
         origin = f"{parsed.scheme}://{parsed.netloc}"
 
-        # Build candidates
-        cand = []
+        # A targeted GET is here twice, as an endpoint and as a form
+        dedup: dict = {}
 
-        for form in (forms or []):
-            # Build URLs from forms
-            url = form.get("url")
-            method = (form.get("method") or "GET").upper()
-            fields = form.get("form_fields") or []
+        def add(url: str, fields: list[str], item: dict[str, Any]) -> None:
+            if not url or not fields:
+                return
+            url = url if url.startswith("http") else f"{origin}{url}"
+            for full, raw, canaries, key in _candidates(url, fields, self.pre_payloads, item.get("values"),
+                                                        item.get("fuzz_only")):
+                dedup.setdefault(key, (full, raw, canaries))
 
-            # Only fuzz get forms with fields
-            if not url or method != "GET" or not fields:
-                continue
-            if not url.startswith("http"):
-                url = f"{origin}{url}"
+        for form in given(ctx, "forms"):
+            # A page only reads what is in its address, so only GET forms
+            if (form.get("method") or "GET").upper() == "GET":
+                add(form.get("url") or "", form.get("form_fields") or [], form)
 
-            # Try all DOM specific payloads. Each test gets its own canary:
-            # localStorage/sessionStorage outlive the page load, so a shared
-            # token stored by one vulnerable page would "confirm" every later
-            # page on the same origin.
-            for raw in (self.pre_payloads or []):
-                cand.append(_candidate(url, fields, raw))
+        for ep in given(ctx, "endpoints"):
+            if isinstance(ep, dict):
+                add(ep.get("url") or "", list(ep.get("params") or []), ep)
 
-        for ep in (endpoints or []):
-            # Build URLs from endpoints
-            if not isinstance(ep, dict):
-                continue
-
-            raw_url = ep.get("url")
-            params = list(ep.get("params") or [])
-            if ep.get("fuzz_only"):
-                params = [p for p in params if p in ep.get("fuzz_only")]
-
-            if not raw_url or not params:
-                continue
-
-            # Normalize URLs
-            full_url = raw_url if raw_url.startswith("http") else f"{origin}{raw_url}"
-
-            for raw in (self.pre_payloads or []):
-                cand.append(_candidate(full_url, params, raw))
-
-        dedup = {}
-        for (u, raw, canaries) in cand:
-            page_key = u.split("?", 1)[0].split("#", 1)[0]
-            dedup.setdefault((page_key, raw, canaries[0][0]), (u, raw, canaries))
         self.candidates = list(dedup.values())
 
 
-    def run(self, ctx):
+    def _share_cookies(self, driver: WebDriver, origin: str) -> None:
         """
-            Build batch and execute via run_batch
+            Give Chrome the cookies of the session
+        """
+        host = urlparse(origin).hostname or ""
+        try:
+            open_page(driver, origin)
+            for c in self.session.cookies:
+                domain = _cookie_domain(c.domain, host)
+                # only push cookies that match the current origin
+                if not c.name or not c.value or domain is None:
+                    continue
+                cookie: dict[str, Any] = {"name": c.name, "value": c.value, "path": c.path or "/"}
+                # --cookie/-r cookies have no domain: Chrome then uses the current page's
+                if domain:
+                    cookie["domain"] = domain
+                if c.expires is not None:
+                    cookie["expiry"] = int(c.expires)
+                try:
+                    driver.add_cookie(cookie)
+                except BROWSER_ERRORS:
+                    log.debug("driver.add_cookie failed for %s", c.name, exc_info=True)
+        except BROWSER_ERRORS:
+            log.debug("Preloading origin & cookie copy failed", exc_info=True)
+
+    def _log_in(self, driver: WebDriver, origin: str) -> bool:
+        """
+            Log Chrome in, and give the session its cookies. False when the
+            login fails, which is reported.
+        """
+        if not self.ctx.auth.selenium_login(
+                driver,
+                base_url=origin,
+                username=self.login_username or "",
+                password=self.login_password or "",
+                login_path=self.login_path,
+                selectors=None
+        ):
+            self.ctx.util.status("[!] Selenium login failed")
+            log.warning("Selenium login failed during domXSS")
+            runstate.problem("the browser could not log in, so DOM XSS was not tested")
+            return False
+
+        try:
+            jar = RequestsCookieJar()
+            for c in driver.get_cookies():
+                if c.get("name") and c.get("value"):
+                    jar.set(name=c["name"], value=c["value"], domain=c.get("domain"), path=c.get("path") or "/")
+            self.session.cookies.update(jar)
+        except BROWSER_ERRORS:
+            log.debug("Copying cookies from driver back to session failed during collection", exc_info=True)
+        return True
+
+    def _try_all(self, browser: Browser) -> dict[Any, Finding]:
+        """
+            Open every candidate. Returns {key: finding}.
+        """
+        findings: dict = {}
+        page_rep: set | None = set() if self.bail_event is not None else None
+        total, untested = len(self.candidates), 0
+        for number, (fin_url, raw, canaries) in enumerate(self.candidates):
+            # If bail on first then bail
+            if self.bailed():
+                break
+            # Normalize the page key
+            page_key = fin_url.split("?", 1)[0].split("#", 1)[0]
+            if page_rep is not None and page_key in page_rep:
+                continue
+
+            try:
+                self._try_candidate(browser.driver, fin_url, page_key, raw, canaries, findings, page_rep)
+                browser.note_blocked(fin_url)
+            except BROWSER_ERRORS:
+                log.debug("DOM candidate failed for %s", fin_url, exc_info=True)
+                if not is_alive(browser.driver):
+                    runstate.problem(f"Chrome stopped during the DOM XSS check, so {total - number} of "
+                                     f"{total} page loads were not tested")
+                    return findings
+                untested += 1
+        if untested:
+            runstate.problem(f"{untested} of {total} page loads failed in the DOM XSS check (see --log)")
+        return findings
+
+    def run(self, ctx: Found) -> list[Finding]:
+        """
+            Load every candidate in Chrome and look at what its payload did
         """
         self.prepare(ctx)
-
-        parsed = urlparse(self.base_url)
-        origin = f"{parsed.scheme}://{parsed.netloc}"
-
-        candidates = self.candidates or []
-        if not candidates:
+        if not self.candidates:
             return []
-
-        findings = {}
-        page_rep = set() if self.bail_event is not None else None
 
         # Chrome is routed through the filtering proxy (scope, denylist, rate
         # limit, audit, --proxy); a browser that will not start is reported.
@@ -177,103 +254,21 @@ class DomXSSFuzzer(AbstractFuzzer):
         if browser is None:
             return []
 
-        driver = browser.driver
+        parsed = urlparse(self.base_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
         try:
-            try:
-                # Extra to match cookies from initial session
-                open_page(driver, origin)
-
-                if getattr(self, "session", None):
-                    for c in self.session.cookies:
-                        name = getattr(c, "name", None)
-                        value = getattr(c, "value", None)
-                        if not name or not value:
-                            continue
-
-                        domain = _cookie_domain(getattr(c, "domain", ""), parsed.hostname)
-                        path = getattr(c, "path", "/") or "/"
-
-                        # only push cookies that match the current origin
-                        if domain is None:
-                            continue
-
-                        ck = {"name": name, "value": value, "path": path}
-                        # --cookie/-r cookies have no domain: Chrome then uses the current page's
-                        if domain:
-                            ck["domain"] = domain
-                        exp = getattr(c, "expires", None)
-
-                        if exp is not None:
-                            ck["expiry"] = int(exp)
-
-                        try:
-                            driver.add_cookie(ck)
-                        except BROWSER_ERRORS:
-                            log.debug("driver.add_cookie failed for %s", name, exc_info=True)
-            except BROWSER_ERRORS:
-                log.debug("Preloading origin & cookie copy failed", exc_info=True)
-
-            # If selenium login true
-            if self.auth:
-                base_for_login = f"{parsed.scheme}://{parsed.netloc}"
-
-                if not self.ctx.auth.selenium_login(
-                        driver,
-                        base_url=base_for_login,
-                        username=self.login_username,
-                        password=self.login_password,
-                        login_path=self.login_path,
-                        selectors=None
-                ):
-                    self.ctx.util.status("[!] Selenium login failed")
-                    log.warning("Selenium login failed during domXSS")
-                    runstate.problem("the browser could not log in, so DOM XSS was not tested")
-                    return []
-
-                try:
-                    jar = RequestsCookieJar()
-                    for c in driver.get_cookies():
-                        name, value = c.get("name"), c.get("value")
-                        domain, path = c.get("domain"), c.get("path") or "/"
-
-                        if name and value:
-                            jar.set(name=name, value=value, domain=domain, path=path)
-
-                    if getattr(self, "session", None):
-                        self.session.cookies.update(jar)
-                except BROWSER_ERRORS:
-                    log.debug("Copying cookies from driver back to session failed during collection", exc_info=True)
-
-            untested = 0
-            for number, (fin_url, raw, canaries) in enumerate(candidates):
-                # If bail on first then bail
-                if self.bail_event and self.bail_event.is_set():
-                    break
-                # Normalize the page key
-                page_key = fin_url.split("?", 1)[0].split("#", 1)[0]
-
-                if page_rep is not None and page_key in page_rep:
-                    continue
-
-                try:
-                    self._try_candidate(driver, fin_url, page_key, raw, canaries, findings, page_rep)
-                except BROWSER_ERRORS:
-                    log.debug("DOM candidate failed for %s", fin_url, exc_info=True)
-                    if not is_alive(driver):
-                        runstate.problem(f"Chrome stopped during the DOM XSS check, so {len(candidates) - number} of "
-                                         f"{len(candidates)} page loads were not tested")
-                        untested = 0
-                        break
-                    untested += 1
-            if untested:
-                runstate.problem(f"{untested} of {len(candidates)} page loads failed in the DOM XSS check (see --log)")
+            self._share_cookies(browser.driver, origin)
+            if self.auth and not self._log_in(browser.driver, origin):
+                return []
+            browser.forget()
+            return list(self._try_all(browser).values())
         finally:
             browser.close()
 
-        return list(findings.values())
 
-
-    def _try_candidate(self, driver, fin_url, page_key, raw, canaries, findings, page_rep):
+    def _try_candidate(self, driver: WebDriver, fin_url: str, page_key: str, raw: str,
+                       canaries: list[tuple[str, str]], findings: dict[Any, Finding],
+                       page_rep: set[str] | None) -> None:
         """
             Open one candidate and record what its payload did
         """
@@ -326,7 +321,7 @@ class DomXSSFuzzer(AbstractFuzzer):
             page_rep.add(page_key)
 
 
-    def _fired(self, driver, tok):
+    def _fired(self, driver: WebDriver, tok: str) -> str | None:
         """
             The indicator when this canary's payload ran on the open page
         """
@@ -348,7 +343,7 @@ class DomXSSFuzzer(AbstractFuzzer):
         return "dom_storage" if driver.execute_script(_STORAGE_PROOF_JS, tok.lower()) else None
 
 
-    def analyze_response(self, response, meta):
+    def analyze_response(self, response: requests.Response, meta: dict[str, Any]) -> Finding | None:
         """
             analyze the response for dom XSS
         """

@@ -85,3 +85,13 @@ def test_every_cookie_line_of_a_request_file_is_kept():
     assert spec.cookies == {"session": "abc", "security": "low", "lang": "en", "a": "1"}
     assert spec.headers == {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"}
     assert json.dumps(spec.query_values) == '{"id": "1"}'
+
+
+@pytest.mark.parametrize("body", ["5", '"name"', "true", "[]", "{}"])
+@pytest.mark.parametrize("checks", ["sqli", "cmdi"])
+def test_a_json_body_without_a_key_is_reported(monkeypatch, tmp_path, body, checks):
+    saved = tmp_path / "req.txt"
+    saved.write_text(f"POST /api?a=1 HTTP/1.1\nHost: t.test\nContent-Type: application/json\n\n{body}")
+    run = scan(monkeypatch, tmp_path, lambda req: (200, {}, "<p>ok</p>"), ["-r", str(saved), "--checks", checks])
+    assert run.code == 2 and "the JSON body has no value to fuzz" in " ".join(run.incomplete)
+    assert run.sent

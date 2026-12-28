@@ -5,23 +5,23 @@
     the config/stats being a process-wide singleton.
 """
 from fuzzbucket.core.utility import get_cfg, reset_cfg
-from fuzzbucket.runtime import engine, runstate, throttle
+from fuzzbucket.runtime import engine, pacing, runstate, throttle
 
 
 def test_each_activation_starts_clean():
     with engine.activate():
         throttle.configure({"rate": {"retries": 3}})
-        throttle.stats().add_request(7)
+        pacing.stats().add("requests", 7)
         runstate.problem("ran out of scope")
         get_cfg()["http"]["timeout_get_seconds"] = 99
-        assert throttle.stats().snapshot()["requests"] == 7
+        assert pacing.stats().snapshot()["requests"] == 7
         assert runstate.problems() == ["ran out of scope"]
 
     with engine.activate():
         # A fresh engine: nothing from the previous run is visible
-        assert throttle.stats().snapshot()["requests"] == 0
+        assert pacing.stats().snapshot()["requests"] == 0
         assert runstate.problems() == []
-        assert throttle._conf()["retries"] == 0
+        assert engine.settings()["retries"] == 0
         reset_cfg()
         assert get_cfg()["http"]["timeout_get_seconds"] != 99
 
@@ -49,6 +49,6 @@ def test_config_proxy_follows_the_active_engine():
 def test_stats_and_limiter_are_the_engines_own():
     with engine.activate() as e:
         throttle.configure({"rate": {"max_rps": 4.0}})
-        assert throttle.stats() is e.stats
-        assert throttle.limiter() is e.limiter
-        assert throttle.limiter().min_interval == 0.25
+        assert pacing.stats() is e.stats
+        assert pacing.limiter() is e.limiter
+        assert pacing.limiter().min_interval == 0.25

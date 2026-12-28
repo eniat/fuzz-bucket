@@ -6,6 +6,125 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-28
+
+More fixes from the review: checks that exited `0` without testing what was
+asked, timing that missed a slow query, and a settings file for options that
+had no flag.
+
+### Added
+- `--config FILE` reads a YAML file laid out like `config/defaults.yaml` for the
+  settings that have no flag of their own, blind command-injection timing
+  (`active.cmdi_timing_enabled`) among them. It could not be switched on before
+  without editing the installed defaults. A flag still wins over the file, and
+  an unknown key, a wrong type or a fraction where a count belongs stops the run
+  before any request.
+
+### Changed
+- The README says that exit `2` wins over `1`, and where to see the findings of
+  such a run.
+- Three settings that nothing read are gone from the defaults:
+  `http.redirects.stored_xss`, `crawler.mode_default` and
+  `auth.selenium_wait_seconds.long`.
+- Without a `--scope`, Chrome loaded scripts, images and frames from any host a
+  page named, which the README said it does not. It stays on the target now and
+  names what it left out. A page that misses a script for it makes the run exit
+  `2`: the new `--browser-host HOST` loads it, `--exclude` says that the page
+  works without. The same goes for a script of the target that the denylist or
+  `--scope` keeps out, such as `/js/setup.js`, which used to exit `0`.
+- An option that the run would ignore stops it, with exit `2` and the reason:
+  `--mine` or `-m` without `--use-crawler`, `--data` or `-X` next to `-r`,
+  `--openapi` or a `FUZZ` marker, `--oob-poll` without `--oob-host`,
+  `--username` without `--auth`, `--swordlist` without a SQLi check, `--log-file`
+  without `--log` and more. Such a scan used to look clean, and may need its
+  command corrected.
+- The options of a run are one typed object with its defaults
+  (`core/run_options.py`), so a misspelled option in the code is an error and no
+  longer a quiet `None`. mypy checks the inside of every function now, which it
+  skipped where there were no annotations.
+- The README is a quick start now. The rest moved to `docs/`, a page per
+  subject, and a test checks every command, link and flag in there.
+- `AppContext` is typed, so mypy checks what the phases and fuzzers call through
+  it, and the 39 functions with a complexity over 10 are split up. Ruff keeps
+  the limit at 10 from here on.
+- `runtime/throttle.py` went from 838 lines to about 300. The pacing, the
+  `--max-requests` and `--max-time` budget, the request log, the body size cap,
+  the redirect guard and the sessions each have a module of their own next to it.
+- Every function in `src` has type hints for its parameters and its return
+  value, and mypy refuses one without them.
+
+### Fixed
+- `--data`, `-X`, `--inject-header` and `--inject-cookie` were ignored with
+  `--use-crawler`, and the run exited `0`. They are refused now, as `-p` already
+  was.
+- `--inject-header` and `--inject-cookie` with a check that cannot test them
+  (`cmdi`, `redirect`, `sqli-blind`...) printed one line and exited `0`. The run
+  now names those checks and exits `2`.
+- `xss-dom` put its payload in every parameter at once, so a page that routes on
+  `?page=x` never opened, and it ignored `-p` for a GET form. It now tests one
+  parameter at a time, the others at their captured value, and leaves tokens
+  alone. A page with several parameters takes more page loads for it.
+- A payload whose request timed out or was dropped went unreported unless most
+  requests failed, so a scan could exit `0` with payloads untested. The run now
+  names the pages that lost requests and exits `2`. A GET that times out is sent
+  a second time first, a POST never is.
+- The time of a response stopped when its headers arrived. A page that sends
+  them before a slow query runs looked fast, so `sqli-blind` and command
+  injection timing missed it. The body counts now.
+- SQLi verification built its checks on `1` whatever the parameter held, so
+  behind a hidden error `id=7` ended as a tentative lead and exit `0` where no
+  item 1 exists. The captured value is used now, for query, body, JSON, header,
+  cookie and path parameters.
+- `--checks sqli` and `--checks all` sent every SQLi probe twice to a targeted
+  GET URL, once for the URL and once for the form built from it. Each is sent
+  once now.
+- In a crawl, the active checks and OOB tested a page such as `?page=a&q=1` once
+  and dropped `?page=b&q=1`. Every page the crawler kept is tested now.
+- A JSON body that is only a value (`5`) crashed the scan with an IndexError. It
+  has no key to inject at, so it is reported as not tested, with exit `2`.
+- An OOB callback was missed when a resolver changed the case of the name, as
+  resolvers with 0x20 encoding do. The token matches in any case now.
+- A form on an `https` page that posts to `http://` on the same host was
+  submitted, with its fields in the clear. It is left alone now and the run says
+  so, with exit `2`.
+- The README, the plan and the progress bar named an `xss-forms` check that
+  `--checks` refuses. It is part of `xss`, and is called that now.
+- A finding merged from several hits showed the highest status code of them all,
+  such as `500` next to a proof that answered `200`. The status is the one of
+  the proof now.
+- `sqli` submitted every POST form twice to decide how many payloads it
+  deserved, then used the full list whatever came back. The two submits are
+  gone.
+- On Linux, the local proxy that Chrome goes through refuses connections from
+  other users of the machine. It adds the run's `-H` headers to what passes, and
+  took requests from anyone who found its port.
+- `traversal-params` or `xss-dom` on a form body, and `sqli-blind`,
+  `xss-stored`, `xss-dom` or `traversal-params` on an OpenAPI path parameter,
+  tested nothing without a word when another check ran as well. So did a login
+  that failed for `--mine`. Each exits `2` now.
+- Inside HTTPS, Chrome only blocked the denylisted words in lower case, so a
+  page could make it load `/Logout` or `/DELETE`. The usual spellings are
+  blocked now.
+- With `--openapi` and no `--base-url`, the browser and the login used the
+  address of the spec where the operation is on another host or the spec is a
+  file. They use the operation's own now.
+- A session that was logged in again could be skipped when a new one got the
+  `id()` of one that was closed. Sessions are told apart by themselves now.
+- A page that hangs with the payload in its path (`traversal`, OpenAPI path
+  parameters) counts as one page, so its payloads stop getting a second try
+  after three timeouts.
+- A `-r` file whose URL has a `FUZZ` marker was sent as a GET without its body,
+  whatever its method. Only a GET without a body is taken now.
+- When an upstream `--proxy` refused a browser tunnel, the connection to it was
+  left open.
+
+### CI
+- The tests ran only with Selenium installed: without it one file failed to
+  import and stopped them all. Those tests are skipped now, and a job runs the
+  rest on the base install.
+- The release job installs a pinned `build`: it has write access to the
+  repository, and took whatever version was newest.
+
 ## [0.2.6] - 2026-12-26
 
 Fixes from two full reviews: credentials that could reach another host, limits

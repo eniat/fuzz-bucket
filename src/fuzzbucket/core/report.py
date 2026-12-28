@@ -1,15 +1,23 @@
+from __future__ import annotations
+
 import html as _html
 import json
 import logging
 import re
 import shlex
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
-from itertools import count
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import urlparse, urlsplit, urlunsplit
+
+import requests
 
 from ..runtime import console, engine
 from ..runtime.private import write_private
+
+if TYPE_CHECKING:
+    from ..core.reporting import Finding
 
 log = logging.getLogger(__name__)
 
@@ -26,7 +34,7 @@ _CONF_STYLE = {
 }
 
 
-def classify_confidence(finding):
+def classify_confidence(finding: Finding) -> str:
     typ = (getattr(finding, "type", "") or "").lower()
     if typ in CONFIRMED_TYPES:
         return "confirmed"
@@ -57,16 +65,16 @@ _PART = re.compile(r"""(name="([^"\r\n]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(
 _JSON_NESTED = re.compile(r"""("([^"\\]{1,80})"\s*:\s*)([\[{])""")
 
 
-def set_redaction(enabled):
+def set_redaction(enabled: bool) -> None:
     engine.current().redact = bool(enabled)
 
 
-def _redact_headers(headers):
+def _redact_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
     out = dict(headers or {})
     if not engine.current().redact:
         return out
     # Whatever the operator passed with -H is treated as a credential
-    given = {k.lower() for k in engine.current().throttle_config.get("headers") or {}} - _PLAIN_HEADERS
+    given = {k.lower() for k in engine.settings().get("headers") or {}} - _PLAIN_HEADERS
     for k in list(out):
         if k.lower() in SENSITIVE_HEADERS or k.lower() in given or _SECRET_NAME.search(k):
             out[k] = REDACTED
@@ -75,7 +83,7 @@ def _redact_headers(headers):
     return out
 
 
-def _redact_pairs(text):
+def _redact_pairs(text: str) -> str:
     """name=value&... with the value of every secret name left out."""
     out = []
     for pair in text.split("&"):
@@ -84,9 +92,10 @@ def _redact_pairs(text):
     return "&".join(out)
 
 
-def redact_url(url):
+def redact_url(url: str | None) -> str:
     """The URL with secret query values left out (?api_key=<redacted>)."""
-    if not engine.current().redact or "?" not in str(url or ""):
+    url = url or ""
+    if not engine.current().redact or "?" not in url:
         return url
     try:
         parts = urlsplit(url)
@@ -95,7 +104,7 @@ def redact_url(url):
         return url
 
 
-def _redact_tag(m):
+def _redact_tag(m: re.Match[str]) -> str:
     """An <input> or <meta> of a secret name, or a password input, without its value."""
     attrs = [(a.group(1).lower(), a.group(2).strip("\"'"), a.span(2)) for a in _ATTR.finditer(m.group(0))]
     if not any((k in ("name", "id", "property") and _SECRET_NAME.search(v)) or (k == "type" and v.lower() == "password")
@@ -107,7 +116,7 @@ def _redact_tag(m):
     return out
 
 
-def _json_end(text, start):
+def _json_end(text: str, start: int) -> int:
     """Where the array or object that opens at start ends, or the end of a text cut short."""
     depth, in_string, i = 0, False, start
     while i < len(text):
@@ -129,7 +138,7 @@ def _json_end(text, start):
     return len(text)
 
 
-def _redact_nested(text):
+def _redact_nested(text: str) -> str:
     """{"tokens": ["a", "b"]} with the whole array or object of a secret name left out."""
     out, pos = [], 0
     while m := _JSON_NESTED.search(text, pos):
@@ -142,7 +151,7 @@ def _redact_nested(text):
     return "".join(out) + text[pos:]
 
 
-def redact_body(text):
+def redact_body(text: str | None) -> str | None:
     """
         A request or response body with secret values left out: form fields,
         JSON, multipart parts, XML elements and HTML inputs.
@@ -152,7 +161,7 @@ def redact_body(text):
     if re.match(r"[^\s<>{}=&]{1,200}=", text):
         return _redact_pairs(text)
 
-    def named(m):
+    def named(m: re.Match[str]) -> str:
         return m.group(1) + REDACTED if _SECRET_NAME.search(m.group(2)) else m.group(0)
 
     if "form-data" in text:
@@ -162,8 +171,8 @@ def redact_body(text):
                           text)
 
 
-def _curl(req):
-    parts = ["curl", "-i", "-X", (req.method or "GET"), shlex.quote(redact_url(req.url) or "")]
+def _curl(req: requests.PreparedRequest) -> str:
+    parts = ["curl", "-i", "-X", (req.method or "GET"), shlex.quote(redact_url(req.url))]
     for k, v in _redact_headers(req.headers).items():
         if k.lower() == "content-length":
             continue
@@ -173,11 +182,11 @@ def _curl(req):
         body = body.decode("utf-8", "replace")
     if body:
         # --data would read a body that starts with @ from a file
-        parts += ["--data-raw", shlex.quote(redact_body(body))]
+        parts += ["--data-raw", shlex.quote(redact_body(body) or "")]
     return " ".join(parts)
 
 
-def _request_dict(req):
+def _request_dict(req: requests.PreparedRequest) -> dict[str, Any]:
     body = req.body
     if isinstance(body, bytes):
         body = body.decode("utf-8", "replace")
@@ -185,27 +194,31 @@ def _request_dict(req):
             "headers": _redact_headers(req.headers), "body": redact_body(body)}
 
 
-def build_evidence(response, body_cap=4000, setup=None):
+def build_evidence(response: requests.Response | None, body_cap: int = 4000,
+                   setup: requests.Response | None = None) -> dict[str, Any] | None:
     """
         Capture the full request, response and a replayable curl for a finding.
         `setup` is an earlier response whose request must be replayed first
         (e.g. the submit of a stored XSS before the page that shows it); its
         curl is chained in front so the replay reproduces the finding.
     """
+    if response is None:
+        return None
     try:
         req = response.request
-        ev = {
+        curl = _curl(req)
+        ev: dict[str, Any] = {
             "request": _request_dict(req),
             "response": {
                 "status": response.status_code,
                 "headers": _redact_headers(response.headers),
                 "body": redact_body((response.text or "")[:body_cap]),
             },
-            "curl": _curl(req),
+            "curl": curl,
         }
         if setup is not None and getattr(setup, "request", None) is not None:
             ev["setup_request"] = _request_dict(setup.request)
-            ev["curl"] = _curl(setup.request) + " && " + ev["curl"]
+            ev["curl"] = _curl(setup.request) + " && " + curl
         return ev
     except Exception:
         # A finding is worth more than its evidence
@@ -213,7 +226,7 @@ def build_evidence(response, body_cap=4000, setup=None):
         return None
 
 
-def _shown(findings, show_tentative):
+def _shown(findings: list[Finding], show_tentative: bool) -> list[tuple[str, Finding]]:
     out = []
     for f in (findings or []):
         conf = getattr(f, "confidence", None) or classify_confidence(f)
@@ -223,7 +236,7 @@ def _shown(findings, show_tentative):
     return out
 
 
-def print_findings_table(findings, show_tentative=False, stream=None):
+def print_findings_table(findings: list[Finding], show_tentative: bool = False, stream: TextIO | None = None) -> None:
     """
         Compact end-of-run table. Shows confirmed + firm by default; tentative
         leads are summarised unless show_tentative.
@@ -250,7 +263,7 @@ def print_findings_table(findings, show_tentative=False, stream=None):
         stream.write(f"  ({tentative} tentative lead(s) hidden; --report-all to show, full detail in the report)\n")
 
 
-def exit_code(findings):
+def exit_code(findings: list[Finding]) -> int:
     """
         0 = clean, 1 = real findings (confirmed or firm). Errors (2) are the
         caller's to signal.
@@ -261,14 +274,14 @@ def exit_code(findings):
     return 0
 
 
-def _summary_counts(findings):
+def _summary_counts(findings: list[Finding]) -> dict[str, int]:
     counts = {"confirmed": 0, "firm": 0, "tentative": 0}
     for f in (findings or []):
         counts[(getattr(f, "confidence", None) or classify_confidence(f))] += 1
     return counts
 
 
-def output_dir(out_base, target_url):
+def output_dir(out_base: str | Path, target_url: str) -> Path:
     """
         A timestamped folder named after the target host. Always a new one: two
         scans started in the same second must not write over each other.
@@ -279,16 +292,17 @@ def output_dir(out_base, target_url):
         host += f"_{parts.port}"
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     Path(out_base).mkdir(parents=True, exist_ok=True)
-    for n in count(1):
+    n = 1
+    while True:
         folder = Path(out_base) / (f"{host}_{ts}" if n == 1 else f"{host}_{ts}-{n}")
         try:
             folder.mkdir(mode=0o700)
             return folder
         except FileExistsError:
-            continue
+            n += 1
 
 
-def _code(text):
+def _code(text: str) -> str:
     """
         A Markdown code span that payloads cannot end: one backtick more than
         the longest run inside, on one line.
@@ -299,13 +313,14 @@ def _code(text):
     return f"{ticks}{pad}{text}{pad}{ticks}"
 
 
-def _plain(text):
+def _plain(text: str) -> str:
     """Target-controlled text outside a code span: no HTML, links or line breaks."""
     text = _html.escape(" ".join(str(text).split()), quote=False)
     return re.sub(r"([\\`*_\[\]|])", r"\\\1", text)
 
 
-def write_reports(folder, target_url, findings, stats=None):
+def write_reports(folder: Path, target_url: str, findings: list[Finding],
+                  stats: dict[str, Any] | None = None) -> Path:
     """
         Write findings.json, report.md, report.html and findings.sarif into folder.
     """
@@ -336,7 +351,8 @@ def write_reports(folder, target_url, findings, stats=None):
     return folder
 
 
-def write_crawl(folder, target_url, endpoints, forms, problems=()):
+def write_crawl(folder: Path, target_url: str, endpoints: list[dict[str, Any]], forms: list[dict[str, Any]],
+                problems: Sequence[str] = ()) -> None:
     """
         crawl.json: what a crawl on its own found. Field names only, the values
         a page fills in are often tokens.
@@ -348,7 +364,8 @@ def write_crawl(folder, target_url, endpoints, forms, problems=()):
         {"target": redact_url(target_url), "endpoints": pages, "forms": found, "incomplete": list(problems)}, indent=2))
 
 
-def _markdown(target, generated, findings, counts, stats):
+def _markdown(target: str, generated: str, findings: list[Finding], counts: dict[str, int],
+              stats: dict[str, Any] | None) -> str:
     lines = [f"# FuzzBucket report: {target}", "",
              f"Generated {generated}  ",
              f"Confirmed {counts['confirmed']} | Firm {counts['firm']} | Tentative {counts['tentative']}", ""]
@@ -376,7 +393,27 @@ def _markdown(target, generated, findings, counts, stats):
     return "\n".join(lines)
 
 
-def _html_report(target, generated, findings, counts, stats):
+def _html_finding(f: Finding, conf: str) -> str:
+    esc = _html.escape
+    parts = [f"<div class='f {conf}'><span class='tag'>{esc(f.type or '')}</span> "
+             f"{esc(f.method or '')} <code>{esc(f.url or '')}</code>"
+             + (f" param <code>{esc(str(f.param))}</code>" if f.param else "")]
+    if f.payload:
+        parts.append(f"<div>payload: <code>{esc(str(f.payload))}</code></div>")
+    if f.indicator:
+        parts.append(f"<div>indicator: {esc(str(f.indicator))}</div>")
+    ev = getattr(f, "evidence", None) or {}
+    if ev.get("curl"):
+        parts.append(f"<div>replay:</div><pre>{esc(ev['curl'])}</pre>")
+    resp = ev.get("response") or {}
+    if resp.get("body"):
+        parts.append("<details><summary>response</summary>"
+                     f"<pre>{esc(str(resp.get('status')))} {esc(resp['body'][:2000])}</pre></details>")
+    return "".join([*parts, "</div>"])
+
+
+def _html_report(target: str, generated: str, findings: list[Finding], counts: dict[str, int],
+                 stats: dict[str, Any] | None) -> str:
     css = ("body{font:14px/1.5 system-ui,sans-serif;margin:2rem;background:#0f1115;color:#d7dae0}"
            "h1{font-size:1.3rem}h2{margin-top:1.5rem}"
            ".f{border:1px solid #2a2f3a;border-radius:6px;padding:.6rem .8rem;margin:.5rem 0;background:#161a22}"
@@ -397,26 +434,8 @@ def _html_report(target, generated, findings, counts, stats):
         parts.append(f"<p><b>Scan incomplete:</b> {_html.escape(str(why))}</p>")
     for conf in ("confirmed", "firm", "tentative"):
         group = [f for f in findings if (getattr(f, "confidence", None) or classify_confidence(f)) == conf]
-        if not group:
-            continue
-        parts.append(f"<h2>{conf.capitalize()} ({len(group)})</h2>")
-        for f in group:
-            parts.append(f"<div class='f {conf}'><span class='tag'>{_html.escape(f.type or '')}</span> "
-                         f"{_html.escape(f.method or '')} <code>{_html.escape(f.url or '')}</code>"
-                         + (f" param <code>{_html.escape(str(f.param))}</code>" if f.param else ""))
-            if f.payload:
-                parts.append(f"<div>payload: <code>{_html.escape(str(f.payload))}</code></div>")
-            if f.indicator:
-                parts.append(f"<div>indicator: {_html.escape(str(f.indicator))}</div>")
-            ev = getattr(f, "evidence", None)
-            if ev:
-                if ev.get("curl"):
-                    parts.append(f"<div>replay:</div><pre>{_html.escape(ev['curl'])}</pre>")
-                resp = ev.get("response") or {}
-                if resp.get("body"):
-                    parts.append("<details><summary>response</summary>"
-                                 f"<pre>{_html.escape(str(resp.get('status')))} "
-                                 f"{_html.escape((resp.get('body') or '')[:2000])}</pre></details>")
-            parts.append("</div>")
+        if group:
+            parts.append(f"<h2>{conf.capitalize()} ({len(group)})</h2>")
+            parts += [_html_finding(f, conf) for f in group]
     parts.append("</body></html>")
     return "".join(parts)

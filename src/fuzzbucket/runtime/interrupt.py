@@ -4,12 +4,14 @@
 import contextlib
 import signal
 import threading
+from collections.abc import Iterator
+from typing import Any
 
 from . import engine
 
 
 @contextlib.contextmanager
-def stop_on_interrupt():
+def stop_on_interrupt() -> Iterator[None]:
     """
         On Ctrl-C, tell every worker to stop sending before KeyboardInterrupt is
         raised. The thread pools wait for their queue on the way out, so without
@@ -21,7 +23,7 @@ def stop_on_interrupt():
 
     stop = engine.current().stop
 
-    def interrupted(signum, frame):
+    def interrupted(signum: int, frame: Any) -> None:
         stop.set()
         raise KeyboardInterrupt
 

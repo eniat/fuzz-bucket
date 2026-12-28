@@ -7,9 +7,16 @@
     location is the URL that was tested. GitHub shows such alerts but cannot
     link them to a line of code.
 """
+from __future__ import annotations
+
 import hashlib
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from .. import __version__
+
+if TYPE_CHECKING:
+    from ..core.reporting import Finding
 
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
 INFO_URI = "https://github.com/eniat/fuzz-bucket"
@@ -40,7 +47,7 @@ LEAD_SEVERITY = 3.0
 LEVEL = {"confirmed": "error", "firm": "warning", "tentative": "note"}
 
 
-def _rule(rule_id):
+def _rule(rule_id: str) -> dict[str, Any]:
     ftype, _, lead = rule_id.partition("/")
     name, short, cwe, sev = RULES.get(
         ftype, (ftype.title().replace("_", ""), ftype.replace("_", " "), None, "5.0"))
@@ -58,7 +65,7 @@ def _rule(rule_id):
     return rule
 
 
-def _rule_id(f, confidence):
+def _rule_id(f: Finding, confidence: str) -> str:
     """
         A tentative finding gets a rule of its own. Tools take the severity from
         the rule, and showed a lead as critical as a proven SQL injection.
@@ -66,19 +73,20 @@ def _rule_id(f, confidence):
     return (f.type or "unknown") + ("/lead" if confidence == "tentative" else "")
 
 
-def _fingerprint(f):
+def _fingerprint(f: Finding) -> str:
     key = "|".join(str(getattr(f, k, "") or "") for k in ("type", "method", "url", "param"))
     return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()
 
 
-def _message(f, confidence):
+def _message(f: Finding, confidence: str) -> str:
     where = f"{f.method} {f.url}"
     param = f" parameter '{f.param}'" if f.param else ""
     payload = f" with payload {f.payload!r}" if f.payload else ""
     return f"[{confidence}] {f.type} at {where}{param}{payload} ({f.indicator or 'n/a'})."
 
 
-def build_sarif(target_url, findings, confidence_of, stats=None):
+def build_sarif(target_url: str, findings: list[Finding], confidence_of: Callable[[Finding], str],
+                stats: dict[str, Any] | None = None) -> dict[str, Any]:
     """
         Return the SARIF log as a dict. confidence_of(f) gives the tier.
     """
@@ -109,7 +117,7 @@ def build_sarif(target_url, findings, confidence_of, stats=None):
 
     stats = stats or {}
     incomplete = list(stats.get("incomplete") or [])
-    invocation = {"executionSuccessful": not incomplete and not stats.get("interrupted")}
+    invocation: dict[str, Any] = {"executionSuccessful": not incomplete and not stats.get("interrupted")}
     notes = incomplete + (["interrupted by user"] if stats.get("interrupted") else [])
     if notes:
         invocation["toolExecutionNotifications"] = [{"level": "warning", "message": {"text": n}} for n in notes]

@@ -148,3 +148,13 @@ def test_normalise_strips_noise_but_keeps_short_values():
     b = probes._normalise_body("<!-- nonce 9999999999 --><p>matches: 2</p> 2026-02-02T11:00:00")
     assert a == b                       # long nonce + timestamp normalised away
     assert "matches: 2" in a            # the short counter survives
+
+
+def test_a_post_form_is_not_submitted_to_decide_on_the_full_list():
+    class NoSend:
+        def post(self, *args, **kwargs):
+            raise AssertionError("the form was submitted")
+
+    verdict = probes.reactivity_verdict(NoSend(), "http://t/x", "POST", ["f"], ["f"],
+                                        dete=detection, headers=HEADERS)
+    assert verdict["reactive"] is True

@@ -34,7 +34,7 @@ confirmation logic still fires honestly:
   `posixpath` normalisation. Escaping the virtual root reaches a simulated
   `passwd` marker. No real file is read, and only real `../` traversal escapes
   (a string filter alone does not).
-- **XSS** reflects raw into each context the README lists (HTML text, quoted
+- **XSS** reflects raw into each context the scanner tells apart (HTML text, quoted
   and unquoted attribute, a `<script>` string, and a stored sink revisited) for
   the true cases, and HTML-escaped for the traps.
 - **CRLF** reflects the value into a response header composed manually, so a

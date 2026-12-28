@@ -10,15 +10,18 @@ from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote, urlparse
 
 import pytest
-from selenium.common.exceptions import (
+
+pytest.importorskip("selenium")
+
+from selenium.common.exceptions import (  # noqa: E402
     UnexpectedAlertPresentException,
     WebDriverException,
 )
 
-from fuzzbucket.core import probes
-from fuzzbucket.fuzzers import detection
-from fuzzbucket.fuzzers.xss_dom import _STORAGE_PROOF_JS, DomXSSFuzzer
-from fuzzbucket.runtime import browser, engine, runstate
+from fuzzbucket.core import probes  # noqa: E402
+from fuzzbucket.fuzzers import detection  # noqa: E402
+from fuzzbucket.fuzzers.xss_dom import _STORAGE_PROOF_JS, DomXSSFuzzer  # noqa: E402
+from fuzzbucket.runtime import browser, engine, runstate  # noqa: E402
 
 
 class _FakeDriver:
@@ -64,7 +67,8 @@ class _FakeDriver:
 
 
 def _run(monkeypatch, paths, driver, **options):
-    browser = SimpleNamespace(driver=driver, close=lambda: None)
+    browser = SimpleNamespace(driver=driver, close=lambda: None, forget=lambda: None,
+                              note_blocked=lambda page: None)
     monkeypatch.setattr("fuzzbucket.runtime.browser.start_browser", lambda *a, **k: browser)
     ctx = SimpleNamespace(
         prob=SimpleNamespace(probe_dom=probes.probe_dom),

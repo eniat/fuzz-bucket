@@ -80,6 +80,15 @@ class _Handler(BaseHTTPRequestHandler):
         if u.path == "/audit":                    # injectable, same page always
             _lookup(f"SELECT name FROM users WHERE id = {uid}")
             return self._send("<html><body><p>Request logged.</p></body></html>")
+        if u.path == "/audit-early":              # the same, headers sent before the query runs
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<html>")
+            self.wfile.flush()
+            _lookup(f"SELECT name FROM users WHERE id = {uid}")
+            self.wfile.write(b"<body><p>Request logged.</p></body></html>")
+            return None
         if u.path == "/user-safe":                # parameterised twin
             rows, _err = _lookup("SELECT name FROM users WHERE id = ?", (uid,))
             return self._user_page(rows)
@@ -155,10 +164,11 @@ def test_boolean_blind_sqli_in_post_body(app, tmp_path, blind_wordlist):
     assert code == 1
 
 
-def test_timing_blind_sqli_confirmed_when_page_never_changes(app, tmp_path, blind_wordlist):
+@pytest.mark.parametrize("page", ["/audit", "/audit-early"])
+def test_timing_blind_sqli_confirmed_when_page_never_changes(app, tmp_path, blind_wordlist, page):
     # /audit answers the same text whatever the query returns, so the boolean
     # pairs see nothing and only the SLEEP timing (scaled, re-confirmed) can.
-    findings, code = _run(tmp_path, [f"{app}/audit?id=1", "--checks", "sqli-blind",
+    findings, code = _run(tmp_path, [f"{app}{page}?id=1", "--checks", "sqli-blind",
                                      "--swordlist", blind_wordlist])
     hits = _of(findings, "sqli_blind", "id")
     assert hits, f"timing blind SQLi not confirmed: {findings}"

@@ -21,6 +21,9 @@ SINK = "<div id=o></div><script>o.innerHTML = decodeURIComponent({});</script>"
 PAGES = {
     "/hash": SINK.format("location.hash.slice(1)"),
     "/query": SINK.format("location.search.slice(3)"),
+    # Only ?page=search has the sink
+    "/routed": "<div id=o></div><script>const p = new URLSearchParams(location.search);"
+               "if (p.get('page') === 'search') o.innerHTML = p.get('q');</script>",
     "/safe": "<div id=o></div><script>o.textContent = decodeURIComponent(location.href);</script>",
     # reloads itself for ever, like window.location = '' does
     "/loop": "<script>window.location = '';</script>" + "<p>x</p>" * 50,
@@ -52,11 +55,12 @@ def site():
     srv.server_close()
 
 
-def _scan(site, page, **http):
+def _scan(site, page, params=("q",), values=None, **http):
     ctx = controller.build_ctx(SimpleNamespace())
     ctx.scope = Scope()
     ctx.cfg["http"].update(http)
-    found = DomXSSFuzzer(site + "/", ctx=ctx).run({"forms": [], "endpoints": [{"url": page, "params": ["q"]}]})
+    found = DomXSSFuzzer(site + "/", ctx=ctx).run({"forms": [], "endpoints": [
+        {"url": page, "params": list(params), "values": values or {}}]})
     if any("Chrome could not be started" in p for p in runstate.problems()):
         pytest.skip("Chrome is not available")
     return found
@@ -65,6 +69,11 @@ def _scan(site, page, **http):
 @pytest.mark.parametrize("page,param", [("/hash", "#fragment"), ("/query", "q")])
 def test_the_part_of_the_url_that_fired_is_reported(site, page, param):
     assert {f.param for f in _scan(site, page)} == {param}
+
+
+def test_a_sink_behind_a_routing_parameter_is_found(site):
+    found = _scan(site, "/routed", params=["page", "q"], values={"page": "search"})
+    assert {f.param for f in found} == {"q"}
 
 
 def test_text_sink_is_not_dom_xss(site):

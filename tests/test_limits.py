@@ -10,12 +10,12 @@ import pytest
 from fuzzbucket.core import controller
 from fuzzbucket.core.cli import build_parser
 from fuzzbucket.core.controller.options import parse_duration
-from fuzzbucket.runtime import engine, throttle
+from fuzzbucket.runtime import budget, engine, throttle
 
 # --- Budget unit ------------------------------------------------------------
 
 def test_budget_counts_requests():
-    b = throttle.Budget(max_requests=3)
+    b = budget.Budget(max_requests=3)
     assert [b.take() for _ in range(5)] == [None, None, None,
                                             "the --max-requests limit of 3 was reached",
                                             "the --max-requests limit of 3 was reached"]
@@ -25,7 +25,7 @@ def test_budget_counts_requests():
 def test_budget_watches_the_clock(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(throttle.time, "monotonic", lambda: now[0])
-    b = throttle.Budget(max_seconds=10)
+    b = budget.Budget(max_seconds=10)
     assert b.take() is None
     now[0] += 10
     assert b.take() == "the --max-time limit of 10s was reached"
@@ -36,8 +36,8 @@ def test_budget_watches_the_clock(monkeypatch):
 
 def test_no_budget_when_no_limit():
     with engine.activate():
-        assert throttle.set_budget(0, 0.0) is None
-        assert throttle.budget() is None
+        assert budget.set_budget(0, 0.0) is None
+        assert budget.budget() is None
 
 
 @pytest.mark.parametrize("text,seconds", [

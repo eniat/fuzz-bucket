@@ -1,7 +1,9 @@
 import argparse
+from typing import Any, NoReturn
 
 from .. import __version__
 from ..core.controller import run
+from ..core.run_options import Options
 from ..runtime import console
 
 CHECKS_HELP = ("Comma-separated checks to run: sqli, sqli-blind, xss, xss-stored, "
@@ -14,18 +16,21 @@ class _BannerParser(argparse.ArgumentParser):
         An ArgumentParser that prints the FuzzBucket banner above --help, so the
         logo is the first thing you see (like PortGoblin).
     """
-    def format_help(self):
+    def format_help(self) -> str:
         console.configure(color=None, progress=False, banner=True)
         return console.banner(__version__) + "\n" + super().format_help()
 
+    def parse_known_args(self, args: Any = None, namespace: Any = None) -> Any:
+        return super().parse_known_args(args, Options() if namespace is None else namespace)
 
-def build_parser():
+
+def build_parser() -> argparse.ArgumentParser:
 
     parser = _BannerParser(prog="fuzzbucket",
                            description="FuzzBucket - web vulnerability fuzzer (crawl, target, confirm)")
 
     parser.add_argument("--version", action="version", version=f"FuzzBucket {__version__}")
-    parser.add_argument("start_url", nargs="?", help="The target URL (optional when -r/--request is given)")
+    parser.add_argument("start_url", nargs="?", default="", help="The target URL (optional when -r/--request is given)")
 
     # What to run
     parser.add_argument("--checks", action="append", default=None, metavar="LIST", help=CHECKS_HELP)
@@ -42,18 +47,19 @@ def build_parser():
     # API import
     parser.add_argument("--openapi", type=str, default=None, metavar="SPEC", help="Import an OpenAPI 3 / Swagger 2 spec (file or URL) and fuzz every operation; use --base-url if the spec has no server")
     parser.add_argument("--base-url", type=str, default=None, metavar="URL", help="Base URL for --openapi operations (overrides the spec's server)")
-    parser.add_argument("--openapi-methods", type=str, default="GET,HEAD", metavar="LIST", help="HTTP methods to import from --openapi (default GET,HEAD; add POST,PUT,PATCH,DELETE to test state-changing operations)")
+    parser.add_argument("--openapi-methods", type=str, default=None, metavar="LIST", help="HTTP methods to import from --openapi (default GET,HEAD; add POST,PUT,PATCH,DELETE to test state-changing operations)")
 
     # Crawling
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")
     parser.add_argument("--mine", action="store_true", help="Mine extra params/endpoints from page HTML and JS, and flag DOM-XSS source->sink leads (with --use-crawler)")
-    parser.add_argument("--mine-cap", type=int, default=10, metavar="N", help="Most mined params attached to any one endpoint (default 10)")
+    parser.add_argument("--mine-cap", type=int, default=None, metavar="N", help="Most mined params attached to any one endpoint (default 10)")
     parser.add_argument("-m", "--crawler-mode", choices=["static", "dynamic", "both"], default=None, help="Crawling mode. Default = both, or static when Selenium is not installed")
-    parser.add_argument("-n", "--max-pages", type=int, default=50, help="Max pages to crawl")
+    parser.add_argument("-n", "--max-pages", type=int, default=None, help="Max pages to crawl (default 50)")
     parser.add_argument("--no-headless", action="store_true", help="Run the browser with a visible window (dynamic crawl / DOM XSS)")
 
     # Scope & safety
     parser.add_argument("--scope", action="append", default=None, metavar="REGEX", help="Allowlist: only touch URLs matching this host/regex. Repeatable")
+    parser.add_argument("--browser-host", action="append", default=None, metavar="HOST", help="Let the browser also load scripts and images from this host, such as a CDN. It never gets the -H headers. Repeatable")
     parser.add_argument("--exclude", action="append", default=None, metavar="REGEX", help="Extra denylist on top of the built-in one (logout/delete/reset/password/...). Repeatable")
     parser.add_argument("--allow", action="append", default=None, metavar="REGEX", help="Re-permit URLs the denylist would block. Repeatable")
     parser.add_argument("--safe", action="store_true", help="Never send state-changing requests (crawled POST forms, or a targeted POST/PUT/PATCH/DELETE) unless --allow-ed")
@@ -69,7 +75,7 @@ def build_parser():
     # Payload mutation (WAF / filter evasion)
     parser.add_argument("--mutate", action="store_true", help="Expand each payload into encoded/recased variants (urlencode, randomcase, space2comment, htmlencode)")
     parser.add_argument("--tamper", action="append", default=None, metavar="LIST", help="Run every payload through these tamper transforms, in order. Comma-separated or repeatable. See --list-tampers")
-    parser.add_argument("--mutate-cap", type=int, default=5000, metavar="N", help="Ceiling on payloads per wordlist after mutation (default 5000)")
+    parser.add_argument("--mutate-cap", type=int, default=None, metavar="N", help="Ceiling on payloads per wordlist after mutation (default 5000)")
     parser.add_argument("--list-tampers", action="store_true", help="List the available tamper transforms and exit")
 
     # Out-of-band (OOB) detection
@@ -104,6 +110,7 @@ def build_parser():
     parser.add_argument("--submit-name", type=str, help="Override the login submit field name (else auto-detected)")
 
     # Output & behaviour
+    parser.add_argument("--config", type=str, default=None, metavar="FILE", help="YAML file with settings that have no flag, laid out like config/defaults.yaml. Flags win over it")
     parser.add_argument("-R", "--report-all", action="store_true", default=False, help="Also show tentative findings in the console")
     parser.add_argument("-B", "--bail-on-hit", action="store_true", help="Stop a thread on its first confirmed hit")
     parser.add_argument("--no-redact", action="store_true", help="Keep Authorization/Cookie and similar credential headers in report files (redacted by default)")
@@ -118,15 +125,15 @@ def build_parser():
 
     # Logging
     parser.add_argument("-L", "--log", action="store_true", help="Enable logging to a file")
-    parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"], help="Logging level")
-    parser.add_argument("--log-file", default="fuzzbucket.log", help="Log file name. Default fuzzbucket.log")
+    parser.add_argument("--log-level", default=None, choices=["DEBUG", "INFO", "WARNING", "ERROR"], help="Logging level (default INFO)")
+    parser.add_argument("--log-file", default=None, help="Log file name. Default fuzzbucket.log")
     parser.add_argument("-J", "--log-json", action="store_true", help="Log as JSON")
     parser.add_argument("-C", "--log-console", action="store_true", help="Also log to the console")
 
     return parser
 
 
-def _print_tampers():
+def _print_tampers() -> None:
     from ..mutators import list_tampers
     print("Available tamper transforms (--tamper name1,name2 ...):\n")
     width = max(len(n) for n, _ in list_tampers())
@@ -134,10 +141,10 @@ def _print_tampers():
         print(f"  {name.ljust(width)}  {desc}")
 
 
-def main():
+def main() -> NoReturn:
     parser = build_parser()
     args = parser.parse_args()
-    if getattr(args, "list_tampers", False):
+    if args.list_tampers:
         _print_tampers()
         raise SystemExit(0)
     if not args.start_url and not args.request and not args.openapi:

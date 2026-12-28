@@ -17,7 +17,7 @@ class BothCrawler:
         self.static = StaticCrawler(**kwargs)
         self.dynamic = DynamicCrawler(**kwargs)
 
-    def run(self, start_url: str, ctx=None):
+    def run(self, start_url: str, ctx: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         # Run both in parallel to speed up
         with ThreadPoolExecutor(max_workers=2) as ex:
             static = ex.submit(self.static.run, start_url, ctx)

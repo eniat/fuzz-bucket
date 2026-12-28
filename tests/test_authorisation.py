@@ -12,6 +12,7 @@ from fuzzbucket.core.controller.options import (
     hosts_needing_authorisation,
     is_local_host,
 )
+from fuzzbucket.core.run_options import Options
 from fuzzbucket.runtime import engine, runstate
 
 
@@ -26,12 +27,12 @@ def test_is_local_host(host, local):
 
 
 def test_only_public_hosts_need_confirming():
-    assert hosts_needing_authorisation(SimpleNamespace(
+    assert hosts_needing_authorisation(Options(
         start_url="http://127.0.0.1:8080/a", base_url=None, openapi=None)) == []
-    assert hosts_needing_authorisation(SimpleNamespace(
+    assert hosts_needing_authorisation(Options(
         start_url="https://shop.example.com/a?x=1", base_url=None, openapi=None)) == ["shop.example.com"]
     # target plus a spec on another public host, de-duplicated and ordered
-    assert hosts_needing_authorisation(SimpleNamespace(
+    assert hosts_needing_authorisation(Options(
         start_url="https://a.example/x", base_url=None,
         openapi="https://docs.example/openapi.json")) == ["a.example", "docs.example"]
 
@@ -44,7 +45,7 @@ def _ctx():
 def _args(**kw):
     base = dict(start_url="https://shop.example.com/?id=1", base_url=None, openapi=None, yes=False)
     base.update(kw)
-    return SimpleNamespace(**base)
+    return Options(**base)
 
 
 def test_local_target_never_prompts():

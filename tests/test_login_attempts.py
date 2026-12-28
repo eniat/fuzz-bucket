@@ -11,6 +11,7 @@ import pytest
 from fuzzbucket.auth.service import AuthService
 from fuzzbucket.core import controller
 from fuzzbucket.core.cli import build_parser
+from fuzzbucket.core.run_options import Options
 from fuzzbucket.runtime import engine, session_guard, throttle
 
 LOGIN = "<form method='post' action='/login'><input name='user'><input type='password' name='pass'></form>"
@@ -56,7 +57,7 @@ def _logins(app):
 
 
 def _args(password):
-    return SimpleNamespace(auth=True, username="u", password=password, login_path="/login", start_url="http://t/")
+    return Options(auth=True, username="u", password=password, login_path="/login", start_url="http://t/")
 
 
 def _run(app, argv, password):
@@ -105,5 +106,5 @@ def test_a_login_that_worked_may_be_repeated_after_a_failure():
     assert session_guard.may_login("http")
     session_guard.note_login("browser", False)
     assert not session_guard.may_login("browser")
-    session_guard.configure(SimpleNamespace(auth=False))
+    session_guard.configure(Options())
     assert session_guard.may_login("browser")

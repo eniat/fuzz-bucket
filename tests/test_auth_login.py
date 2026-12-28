@@ -15,7 +15,7 @@ from fuzzbucket.auth import auth
 from fuzzbucket.core import controller
 from fuzzbucket.core.cli import build_parser
 from fuzzbucket.core.utility import reset_cfg
-from fuzzbucket.runtime import throttle
+from fuzzbucket.runtime import redirects
 
 CSRF = "tok-7f3a"
 SID = "sid=abc123"
@@ -149,12 +149,12 @@ def test_redirect_after_right_password_is_a_login(app, login_path):
 
 def test_login_redirect_out_of_scope_is_not_followed(app):
     # Judged by its address: the login page means failed, anything else passes
-    throttle.set_redirect_guard(lambda _src, _dst: False)
+    redirects.set_redirect_guard(lambda _src, _dst: False)
     try:
         assert auth.login(requests.Session(), app, "admin", "nope", "/login-prg") is False
         assert auth.login(requests.Session(), app, "admin", "s3cret", "/login-prg") is True
     finally:
-        throttle.set_redirect_guard(None)
+        redirects.set_redirect_guard(None)
 
 
 def test_login_page_error_is_a_failed_login(app):

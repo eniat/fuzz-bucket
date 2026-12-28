@@ -11,6 +11,7 @@ import pytest
 
 from fuzzbucket.core import openapi, utility
 from fuzzbucket.core.controller import discovery, gates, options, orchestrate
+from fuzzbucket.core.run_options import Options
 from fuzzbucket.core.scope import Scope
 from fuzzbucket.runtime import engine, runstate
 from offline import run_cli
@@ -90,8 +91,7 @@ def _openapi_run(tmp_path, monkeypatch, answer):
     monkeypatch.setattr("builtins.input", lambda text: asked.append(text) or answer)
     ctx = SimpleNamespace(util=SimpleNamespace(status=lambda *a: None),
                           scope=_scope(scope=[r"api\.public\.example"]))
-    args = SimpleNamespace(openapi=str(spec), openapi_methods=None, base_url=None, start_url=str(spec),
-                           param=None, yes=False, scope=[r"api\.public\.example"])
+    args = Options(openapi=str(spec), start_url=str(spec), scope=[r"api\.public\.example"])
     with engine.activate():
         orchestrate.run_openapi(ctx, args, (None, None, None))
         return ran, asked, runstate.problems()
@@ -111,7 +111,7 @@ def test_the_proxy_check_only_contacts_the_proxy(monkeypatch):
                         lambda addr, **k: dialled.append(addr) or SimpleNamespace(close=lambda: None))
     ctx = SimpleNamespace(util=SimpleNamespace(status=lambda *a: None),
                           cfg={"http": {"proxy": "http://127.0.0.1:8080", "timeout_get_seconds": 1}})
-    assert options.preflight_proxy(ctx, SimpleNamespace(start_url="http://target.test/logout"))
+    assert options.preflight_proxy(ctx, Options(start_url="http://target.test/logout"))
     assert dialled == [("127.0.0.1", 8080)]
 
 
@@ -119,10 +119,11 @@ def test_mining_does_not_fetch_a_root_outside_the_scope(monkeypatch):
     got = []
     session = SimpleNamespace(get=lambda url, **k: got.append(url) or SimpleNamespace(text="", url=url),
                               close=lambda: None)
-    monkeypatch.setattr("fuzzbucket.runtime.throttle.build_session", lambda **k: session)
-    ctx = SimpleNamespace(cfg={"http": {"timeout_get_seconds": 1}}, scope=_scope("t.test", scope=["/app"]),
+    monkeypatch.setattr("fuzzbucket.runtime.sessions.build_session", lambda **k: session)
+    ctx = SimpleNamespace(cfg={"http": {"timeout_get_seconds": 1}, "crawler": {"max_pages_default": 5}},
+                          scope=_scope("t.test", scope=["/app"]),
                           util=SimpleNamespace(status=lambda *a: None))
-    discovery.run_mining(ctx, SimpleNamespace(), [{"url": "http://t.test/app/a", "params": []}], "http://t.test/")
+    discovery.run_mining(ctx, Options(), [{"url": "http://t.test/app/a", "params": []}], "http://t.test/")
     assert got == ["http://t.test/app/a"]
 
 

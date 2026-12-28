@@ -27,7 +27,7 @@ FUZZERS: dict[str, Any] = {
 }
 
 
-def create(kind, **kwargs):
+def create(kind: str, **kwargs: Any) -> Any:
     """
         Build a fuzzer by its short name
     """

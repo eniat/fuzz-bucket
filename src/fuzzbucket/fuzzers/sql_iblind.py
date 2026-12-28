@@ -1,5 +1,10 @@
+from __future__ import annotations
+
 import logging
 import statistics
+from typing import TYPE_CHECKING, Any
+
+import requests
 
 from ..core import confirm
 from ..core.baseline import baseline_values
@@ -7,9 +12,12 @@ from ..core.report import build_evidence
 from ..core.reporting import Finding
 from ..core.utility import query_string
 from ..runtime import runstate
-from ..runtime.throttle import SEND_ERRORS, net_elapsed_ms
+from ..runtime.throttle import answer, net_elapsed_ms
 from . import sqli_verify
 from .sqli_common import SQLiFuzzer
+
+if TYPE_CHECKING:
+    from ..core.base_fuzzer import Found, Request
 
 log = logging.getLogger(__name__)
 
@@ -19,7 +27,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
     """
     name: str = "sqli_blind"
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Boolean true/False pairs, no duplicates in either list
         self.bool_pairs = list(dict.fromkeys(self.ctx.util.build_boolean_payloads()))
@@ -30,7 +38,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
 
         self.precheck_bools: dict = {}
 
-    def prepare(self, ctx):
+    def prepare(self, ctx: Found) -> None:
         """
             Get valid form/targets and their baselines
         """
@@ -42,7 +50,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
                 headers=self.headers, values=targ["values"])
             self.targets.append(targ)
 
-    def _send_timed(self, targ, target, payload):
+    def _send_timed(self, targ: dict[str, Any], target: str, payload: str) -> tuple[requests.Response, float] | None:
         """
             Send one payload in one field, the others at their captured value.
             Returns (response, network time in ms) or None. The network time
@@ -52,19 +60,17 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         redirects = self.cfg["http"]["redirects"]
         sent = self.ctx.util.auto_submits(targ["base_text"], {f: (payload if f == target else vals.get(f, "1"))
                                                               for f in targ["fields"]})
-        args = {"headers": self.headers, "timeout": self.cfg["sqli"]["timeout_blind"]}
-        try:
-            if method == "POST":
-                res = self.session.post(url, data=sent, allow_redirects=redirects["fuzz_post"],
-                                        csrf_skip=[target], **args)
-            else:
-                res = self.session.get(url, params=sent, allow_redirects=redirects["fuzz_get"], **args)
-            return res, net_elapsed_ms(res)
-        except SEND_ERRORS:
-            log.debug("Timing request failed for %s", url, exc_info=True)
-            return None
+        args: dict[str, Any] = {"headers": self.headers, "timeout": self.cfg["sqli"]["timeout_blind"]}
+        if method == "POST":
+            args["csrf_skip"] = [target]
+            res = answer(lambda: self.session.post(url, data=sent, allow_redirects=redirects["fuzz_post"], **args),
+                         method, url)
+        else:
+            res = answer(lambda: self.session.get(url, params=sent, allow_redirects=redirects["fuzz_get"], **args),
+                         method, url)
+        return None if res is None else (res, net_elapsed_ms(res))
 
-    def _delay_scales(self, targ, target, payload):
+    def _delay_scales(self, targ: dict[str, Any], target: str, payload: str) -> requests.Response | None:
         """
             Whether the database sleeps as long as it is told to. The payload
             is sent again with no delay, its own and three times that, one at a
@@ -77,8 +83,8 @@ class BlindSQLiFuzzer(SQLiFuzzer):
             text = self.ctx.util.scale_delay(payload, factor)
             if text is None:
                 return None
-            tries = [self._send_timed(targ, target, text) for _ in range(max(1, int(self.TIMING_CONFIRM_PROBES)))]
-            tries = [t for t in tries if t is not None]
+            sent = (self._send_timed(targ, target, text) for _ in range(max(1, int(self.TIMING_CONFIRM_PROBES))))
+            tries = [t for t in sent if t is not None]
             if not tries:
                 return None
             # Noise only ever adds time, so the quickest try is the closest
@@ -89,7 +95,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
             return times[1][0]
         return None
 
-    def _run_timing(self):
+    def _run_timing(self) -> list[Finding]:
         """
             Blind timing pass: per eligible parameter, send the delay payloads,
             compare medians to a per-parameter baseline, then confirm a hit by
@@ -100,7 +106,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         payloads = [self.ctx.util.expand_time_token(p) for p in self.payloads if self.ctx.util.is_blind_payload(p)]
         for targ in self.targets:
             # If bail on first then bail
-            if self.bail_event and self.bail_event.is_set():
+            if self.bailed():
                 break
 
             allowed = [f for f in targ["fields"] if f in set(targ.get("fuzz_targets") or [])]
@@ -111,7 +117,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
                     continue        # no baseline, already reported
                 for payload in payloads:
                     # If bail on first then bail
-                    if self.bail_event and self.bail_event.is_set():
+                    if self.bailed():
                         break
                     find = self._try_delay(targ, target, payload, baselines_ms[target])
                     if find:
@@ -121,7 +127,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
 
         return timing_findings
 
-    def _try_delay(self, targ, target, payload, base_ms):
+    def _try_delay(self, targ: dict[str, Any], target: str, payload: str, base_ms: float) -> Finding | None:
         """A Finding when this payload makes the database wait, else None."""
         # The median of a few trials helps with anomalies
         trials = [self._send_timed(targ, target, payload) for _ in range(max(1, int(self.TIMING_PAYLOAD_TRIALS)))]
@@ -152,106 +158,51 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         runstate.add_findings([find])
         return find
 
-    def _build_bool_batch(self):
+    def _build_bool_batch(self) -> list[Request]:
         """
             One true/false request pair per eligible parameter (never several
             fields at once, so a boolean difference stays attributable). Returns
             the batch of (method, url, kwargs, meta) tuples.
         """
-        b_seen = set()
-        # First create the boolean batch
-        bool_batch = []
+        batch: list = []
         for targ in self.targets:
-            # If bail on first then bail
-            if self.bail_event and self.bail_event.is_set():
-                break
-
-            url, method, fields = targ["url"], targ["method"], targ["fields"]
-            base_text = targ["base_text"]
-            base_status = targ.get("base_status")
-            allowed = set(targ.get("fuzz_targets") or [])
-            vals = targ.get("values") or {}
-
-            # Test one parameter per true/false pair. Mutating every eligible
-            # field in the same request can create a boolean difference but
-            # cannot attribute it to a specific parameter.
-            for target in sorted(allowed):
+            for target in sorted(set(targ.get("fuzz_targets") or [])):
                 for true_cond, false_cond in self.bool_pairs:
-                    if self.bail_event and self.bail_event.is_set():
-                        break
-
+                    if self.bailed():
+                        return batch
                     pair_id = f"{target}|||{true_cond}|||{false_cond}"
-                    f_key = tuple(sorted(fields))
-                    b_key_t = ("BOOL", method, url, f_key, pair_id, "T")
-                    b_key_f = ("BOOL", method, url, f_key, pair_id, "F")
+                    batch.append(self._bool_request(targ, target, "bool_true", true_cond, pair_id))
+                    batch.append(self._bool_request(targ, target, "bool_false", false_cond, pair_id))
+        return batch
 
-                    do_true = b_key_t not in b_seen
-                    do_false = b_key_f not in b_seen
-                    if do_true:
-                        b_seen.add(b_key_t)
-                    if do_false:
-                        b_seen.add(b_key_f)
+    def _bool_request(self, targ: dict[str, Any], target: str, kind: str, cond: str, pair_id: str) -> Request:
+        """
+            One half of a pair. The condition goes behind the parameter's real
+            captured value ("42' AND (1=1)"), not a hardcoded "1", so the pair
+            selects the same row the application normally returns.
+        """
+        url, fields, vals = targ["url"], targ["fields"], targ.get("values") or {}
+        method = "POST" if targ["method"] == "POST" else "GET"
+        own = vals.get(target, "1")
+        if isinstance(own, (list, tuple)):
+            own = own[0] if own else "1"
 
-                    # Base the condition on the parameter's real captured value
-                    # ("42' AND (1=1)"), not a hardcoded "1", so the true/false
-                    # pair selects the same row the application normally returns.
-                    raw_base = vals.get(target, "1")
-                    if isinstance(raw_base, (list, tuple)):
-                        raw_base = raw_base[0] if raw_base else "1"
-                    base_val = str(raw_base)
-                    if method == "POST":
-                        data_true = {field: (base_val + true_cond if field == target else vals.get(field, "1"))
-                                     for field in fields}
-                        data_false = {field: (base_val + false_cond if field == target else vals.get(field, "1"))
-                                      for field in fields}
-                        data_true = self.ctx.util.auto_submits(base_text, data_true)
-                        data_false = self.ctx.util.auto_submits(base_text, data_false)
-                        if do_true:
-                            bool_batch.append((
-                                "POST", url, {"headers": self.headers, "data": data_true,
-                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"],
-                                 "csrf_skip": [target]},
-                                {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "POST",
-                                 "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "target": target, "base_status": base_status}
-                            ))
-                        if do_false:
-                            bool_batch.append((
-                                "POST", url, {"headers": self.headers, "data": data_false,
-                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_post"],
-                                 "csrf_skip": [target]},
-                                {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "POST",
-                                 "url": url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "target": target, "base_status": base_status}
-                            ))
-                    else:
-                        params_true = {field: (base_val + true_cond if field == target else vals.get(field, "1"))
-                                       for field in fields}
-                        params_false = {field: (base_val + false_cond if field == target else vals.get(field, "1"))
-                                        for field in fields}
-                        params_true = self.ctx.util.auto_submits(base_text, params_true)
-                        params_false = self.ctx.util.auto_submits(base_text, params_false)
+        sent = self.ctx.util.auto_submits(targ["base_text"], {f: (f"{own}{cond}" if f == target else vals.get(f, "1"))
+                                                              for f in fields})
+        kwargs = {"headers": self.headers, "timeout": self.cfg["sqli"]["timeout_blind"],
+                  "allow_redirects": self.cfg["http"]["redirects"][f"fuzz_{method.lower()}"]}
+        full_url = url
+        if method == "POST":
+            kwargs.update(data=sent, csrf_skip=[target])
+        else:
+            kwargs.update(params=sent)
+            full_url = f"{url}{'&' if '?' in url else '?'}{query_string(sent)}"
 
-                        separator = "&" if "?" in url else "?"
-                        full_url_t = f"{url}{separator}{query_string(params_true)}"
-                        full_url_f = f"{url}{separator}{query_string(params_false)}"
+        return method, url, kwargs, {"phase": "bool", "kind": kind, "pair_id": pair_id, "method": method,
+                                     "url": full_url, "raw_url": url, "fields": tuple(sorted(fields)), "cond": cond,
+                                     "target": target, "base_status": targ.get("base_status")}
 
-                        if do_true:
-                            bool_batch.append((
-                                "GET", url, {"headers": self.headers, "params": params_true,
-                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
-                                {"phase": "bool", "kind": "bool_true", "pair_id": pair_id, "method": "GET",
-                                 "url": full_url_t, "raw_url": url, "fields": tuple(sorted(fields)), "cond": true_cond, "target": target, "base_status": base_status}
-                            ))
-                        if do_false:
-                            bool_batch.append((
-                                "GET", url, {"headers": self.headers, "params": params_false,
-                                 "timeout": self.cfg["sqli"]["timeout_blind"], "allow_redirects": self.cfg["http"]["redirects"]["fuzz_get"]},
-                                {"phase": "bool", "kind": "bool_false", "pair_id": pair_id, "method": "GET",
-                                 "url": full_url_f, "raw_url": url, "fields": tuple(sorted(fields)), "cond": false_cond, "target": target, "base_status": base_status}
-                            ))
-
-        return bool_batch
-
-    def run(self, ctx=None):
+    def run(self, ctx: Found = None) -> list[Finding]:
         """
             Build batch and execute via run_batch
         """
@@ -267,7 +218,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         self._confirm_booleans()
 
         # If bail on first then bail
-        if self.bail_event and self.bail_event.is_set():
+        if self.bailed():
             return bool_findings
 
         # If there are no potential timing payloads skip
@@ -278,7 +229,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
 
         return (bool_findings or []) + (timing_findings or [])
 
-    def _timing_baselines(self, targ, targets, probes):
+    def _timing_baselines(self, targ: dict[str, Any], targets: list[str], probes: int) -> dict[str, float]:
         """
             Baseline time per fuzzed field, with the other fields' captured
             values in place so a slow page is timed as that same slow page.
@@ -296,7 +247,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         return out
 
 
-    def analyze_response(self, response, meta):
+    def analyze_response(self, response: requests.Response, meta: dict[str, Any]) -> Finding | None:
         """
             analyze the response for successful SQL blind injection
         """
@@ -305,7 +256,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
             return None
 
         kind = meta.get("kind")
-        method = meta.get("method")
+        method = meta["method"]
         pair_id = meta.get("pair_id")
         fields = meta.get("fields") or ()
         raw_url = meta.get("raw_url") or meta.get("url") or getattr(response, "url", "")
@@ -362,7 +313,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         return None
 
 
-    def _pair_differs(self, true, false):
+    def _pair_differs(self, true: dict[str, Any], false: dict[str, Any]) -> bool:
         """
             Whether a true and a false condition gave meaningfully different
             pages. A difference in HTTP status, in page structure (extra rows
@@ -393,7 +344,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
 
         # Structure: one condition returned rows / <pre> the other did not.
         # Counts of raw tags are unaffected by a reflected (unparsed) payload.
-        def counts(body):
+        def counts(body: str) -> tuple[int, int, int]:
             low = body.lower()
             return low.count("<tr"), low.count("<td"), low.count("<pre")
         tr, td, pre = (abs(a - b) for a, b in zip(counts(t_body), counts(f_body), strict=False))
@@ -408,7 +359,7 @@ class BlindSQLiFuzzer(SQLiFuzzer):
         return size_delta >= min_delta and (size_delta / longer) >= min_ratio
 
 
-    def _confirm_booleans(self):
+    def _confirm_booleans(self) -> None:
         """
             Ask each hit's pair again, false condition first. A page that only
             happened to change between two requests does not repeat the same way,
@@ -427,12 +378,12 @@ class BlindSQLiFuzzer(SQLiFuzzer):
                 find.indicator = "blind_sql_boolean (did not hold up: the page changes on its own, or by the words sent)"
 
 
-    def _pair_repeats(self, method, url, pair_id, true, false):
+    def _pair_repeats(self, method: str, url: str, pair_id: str, true: dict[str, Any], false: dict[str, Any]) -> bool:
         """
             The two pages differ again, the same way round as before, and also
             for a true and a false condition made of the same characters
         """
-        def fetch(kind, truth=None):
+        def fetch(kind: str, truth: bool | None = None) -> dict[str, Any] | None:
             req = self._bool_requests.get((method, url, pair_id, kind))
             if not req:
                 return None

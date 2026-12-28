@@ -1,5 +1,9 @@
 import logging
+from collections.abc import Sequence
+from typing import Any
 from urllib.parse import urljoin, urlparse
+
+import requests
 
 from ..core.utility import auto_submits, get_cfg
 from ..runtime import runstate
@@ -8,14 +12,14 @@ from ..runtime.throttle import SEND_ERRORS, net_elapsed_ms
 cfg = get_cfg()
 log = logging.getLogger(__name__)
 
-def no_baseline(method, url):
+def no_baseline(method: str, url: str) -> None:
     """
         Without its normal page there is nothing to compare a response with
     """
     runstate.problem(f"{method} {url.split('?', 1)[0]} did not answer without a payload, so only SQL error "
                      "messages were looked for there")
 
-def baseline_form(session, url, headers):
+def baseline_form(session: requests.Session, url: str, headers: dict | None) -> dict[str, Any]:
     """
         Fetch form to deduce summit buttons
     """
@@ -32,7 +36,7 @@ def baseline_form(session, url, headers):
         log.debug("baseline_form GET failed for %s", url, exc_info=True)
         return {"content": ""}
 
-def get_baseline(session, base_url, headers):
+def get_baseline(session: requests.Session, base_url: str, headers: dict | None) -> dict[str, Any]:
     """
         Help path fuzzing with false positives
     """
@@ -59,7 +63,8 @@ def get_baseline(session, base_url, headers):
         log.debug("get_baseline request failed for %s", test_url, exc_info=True)
         return {"content": ""}
 
-def baseline_values(fields, values=None, target=None):
+def baseline_values(fields: Sequence[str], values: dict[str, Any] | None = None,
+                    target: str | None = None) -> dict[str, Any]:
     """
         The field values a baseline sends: the fuzz request with a plain "1" in
         place of the payload. Every other field keeps its captured value, so
@@ -68,7 +73,7 @@ def baseline_values(fields, values=None, target=None):
     vals = values or {}
     return {f: ("1" if f == target else vals.get(f, "1")) for f in fields}
 
-def sqli_baseline(session, endpoint, method, fields, headers=None, values=None, target=None):
+def sqli_baseline(session: requests.Session, endpoint: str, method: str, fields: Sequence[str], headers: dict | None = None, values: dict[str, Any] | None = None, target: str | None = None) -> tuple[str, int]:
     """
         Get baseline to compare if SQLi worked. Uses the same redirect policy
         and timeout as the fuzz requests it is compared with, so a normal
@@ -118,7 +123,7 @@ def sqli_baseline(session, endpoint, method, fields, headers=None, values=None, 
         no_baseline(method, endpoint)
         return "",0
 
-def get_blind_baseline(session, endpoint, method, fields, probes, headers=None, values=None, target=None):
+def get_blind_baseline(session: requests.Session, endpoint: str, method: str, fields: Sequence[str], probes: int, headers: dict | None = None, values: dict[str, Any] | None = None, target: str | None = None) -> float:
     """
         Get time baseline for blind SQLi timing
     """

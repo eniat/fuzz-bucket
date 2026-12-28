@@ -11,8 +11,8 @@
     The engine never invents payloads from nothing: it only rewrites the seeds
     the fuzzers already load, so it layers cleanly on top of every check.
 """
-
 import logging
+from collections.abc import Iterable
 
 from . import tampers
 
@@ -27,7 +27,7 @@ DEFAULT_EXPAND = ("urlencode", "randomcase", "space2comment", "htmlencode")
 DEFAULT_CAP = 5000
 
 
-def apply_chain(payload, names):
+def apply_chain(payload: str, names: Iterable[str]) -> str:
     """
         Fold an ordered list of tamper names over a single payload, returning
         the transformed string. Unknown names are skipped with a warning.
@@ -42,7 +42,7 @@ def apply_chain(payload, names):
     return out
 
 
-def expand_payload(payload, names=DEFAULT_EXPAND):
+def expand_payload(payload: str, names: Iterable[str] = DEFAULT_EXPAND) -> list[str]:
     """
         Return the original payload plus one variant per named tamper, order
         preserved and duplicates dropped.
@@ -59,8 +59,8 @@ def expand_payload(payload, names=DEFAULT_EXPAND):
     return out
 
 
-def mutate_wordlist(words, tamper=None, expand=False,
-                    expand_names=DEFAULT_EXPAND, cap=DEFAULT_CAP):
+def mutate_wordlist(words: Iterable[str], tamper: list[str] | None = None, expand: bool = False,
+                    expand_names: Iterable[str] = DEFAULT_EXPAND, cap: int = DEFAULT_CAP) -> list[str]:
     """
         Transform a whole wordlist.
 
@@ -93,6 +93,6 @@ def mutate_wordlist(words, tamper=None, expand=False,
     return out
 
 
-def list_tampers():
+def list_tampers() -> list[tuple[str, str]]:
     """Return (name, description) pairs for every registered tamper."""
     return [(name, desc) for name, (_, desc) in tampers.TAMPERS.items()]

@@ -11,7 +11,7 @@ CRAWLERS: dict[str, Any] = {
 }
 
 
-def create(kind, **kwargs):
+def create(kind: str, **kwargs: Any) -> Any:
     """
         Build the crawler for a --crawler-mode
     """

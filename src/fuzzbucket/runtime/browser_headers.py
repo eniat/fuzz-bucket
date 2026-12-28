@@ -11,6 +11,8 @@ import itertools
 import json
 import logging
 import threading
+from collections.abc import Callable, Mapping
+from typing import Any
 from urllib.request import ProxyHandler, build_opener
 
 log = logging.getLogger(__name__)
@@ -26,7 +28,8 @@ class TargetHeaders:
         requests go on without the headers and on_lost is called.
     """
 
-    def __init__(self, debugger_address, headers, is_target, on_lost):
+    def __init__(self, debugger_address: str, headers: Mapping[str, str], is_target: Callable[[str], bool],
+                 on_lost: Callable[[], None]) -> None:
         import websocket  # installed with Selenium
         self.headers = {k: str(v) for k, v in headers.items() if k.lower() not in _CHROME_OWNS}
         self.is_target = is_target
@@ -47,20 +50,21 @@ class TargetHeaders:
             self.close()
             raise RuntimeError("Chrome did not hand over its page")
 
-    def _send(self, method, params=None, session=None):
-        message = {"id": next(self.ids), "method": method, "params": params or {}}
+    def _send(self, method: str, params: dict[str, Any] | None = None, session: str | None = None) -> int:
+        number = next(self.ids)
+        message = {"id": number, "method": method, "params": params or {}}
         if session:
             message["sessionId"] = session
         self.ws.send(json.dumps(message))
-        return message["id"]
+        return number
 
-    def _attach(self, session=None):
+    def _attach(self, session: str | None = None) -> None:
         # Every page, and every frame or worker one opens, waits until its
         # requests are being watched
         self._send("Target.setAutoAttach",
                    {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True}, session)
 
-    def _listen(self):
+    def _listen(self) -> None:
         watching = None
         try:
             while True:
@@ -87,7 +91,7 @@ class TargetHeaders:
                 log.debug("lost the DevTools connection", exc_info=True)
                 self.on_lost()
 
-    def _resume(self, params, session):
+    def _resume(self, params: dict[str, Any], session: str | None) -> None:
         answer = {"requestId": params["requestId"]}
         request = params["request"]
         if self.is_target(request["url"]):
@@ -96,7 +100,7 @@ class TargetHeaders:
             answer["headers"] = [{"name": k, "value": v} for k, v in {**kept, **self.headers}.items()]
         self._send("Fetch.continueRequest", answer, session)
 
-    def close(self):
+    def close(self) -> None:
         import websocket
         self.closing = True
         try:

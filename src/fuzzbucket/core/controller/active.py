@@ -2,34 +2,47 @@
     Active checks (cmdi, SSTI, open redirect, CRLF) and out-of-band payloads
     over a set of injection points, plus the crawler-mode wiring.
 """
+from __future__ import annotations
+
 import logging
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urljoin, urlparse
 
-from ...runtime import engine, runstate, session_guard, throttle
+import requests
+
+from ...runtime import engine, runstate, session_guard, sessions, throttle
+from ...runtime.context import AppContext
 from ...runtime.private import open_private
+from ..run_options import Options
 from .options import split_params
+
+if TYPE_CHECKING:
+    from ...core.reporting import Finding
+    from ...fuzzers.active_checks import InjectionPoint
 
 log = logging.getLogger(__name__)
 
-def active_selected(args):
+def active_selected(args: Options) -> set[str]:
     """
         Which active checks (cmdi/ssti/redirect/crlf) are on, honouring --checks
         all. Returns a set of the detector tokens.
     """
     sel = set()
-    all_on = getattr(args, "all", False)
-    if getattr(args, "fuzz_cmdi", False) or all_on:
+    all_on = args.all
+    if args.fuzz_cmdi or all_on:
         sel.add("cmdi")
-    if getattr(args, "fuzz_ssti", False) or all_on:
+    if args.fuzz_ssti or all_on:
         sel.add("ssti")
-    if getattr(args, "fuzz_redirect", False) or all_on:
+    if args.fuzz_redirect or all_on:
         sel.add("redirect")
-    if getattr(args, "fuzz_crlf", False) or all_on:
+    if args.fuzz_crlf or all_on:
         sel.add("crlf")
     return sel
 
 
-def open_session(app_ctx, args, url):
+def open_session(app_ctx: AppContext, args: Options, url: str) -> requests.Session | None:
     """
         A throttled session for one target (JSON body, header/cookie, active,
         OOB and path-parameter checks), logged in on the target's own host when
@@ -41,39 +54,40 @@ def open_session(app_ctx, args, url):
     if session_guard.is_dead():
         return None
 
-    session = throttle.build_session()
-    username, password = getattr(args, "username", None), getattr(args, "password", None)
-    if not (getattr(args, "auth", False) and username and password):
+    session = sessions.build_session()
+    username, password = args.username, args.password
+    if not (args.auth and username and password):
         return session
 
-    if app_ctx.auth.http_login(session, url, username, password, getattr(args, "login_path", None)):
+    if app_ctx.auth.http_login(session, url, username, password, args.login_path):
         return session
 
     session.close()
-    session_guard.mark_dead(app_ctx, "the targeted checks could not log in")
+    session_guard.mark_dead(app_ctx.util, "the targeted checks could not log in")
     return None
 
 
-def guard_points(app_ctx, session, points):
+def guard_points(app_ctx: AppContext, session: requests.Session,
+                 points: list[InjectionPoint]) -> list[InjectionPoint]:
     """
         Give every injection point the same session-drop handling the fuzzers
         have: a logged-out response is never analysed. The session is logged
         back in and the payload resent once, or the run stops. A point that is
         still refused after that was not tested, so the run is not clean.
     """
-    def guarded(point):
+    def guarded(point: InjectionPoint) -> Callable[..., Any]:
         send, answered = point.send, []
 
-        def guarded_send(value, allow_redirects=True):
+        def guarded_send(value: str, **options: Any) -> requests.Response | None:
             if session_guard.is_dead():
                 return None
-            resp = send(value, allow_redirects=allow_redirects)
+            resp = send(value, **options)
             if not (session_guard.enabled() and session_guard.looks_logged_out(resp)):
                 answered.append(resp is not None)
                 return resp
             if not session_guard.recover(session, app_ctx):
                 return None
-            resp = send(value, allow_redirects=allow_redirects)
+            resp = send(value, **options)
             if not session_guard.looks_logged_out(resp):
                 answered.append(resp is not None)
                 return resp
@@ -88,7 +102,7 @@ def guard_points(app_ctx, session, points):
     return points
 
 
-def run_active_on_points(app_ctx, selected, points):
+def run_active_on_points(app_ctx: AppContext, selected: set[str], points: list[InjectionPoint]) -> list[Finding]:
     """Run the selected active detectors over a list of injection points."""
     from ...fuzzers.active_checks import run_point, still_to_do
     active_cfg = app_ctx.cfg.get("active", {}) or {}
@@ -110,13 +124,13 @@ def run_active_on_points(app_ctx, selected, points):
     return findings
 
 
-def run_oob_on_points(app_ctx, args, points):
+def run_oob_on_points(app_ctx: AppContext, args: Options, points: list[InjectionPoint]) -> list[Finding]:
     """Fire OOB callbacks over a list of injection points and correlate hits."""
     from ...fuzzers import oob
-    classes = split_params(getattr(args, "oob_classes", None))
-    poll_url = getattr(args, "oob_poll", None)
-    client = oob.HTTPOOBClient(poll_url, throttle.build_session(for_target=False)) if poll_url else oob.NullOOBClient()
-    host = args.oob_host
+    classes = split_params(args.oob_classes)
+    poll_url = args.oob_poll
+    client = oob.HTTPOOBClient(poll_url, sessions.build_session(for_target=False)) if poll_url else oob.NullOOBClient()
+    host = args.oob_host or ""
     app_ctx.util.status(f"[+] OOB checks on {len(points)} parameter(s), callbacks to *.{host}"
                        + (f" (polling {poll_url})" if poll_url else " (no poll endpoint; check your collaborator)"))
     findings, correlation = oob.run_oob(points, host, client=client, classes=classes)
@@ -128,26 +142,27 @@ def run_oob_on_points(app_ctx, args, points):
     return findings
 
 
-def run_active_oob_crawl(app_ctx, args, endpoints, base, forms=None):
+def run_active_oob_crawl(app_ctx: AppContext, args: Options, endpoints: list[dict[str, Any]], base: str,
+                         forms: list[dict[str, Any]] | None = None) -> list[Finding]:
     """
         Crawler-mode counterpart: run the active checks and/or OOB over the
         query parameters of every in-scope discovered GET endpoint, and over
         the body fields of every in-scope discovered POST form.
     """
     selected = active_selected(args)
-    oob_host = getattr(args, "oob_host", None)
+    oob_host = args.oob_host
     if not selected and not oob_host:
         return []
 
-    scope = getattr(app_ctx, "scope", None)
+    scope = app_ctx.scope
     eps = [e for e in endpoints
-           if (scope is None or scope.fuzz_allows_endpoint(urljoin(base, e.get("url", "")), e.get("params")))]
+           if scope.fuzz_allows_endpoint(urljoin(base, e.get("url", "")), e.get("params"))]
     # POST forms obey the same gate the fuzzers use: --safe, the password/
     # delete/logout denylist on field names, and --scope all apply here too,
     # so the active checks never submit a state-changing form the fuzzers skip.
     post_forms = [f for f in (forms or [])
                   if (f.get("method") or "GET").upper() == "POST"
-                  and (scope is None or scope.fuzz_allows_form(f))]
+                  and scope.fuzz_allows_form(f)]
 
     if not eps and not post_forms:
         return []
@@ -172,7 +187,8 @@ def run_active_oob_crawl(app_ctx, args, endpoints, base, forms=None):
     return app_ctx.util.collapse_duplicates(out)
 
 
-def _crawl_injection_points(app_ctx, endpoints, session, base=""):
+def _crawl_injection_points(app_ctx: AppContext, endpoints: list[dict[str, Any]], session: requests.Session,
+                            base: str = "") -> list[InjectionPoint]:
     """
         Build an InjectionPoint per query parameter of each crawled GET endpoint,
         all sharing one session. Other params keep their captured (or '1') value.
@@ -182,17 +198,13 @@ def _crawl_injection_points(app_ctx, endpoints, session, base=""):
     points = []
     seen = set()
 
-    def make_send(send_url, method, base_vals, field):
-        def send(value, allow_redirects=True):
+    def make_send(send_url: str, method: str, base_vals: dict[str, str], field: str) -> Callable[..., Any]:
+        def send(value: str, allow_redirects: bool = True, timeout: float | None = None) -> requests.Response | None:
             params = dict(base_vals)
             params[field] = value
-            try:
-                return session.request(method, send_url, params=params,
-                                       timeout=cfg["http"]["timeout_get_seconds"],
-                                       allow_redirects=allow_redirects)
-            except throttle.SEND_ERRORS:
-                log.debug("crawl active send failed for %s", send_url, exc_info=True)
-                return None
+            return throttle.answer(lambda: session.request(method, send_url, params=params,
+                                                           timeout=timeout or cfg["http"]["timeout_get_seconds"],
+                                                           allow_redirects=allow_redirects), method, send_url)
         return send
 
     for ep in endpoints:
@@ -209,7 +221,8 @@ def _crawl_injection_points(app_ctx, endpoints, session, base=""):
             base_vals.setdefault(p, "1")
         send_url = parsed._replace(query="", fragment="").geturl()
         for field in params:
-            key = (send_url, field)
+            # ?page=a and ?page=b can be two pages, so the other values count
+            key = (send_url, field, repr(sorted((k, v) for k, v in base_vals.items() if k != field)))
             if key in seen:
                 continue
             seen.add(key)
@@ -218,7 +231,8 @@ def _crawl_injection_points(app_ctx, endpoints, session, base=""):
     return points
 
 
-def _form_injection_points(app_ctx, forms, session, base=""):
+def _form_injection_points(app_ctx: AppContext, forms: list[dict[str, Any]], session: requests.Session,
+                           base: str = "") -> list[InjectionPoint]:
     """
         Build an InjectionPoint per fuzzable field of each crawled POST form, so
         the active checks (cmdi/SSTI/redirect/CRLF) and OOB reach form bodies as
@@ -230,17 +244,15 @@ def _form_injection_points(app_ctx, forms, session, base=""):
     points = []
     seen = set()
 
-    def make_send(send_url, base_data, field):
-        def send(value, allow_redirects=True):
+    def make_send(send_url: str, base_data: dict[str, str], field: str) -> Callable[..., Any]:
+        def send(value: str, allow_redirects: bool = True, timeout: float | None = None) -> requests.Response | None:
             data = dict(base_data)
             data[field] = value
-            try:
-                return session.post(send_url, data=data,
-                                    timeout=cfg["http"]["timeout_post_seconds"],
-                                    allow_redirects=allow_redirects, csrf_skip=[field])
-            except throttle.SEND_ERRORS:
-                log.debug("crawl active form send failed for %s", send_url, exc_info=True)
-                return None
+            skip: dict[str, Any] = {"csrf_skip": [field]}
+            return throttle.answer(lambda: session.post(send_url, data=data,
+                                                        timeout=timeout or cfg["http"]["timeout_post_seconds"],
+                                                        allow_redirects=allow_redirects, **skip),
+                                   "POST", send_url)
         return send
 
     for form in forms:
@@ -265,7 +277,7 @@ def _form_injection_points(app_ctx, forms, session, base=""):
     return points
 
 
-def write_oob_correlation(out_folder):
+def write_oob_correlation(out_folder: Path) -> None:
     """
         Write the OOB token->injection-point map to the report folder so the
         operator can match collaborator hits to the exact payload by hand.
@@ -274,8 +286,7 @@ def write_oob_correlation(out_folder):
     if not corr:
         return
     import json
-    from pathlib import Path
-    path = Path(out_folder) / "oob_correlation.jsonl"
+    path = out_folder / "oob_correlation.jsonl"
     with open_private(path) as f:
         for rec in corr:
             f.write(json.dumps(rec) + "\n")

@@ -1,9 +1,20 @@
+from __future__ import annotations
+
 import logging
 import re
 import time
+from collections.abc import Collection
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
+import requests
+from bs4 import Tag
+
+from ..core.run_options import Options
 from . import engine
+
+if TYPE_CHECKING:
+    from ..runtime.context import AppContext, Utility
 
 log = logging.getLogger(__name__)
 
@@ -17,16 +28,16 @@ _PASSWORD_INPUT = re.compile(r"type\s*=\s*[\"']?password", re.I)
 # the password stayed in memory and a lost session made the next scan in the
 # same process send nothing.
 
-def _state():
+def _state() -> dict[str, Any]:
     return engine.current().session
 
 
-def configure(args):
+def configure(args: Options) -> None:
     """
         Arm the guard from the run's auth settings. No-op unless --auth.
     """
-    enabled = bool(getattr(args, "auth", False) and getattr(args, "username", None))
-    login_path = getattr(args, "login_path", None)
+    enabled = bool(args.auth and args.username)
+    login_path = args.login_path
     if not login_path:
         # Same default the HTTP login uses, so a redirect to it is recognised
         from ..core.utility import get_cfg
@@ -34,9 +45,9 @@ def configure(args):
     _state().update({
         "enabled": enabled,
         "login_path": login_path,
-        "start_url": getattr(args, "start_url", None),
-        "username": getattr(args, "username", None),
-        "password": getattr(args, "password", None),
+        "start_url": args.start_url,
+        "username": args.username,
+        "password": args.password,
         "last_relogin": {},
         "relogins": 0,
         "dead": False,
@@ -46,7 +57,7 @@ def configure(args):
     })
 
 
-def login_at(url):
+def login_at(url: str) -> None:
     """
         Re-login against this URL's host from now on (--openapi targets, where
         the start URL may be the spec itself).
@@ -54,15 +65,15 @@ def login_at(url):
     _state()["start_url"] = url
 
 
-def enabled():
+def enabled() -> bool:
     return _state()["enabled"] and not _state()["dead"]
 
 
-def is_dead():
+def is_dead() -> bool:
     return _state()["dead"]
 
 
-def may_login(kind):
+def may_login(kind: str) -> bool:
     """
         Whether another login may be sent. Once the target turned the password
         down it is not tried again: every phase and session used to post it
@@ -73,17 +84,17 @@ def may_login(kind):
     return not _state()["dead"] and _state()["logins"].get(kind) is not False
 
 
-def note_login(kind, ok):
+def note_login(kind: str, ok: bool) -> None:
     """Remember how a login went. One that worked is never undone by a later one."""
     if _state()["enabled"] and not _state()["logins"].get(kind):
         _state()["logins"][kind] = bool(ok)
 
 
-def relogin_count():
+def relogin_count() -> int:
     return _state()["relogins"]
 
 
-def note_login_form(post_url, fields):
+def note_login_form(post_url: str, fields: Collection[str]) -> None:
     """
         Remember the login form: where it posts to, and its field names. An app
         can show it in place of any page once the session is gone.
@@ -91,7 +102,7 @@ def note_login_form(post_url, fields):
     _state()["login_form"] = (_path(post_url), urlparse(post_url).query, frozenset(fields))
 
 
-def _path(url):
+def _path(url: str) -> str | None:
     """The path of a URL or Location header, or None for a broken one"""
     try:
         return "/" + (urlparse(url).path or "").strip("/")
@@ -99,7 +110,7 @@ def _path(url):
         return None
 
 
-def is_login_location(target, login_path):
+def is_login_location(target: str | None, login_path: str | None) -> bool:
     """
         Does `target` (a URL or Location header, possibly relative) point at
         the login path? Compares on the URL path with a boundary, not a bare
@@ -114,24 +125,25 @@ def is_login_location(target, login_path):
     return path == lp or (lp != "/" and path.startswith((lp + "/", lp + ".")))
 
 
-def _is_login_form(form, page_url):
+def _is_login_form(form: Tag, page_url: str) -> bool:
     """Whether a form is the one the run logged in with."""
-    fields = {el.get("name") for el in form.find_all("input") if el.get("name")}
+    from ..core.utility import attr
+    fields = {attr(el, "name") for el in form.find_all("input")} - {""}
     post_path, post_query, login_fields = _state()["login_form"]
     if login_fields and fields == login_fields:
         return True
     try:
-        action = urljoin(page_url, form.get("action") or "")
+        action = urljoin(page_url, attr(form, "action"))
     except ValueError:
         return False
     # A register or change-password form can be part of any page, one that
     # posts to the login cannot. Without an action it posts to its own page.
     # /index.php?page=login and /index.php?page=account are not the same.
-    return (bool(form.get("action")) and _path(action) == post_path
+    return (bool(attr(form, "action")) and _path(action) == post_path
             and (not post_query or urlparse(action).query == post_query))
 
 
-def looks_logged_out(response):
+def looks_logged_out(response: requests.Response) -> bool:
     """
         Heuristics for a logged-out response: 401, a redirect to the login
         path, or the login form in place of the page.
@@ -159,7 +171,7 @@ def looks_logged_out(response):
                if _PASSWORD_INPUT.search(str(form)))
 
 
-def recover(session, ctx):
+def recover(session: requests.Session, ctx: AppContext) -> bool:
     """
         Re-login this session. Each session object is re-logged in on its own
         (threads sharing one session are cooldown-guarded so they do not
@@ -171,16 +183,15 @@ def recover(session, ctx):
     if not _state()["enabled"] or _state()["dead"] or ctx is None:
         return False
     if not (_state()["username"] and _state()["start_url"]):
-        _mark_dead(ctx, "no stored credentials to re-login with")
+        _mark_dead(ctx.util, "no stored credentials to re-login with")
         return False
 
-    key = id(session)
     with _state()["lock"]:
         if _state()["dead"]:
             return False
         now = time.monotonic()
         # A thread sharing this same session just re-logged it in
-        if now - _state()["last_relogin"].get(key, float("-inf")) < _state()["cooldown"]:
+        if now - _state()["last_relogin"].get(session, float("-inf")) < _state()["cooldown"]:
             return True
 
         ok = False
@@ -191,27 +202,27 @@ def recover(session, ctx):
                 break
 
         if ok:
-            _state()["last_relogin"][key] = time.monotonic()
+            _state()["last_relogin"][session] = time.monotonic()
             _state()["relogins"] += 1
             ctx.util.status("[*] Session had dropped; re-logged in and continuing")
             return True
 
-        _mark_dead(ctx, "re-login failed")
+        _mark_dead(ctx.util, "re-login failed")
         return False
 
 
-def mark_dead(ctx, why):
+def mark_dead(util: Utility, why: str) -> None:
     """
         Public: stop the run loudly (e.g. no authenticated session could be
         created for a phase).
     """
     if _state()["enabled"]:
-        _mark_dead(ctx, why)
+        _mark_dead(util, why)
 
 
-def _mark_dead(ctx, why):
+def _mark_dead(util: Utility, why: str) -> None:
     _state()["dead"] = True
     if not _state()["warned_dead"]:
         _state()["warned_dead"] = True
-        ctx.util.status(f"[!] Authenticated session lost and could not be restored ({why}). "
+        util.status(f"[!] Authenticated session lost and could not be restored ({why}). "
                         "Stopping so results are not mistaken for a clean scan.")

@@ -1,7 +1,11 @@
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import parse_qs, urlparse
+
+from .run_options import Options
 
 log = logging.getLogger(__name__)
 
@@ -27,42 +31,39 @@ class RequestSpec:
     json_body: object = None   # parsed JSON object when the body is JSON
 
 
-def json_leaf_paths(obj, prefix=()):
+def json_leaf_paths(obj: Any, prefix: tuple[str | int, ...] = ()) -> list[tuple[str | int, ...]]:
     """
         Dotted paths to every scalar leaf in a JSON object (keys and array
-        indices), e.g. user.name or items.0.id.
+        indices), e.g. user.name or items.0.id. A body that is only a value
+        (5) has none: there is no key to inject at.
     """
+    if not isinstance(obj, (dict, list)):
+        return [prefix] if prefix else []
     out = []
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            out.extend(json_leaf_paths(v, prefix + (k,)))
-    elif isinstance(obj, list):
-        for i, v in enumerate(obj):
-            out.extend(json_leaf_paths(v, prefix + (i,)))
-    else:
-        out.append(prefix)
+    for k, v in obj.items() if isinstance(obj, dict) else enumerate(obj):
+        out.extend(json_leaf_paths(v, prefix + (k,)))
     return out
 
 
-def json_path_str(path):
+def json_path_str(path: Sequence[str | int]) -> str:
     return ".".join(str(p) for p in path)
 
 
-def json_get(obj, path):
+def json_get(obj: Any, path: Sequence[str | int]) -> Any:
     cur = obj
     for key in path:
         cur = cur[key]
     return cur
 
 
-def json_set(obj, path, value):
+def json_set(obj: Any, path: Sequence[str | int], value: Any) -> None:
     cur = obj
     for key in path[:-1]:
         cur = cur[key]
     cur[path[-1]] = value
 
 
-def _parse_cookie_header(value):
+def _parse_cookie_header(value: str) -> dict[str, str]:
     out = {}
     for part in (value or "").split(";"):
         part = part.strip()
@@ -78,7 +79,7 @@ def _parse_cookie_header(value):
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 
 
-def check_method(spec):
+def check_method(spec: RequestSpec) -> None:
     """
         Form and query fuzzing can only send GET or POST; any other method is
         only supported for JSON bodies (sent as-is). Refuse rather than quietly
@@ -91,12 +92,12 @@ def check_method(spec):
                      "form and query targets are fuzzed with GET or POST")
 
 
-def _field_values(pairs):
+def _field_values(pairs: dict[str, list[str]]) -> dict[str, Any]:
     """{name: value} of parsed fields; one sent more than once (tag=a&tag=b) keeps all its values."""
     return {name: (values if len(values) > 1 else values[0]) for name, values in pairs.items()}
 
 
-def _sent_over_tls(request_line, host, headers):
+def _sent_over_tls(request_line: str, host: str, headers: dict[str, str]) -> bool:
     """
         Whether a saved request came from an https page, though it does not say:
         browsers only speak HTTP/2 over TLS, and name their own page in Origin
@@ -108,7 +109,78 @@ def _sent_over_tls(request_line, host, headers):
             or any(v.startswith("https://") for v in own))
 
 
-def parse_raw_request(text, default_scheme="http"):
+def _read_headers(lines: list[str]) -> tuple[dict[str, str], str]:
+    """
+        The headers after the request line, up to the first blank line, and the
+        body after that
+    """
+    headers: dict[str, str] = {}
+    seen: dict[str, str] = {}   # name in lower case: name as first sent
+    last = None
+    end = next((i for i, line in enumerate(lines) if not line.strip()), len(lines))
+    for number, line in enumerate(lines[1:end], start=2):
+        if line[:1] in (" ", "\t") and last:
+            headers[last] += " " + line.strip()      # folded header continuation
+            continue
+        name, sep, val = line.partition(":")
+        if not sep or not name.strip() or " " in name.strip():
+            raise ValueError(f"Malformed header on line {number}: {line[:60]!r} "
+                             "(is the blank line between the headers and the body missing, "
+                             "or is the file truncated?)")
+        last = seen.setdefault(name.strip().lower(), name.strip())
+        # A header can be sent more than once (HTTP/2 splits Cookie into lines)
+        joint = "; " if last.lower() == "cookie" else ", " if last.lower() not in _DROP_HEADERS else None
+        headers[last] = headers[last] + joint + val.strip() if joint and last in headers else val.strip()
+    return headers, "\n".join(lines[end + 1:]).strip()
+
+
+def _header(headers: dict[str, str], name: str) -> str:
+    return next((v for k, v in headers.items() if k.lower() == name), "")
+
+
+def _request_url(target: str, request_line: str, headers: dict[str, str], default_scheme: str) -> str:
+    """
+        The absolute URL: the request line only has the path, mostly
+    """
+    if target.lower().startswith(("http://", "https://")):
+        return target
+    host = _header(headers, "host").strip()
+    if not host:
+        raise ValueError("Request has no Host header and a relative path")
+    scheme = "https" if _sent_over_tls(request_line, host, headers) else default_scheme
+    return f"{scheme}://{host}{target}"
+
+
+def _read_body(body: str, ctype: str) -> tuple[dict[str, Any], Any]:
+    """
+        ({field or JSON leaf: value}, the parsed JSON or None) of a request
+        body. One that is neither JSON nor a form is an error.
+    """
+    if not body:
+        return {}, None
+    looks_json = body.startswith(("{", "["))
+    if "json" in ctype or (looks_json and "x-www-form-urlencoded" not in ctype):
+        try:
+            json_body = json.loads(body)
+            values = {json_path_str(p): json_get(json_body, p) for p in json_leaf_paths(json_body)}
+            if json_body is not None:
+                return values, json_body
+        except (ValueError, RecursionError):
+            log.warning("Body looked like JSON but did not parse; treating as form data")
+
+    media = ctype.split(";", 1)[0].strip()
+    if media.startswith("multipart/") or "xml" in media or body.startswith("<"):
+        raise ValueError(f"a {media or 'XML'} body is not supported (only form-urlencoded and JSON)")
+    values = {}
+    if "application/x-www-form-urlencoded" in ctype or ("=" in body and "{" not in body):
+        values = _field_values(parse_qs(body, keep_blank_values=True))
+    if not values:
+        raise ValueError(f"no field was found in the {media or 'request'} body "
+                         "(only form-urlencoded and JSON are supported)")
+    return values, None
+
+
+def parse_raw_request(text: str, default_scheme: str = "http") -> RequestSpec:
     """
         Parse a raw HTTP request (Burp 'Copy to file' / sqlmap -r) into a
         RequestSpec. Supports origin-form and absolute-form request lines, and
@@ -129,106 +201,30 @@ def parse_raw_request(text, default_scheme="http"):
     if method not in HTTP_METHODS:
         raise ValueError(f"Unsupported HTTP method {parts[0]!r} on the request line")
 
-    # Headers until the first blank line, then the body
-    headers = {}
-    seen = {}           # name in lower case: name as first sent
-    i = 1
-    last = None
-    while i < len(lines) and lines[i].strip():
-        line = lines[i]
-        if line[:1] in (" ", "\t") and last:
-            headers[last] += " " + line.strip()      # folded header continuation
-            i += 1
-            continue
-        name, sep, val = line.partition(":")
-        if not sep or not name.strip() or " " in name.strip():
-            raise ValueError(f"Malformed header on line {i + 1}: {line[:60]!r} "
-                             "(is the blank line between the headers and the body missing, "
-                             "or is the file truncated?)")
-        last = seen.setdefault(name.strip().lower(), name.strip())
-        # A header can be sent more than once (HTTP/2 splits Cookie into lines)
-        joint = "; " if last.lower() == "cookie" else ", " if last.lower() not in _DROP_HEADERS else None
-        headers[last] = headers[last] + joint + val.strip() if joint and last in headers else val.strip()
-        i += 1
-    body = "\n".join(lines[i + 1:]).strip() if i < len(lines) else ""
-
-    host = ""
-    for k, v in headers.items():
-        if k.lower() == "host":
-            host = v.strip()
-            break
-
-    # Build the absolute URL
-    if target.lower().startswith(("http://", "https://")):
-        url = target
-    else:
-        if not host:
-            raise ValueError("Request has no Host header and a relative path")
-        scheme = "https" if _sent_over_tls(lines[0], host, headers) else default_scheme
-        url = f"{scheme}://{host}{target}"
-
-    cookies = {}
-    clean_headers = {}
-    for k, v in headers.items():
-        if k.lower() == "cookie":
-            cookies.update(_parse_cookie_header(v))
-        elif k.lower() not in _DROP_HEADERS:
-            clean_headers[k] = v
-
-    query_pairs = parse_qs(urlparse(url).query, keep_blank_values=True)
-    query_params = list(query_pairs.keys())
-    query_values = _field_values(query_pairs)
-
-    ctype = ""
-    for k, v in headers.items():
-        if k.lower() == "content-type":
-            ctype = v.lower()
-            break
-
-    body_params = []
-    body_values = {}
-    json_body = None
-    looks_json = body.lstrip().startswith(("{", "["))
-    if body and ("json" in ctype or (looks_json and "x-www-form-urlencoded" not in ctype)):
-        try:
-            json_body = json.loads(body)
-            paths = json_leaf_paths(json_body)
-            body_params = [json_path_str(p) for p in paths]
-            body_values = {json_path_str(p): json_get(json_body, p) for p in paths}
-        except (ValueError, RecursionError):
-            log.warning("Body looked like JSON but did not parse; treating as form data")
-            json_body = None
-    media = ctype.split(";", 1)[0].strip()
-    if body and json_body is None and (media.startswith("multipart/") or "xml" in media or body.startswith("<")):
-        raise ValueError(f"a {media or 'XML'} body is not supported (only form-urlencoded and JSON)")
-    if json_body is None and body and ("application/x-www-form-urlencoded" in ctype or ("=" in body and "{" not in body)):
-        body_pairs = parse_qs(body, keep_blank_values=True)
-        body_params = list(body_pairs.keys())
-        body_values = _field_values(body_pairs)
-
-    if body and json_body is None and not body_params:
-        raise ValueError(f"no field was found in the {media or 'request'} body "
-                         "(only form-urlencoded and JSON are supported)")
+    headers, body = _read_headers(lines)
+    url = _request_url(target, lines[0], headers, default_scheme)
+    query_values = _field_values(parse_qs(urlparse(url).query, keep_blank_values=True))
+    body_values, json_body = _read_body(body, _header(headers, "content-type").lower())
 
     return RequestSpec(
         method=method,
         url=url,
-        headers=clean_headers,
-        cookies=cookies,
-        query_params=query_params,
-        body_params=body_params,
+        headers={k: v for k, v in headers.items() if k.lower() not in ("cookie", *_DROP_HEADERS)},
+        cookies=_parse_cookie_header(_header(headers, "cookie")),
+        query_params=list(query_values),
+        body_params=list(body_values),
         query_values=query_values,
         body_values=body_values,
         json_body=json_body,
     )
 
 
-def spec_from_args(args):
+def spec_from_args(args: Options) -> RequestSpec:
     """
         Build a RequestSpec for no-crawl targeted mode from the plain CLI args
         (start_url, --data, --method), when no raw request file is used.
     """
-    url = args.start_url or ""
+    url = args.start_url
     parsed = urlparse(url)
     query_pairs = parse_qs(parsed.query, keep_blank_values=True)
     query_params = list(query_pairs.keys())
@@ -237,7 +233,7 @@ def spec_from_args(args):
     body_params = []
     body_values = {}
     json_body = None
-    data = getattr(args, "data", None)
+    data = args.data
     if data and data.lstrip().startswith(("{", "[")):
         try:
             json_body = json.loads(data)
@@ -251,7 +247,7 @@ def spec_from_args(args):
         body_params = list(body_pairs.keys())
         body_values = _field_values(body_pairs)
 
-    method = (getattr(args, "method", None) or ("POST" if data else "GET")).upper()
+    method = (args.method or ("POST" if data else "GET")).upper()
 
     return RequestSpec(
         method=method,
@@ -264,7 +260,8 @@ def spec_from_args(args):
     )
 
 
-def build_targets(spec, only_params=None):
+def build_targets(spec: RequestSpec,
+                  only_params: list[str] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """
         Turn a RequestSpec into the (endpoints, forms) the phase pipeline
         consumes, with no crawl.

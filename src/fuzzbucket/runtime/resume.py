@@ -7,17 +7,24 @@
     off instead of resending hours of traffic. Findings from the earlier run are
     in that run's report; the resumed run reports the remainder.
 """
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import threading
+from collections.abc import Iterable
+from typing import IO, TYPE_CHECKING, Any
 from urllib.parse import parse_qsl
 
 from . import runstate
 from .private import open_private
 
+if TYPE_CHECKING:
+    from ..fuzzers.active_checks import InjectionPoint
 
-def _others(pairs, names):
+
+def _others(pairs: Any, names: Iterable[str]) -> Any:
     """
         The fields next to the fuzzed one, with their values. An anti-CSRF token
         is new on every visit, so only its name counts.
@@ -30,28 +37,28 @@ def _others(pairs, names):
     return sorted([str(name), "" if name in tokens else str(value)] for name, value in pairs if name not in names)
 
 
-def _digest(parts):
+def _digest(parts: Any) -> str:
     return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode("utf-8", "ignore")).hexdigest()
 
 
 class Resume:
-    def __init__(self, path, who=None):
+    def __init__(self, path: str, who: Any = None) -> None:
         self.path = path
         # Who the run is to the target: what was tested logged out, or as
         # another user, is still to do for this one
         self.who = who
         self.lock = threading.Lock()
-        self.done = set()
+        self.done: set[str] = set()
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 self.done = {line.strip() for line in f if line.strip()}
         self.loaded = len(self.done)
         # Not readable or writable raises: the run would send everything again,
         # or record nothing, without a word
-        self.fh = open_private(path, "a")
+        self.fh: IO[str] | None = open_private(path, "a")
 
     @staticmethod
-    def key(method, url, kwargs, meta=None):
+    def key(method: str, url: str, kwargs: dict[str, Any] | None, meta: dict[str, Any] | None = None) -> str | None:
         """
             A stable id for one request across runs, or None for one that must
             always be sent. Payloads carry a fresh random canary each run, so
@@ -67,7 +74,7 @@ class Resume:
             return None
 
         path, _, query = (url or "").partition("?")
-        parts = [(method or "GET").upper(), path, str(meta.get("kind") or "")]
+        parts: list[Any] = [(method or "GET").upper(), path, str(meta.get("kind") or "")]
         if meta.get("payload") is None:
             parts += [query, kwargs.get("params"), kwargs.get("data"), kwargs.get("json")]
         else:
@@ -80,7 +87,7 @@ class Resume:
         return _digest(parts)
 
     @staticmethod
-    def point_key(point, *test):
+    def point_key(point: InjectionPoint, *test: str) -> str:
         """
             A stable id for one test of an injection point (an active check, or
             one payload), next to the other parameters of its URL
@@ -89,14 +96,14 @@ class Resume:
         return _digest(["point", point.method.upper(), path, point.param,
                         _others(parse_qsl(query, keep_blank_values=True), {point.param}), *test])
 
-    def _line(self, key):
+    def _line(self, key: str) -> str:
         return _digest([self.who, key]) if self.who else key
 
-    def is_done(self, key):
+    def is_done(self, key: str) -> bool:
         with self.lock:
             return self._line(key) in self.done
 
-    def mark(self, key):
+    def mark(self, key: str) -> None:
         key = self._line(key)
         with self.lock:
             if key in self.done:
@@ -111,7 +118,7 @@ class Resume:
                         runstate.problem(f"the --resume file could not be written ({e.__class__.__name__}), "
                                          "so a resumed run will repeat requests")
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             if self.fh is not None:
                 try:

@@ -11,11 +11,14 @@
 import ipaddress
 import json
 import logging
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 from urllib.parse import quote, urljoin, urlparse
 
+import requests
 import yaml
 
-from ..runtime import throttle
+from ..runtime import sessions, throttle
 from .targeting import RequestSpec, json_get, json_leaf_paths, json_path_str
 
 log = logging.getLogger(__name__)
@@ -31,14 +34,14 @@ class OpenAPIError(ValueError):
     pass
 
 
-def load_spec(source, session=None):
+def load_spec(source: str, session: requests.Session | None = None) -> dict[str, Any]:
     """
         Read a spec from a local path or an http(s) URL. JSON first, then YAML.
     """
     parsed = urlparse(source)
     if parsed.scheme in ("http", "https"):
         if session is None:
-            session = throttle.build_session()
+            session = sessions.build_session()
         try:
             resp = session.get(source, timeout=30)
             resp.raise_for_status()
@@ -54,7 +57,7 @@ def load_spec(source, session=None):
     return _parse(text, source)
 
 
-def _parse(text, source):
+def _parse(text: str, source: str) -> dict[str, Any]:
     try:
         data = json.loads(text)
     except ValueError:
@@ -68,7 +71,7 @@ def _parse(text, source):
     return data
 
 
-def _resolve(spec, node, _seen=None):
+def _resolve(spec: dict[str, Any], node: Any, _seen: frozenset[str] = frozenset()) -> Any:
     """
         Follow a local $ref ("#/components/schemas/X"). External refs are left
         as-is (returned empty) so one missing ref cannot crash the import.
@@ -76,7 +79,6 @@ def _resolve(spec, node, _seen=None):
     if not isinstance(node, dict) or "$ref" not in node:
         return node
     ref = node["$ref"]
-    _seen = _seen or set()
     if not isinstance(ref, str) or not ref.startswith("#/") or ref in _seen:
         return {}
     _seen = _seen | {ref}
@@ -93,7 +95,7 @@ def _resolve(spec, node, _seen=None):
 _AGAIN = object()
 
 
-def _example_for(spec, schema):
+def _example_for(spec: dict[str, Any], schema: Any) -> Any:
     """
         A plausible value for a schema: its example/default/enum if given, else
         a value matching its declared type. Objects and arrays are built
@@ -103,7 +105,7 @@ def _example_for(spec, schema):
     return {} if value is _AGAIN else value
 
 
-def _example(spec, schema, inside, left):
+def _example(spec: dict[str, Any], schema: Any, inside: tuple[str | None, ...], left: list[int]) -> Any:
     """
         inside: the schemas this one is in. left: how many values may still be
         built, counted down in place.
@@ -122,50 +124,64 @@ def _example(spec, schema, inside, left):
             return schema[key]
     if schema.get("enum"):
         return schema["enum"][0]
+
+    def build(part: Any) -> Any:
+        return _example(spec, part, inside, left)
+
     if schema.get("allOf"):
-        # Every part applies at once, the schema's own properties included
-        own = {"properties": schema["properties"]} if schema.get("properties") else None
-        parts = [_example(spec, part, inside, left) for part in [*schema["allOf"], *([own] if own else [])]]
-        parts = [part for part in parts if part is not _AGAIN]
-        objects = [part for part in parts if isinstance(part, dict)]
-        return {k: v for part in objects for k, v in part.items()} if objects else parts[0] if parts else _AGAIN
+        return _all_of(schema, build)
     for key in ("oneOf", "anyOf"):
         if schema.get(key):
-            options = (_example(spec, option, inside, left) for option in schema[key])
-            return next((value for value in options if value is not _AGAIN), _AGAIN)
+            return next((value for value in map(build, schema[key]) if value is not _AGAIN), _AGAIN)
+    return _typed_example(schema, build)
 
+
+def _all_of(schema: Any, build: Callable[[Any], Any]) -> Any:
+    """
+        Every part applies at once, the schema's own properties included
+    """
+    own = [{"properties": schema["properties"]}] if schema.get("properties") else []
+    parts = [part for part in map(build, [*schema["allOf"], *own]) if part is not _AGAIN]
+    objects = [part for part in parts if isinstance(part, dict)]
+    if objects:
+        return {k: v for part in objects for k, v in part.items()}
+    return parts[0] if parts else _AGAIN
+
+
+# What a string of a known format looks like
+_FORMATS = {
+    "uuid": "00000000-0000-4000-8000-000000000000",
+    "date-time": "2024-01-01T00:00:00Z",
+    "date": "2024-01-01",
+    "email": "test@example.com",
+}
+
+
+def _typed_example(schema: Any, build: Callable[[Any], Any]) -> Any:
+    """
+        A value that only follows from the declared type
+    """
     typ = schema.get("type")
     if isinstance(typ, list):
         typ = next((t for t in typ if t != "null"), typ[0] if typ else None)
 
     if typ == "object" or "properties" in schema:
-        out = {}
-        for name, prop in (schema.get("properties") or {}).items():
-            value = _example(spec, prop, inside, left)
-            if value is not _AGAIN:
-                out[name] = value
-        return out
+        values = {name: build(prop) for name, prop in (schema.get("properties") or {}).items()}
+        return {name: value for name, value in values.items() if value is not _AGAIN}
     if typ == "array":
-        value = _example(spec, schema.get("items") or {}, inside, left)
+        value = build(schema.get("items") or {})
         return [] if value is _AGAIN else [value]
-    if typ == "integer":
-        return schema.get("minimum", 1)
-    if typ == "number":
-        return schema.get("minimum", 1.0)
+    if typ in ("integer", "number"):
+        return schema.get("minimum", 1 if typ == "integer" else 1.0)
     if typ == "boolean":
         return True
     # string and unknown
     fmt = schema.get("format")
-    if fmt == "uuid":
-        return "00000000-0000-4000-8000-000000000000"
-    if fmt in ("date-time", "date"):
-        return "2024-01-01T00:00:00Z" if fmt == "date-time" else "2024-01-01"
-    if fmt == "email":
-        return "test@example.com"
-    return "test"
+    return _FORMATS.get(fmt, "test") if isinstance(fmt, str) else "test"
 
 
-def _server_base(spec, base_url, servers=None, source=""):
+def _server_base(spec: dict[str, Any], base_url: str | None, servers: list[dict[str, Any]] | None = None,
+                 source: str = "") -> str:
     """
         Where requests go. --base-url wins; otherwise use the first applicable
         OpenAPI server, expanding its declared default variable values. A
@@ -184,7 +200,7 @@ def _server_base(spec, base_url, servers=None, source=""):
     return ""
 
 
-def _declared_server(spec, servers=None):
+def _declared_server(spec: dict[str, Any], servers: list[dict[str, Any]] | None = None) -> str:
     servers = spec.get("servers") if servers is None else servers
     servers = servers or []
     if servers and isinstance(servers[0], dict) and servers[0].get("url"):
@@ -203,7 +219,7 @@ def _declared_server(spec, servers=None):
     return str(spec.get("basePath") or "")
 
 
-def host_is_expected(url, source="", base_url=None, scope_set=False):
+def host_is_expected(url: str, source: str = "", base_url: str | None = None, scope_set: bool = False) -> bool:
     """
         Whether an operation may be sent to the host the spec names. The spec
         is somebody's file, so it must not pick a host the operator never
@@ -221,11 +237,12 @@ def host_is_expected(url, source="", base_url=None, scope_set=False):
     return bool(host) and host == (urlparse(source).hostname or "").lower()
 
 
-def _is_openapi3(spec):
+def _is_openapi3(spec: dict[str, Any]) -> bool:
     return str(spec.get("openapi", "")).startswith("3")
 
 
-def _collect_params(spec, raw_params):
+def _collect_params(spec: dict[str, Any],
+                    raw_params: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """
         Split an operation's parameters by location, with a filled-in value for
         each. Returns (query_values, header_values, cookie_values, path_values).
@@ -257,7 +274,7 @@ def _collect_params(spec, raw_params):
     return query, headers, cookies, path
 
 
-def _json_body(spec, operation):
+def _json_body(spec: dict[str, Any], operation: dict[str, Any]) -> Any:
     """
         Build a JSON request body from the operation, if it declares one.
         Returns the body object, or None.
@@ -280,7 +297,7 @@ def _json_body(spec, operation):
     return None
 
 
-def _form_body(spec, operation):
+def _form_body(spec: dict[str, Any], operation: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     """
         The form-urlencoded body an operation declares, as {name: value}, and
         the media type of a body this tool cannot build ("" when there is none).
@@ -304,7 +321,7 @@ def _form_body(spec, operation):
     return {p["name"]: _example_for(spec, p) for p in fields}, ""
 
 
-def _text(value):
+def _text(value: Any) -> str:
     """A value the way it stands in a URL, a header or a form: true, not Python's True."""
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -315,20 +332,54 @@ def _text(value):
     return "" if value is None else str(value)
 
 
-def _fields(values):
+def _fields(values: dict[str, Any]) -> dict[str, Any]:
     """Query or form fields. A list is sent as one field per item, the OpenAPI default."""
     return {name: ([_text(v) for v in val] if isinstance(val, list) and len(val) > 1 else _text(val))
             for name, val in values.items()}
 
 
-def _fill_path(template, path_values):
+def _fill_path(template: str, path_values: Mapping[str, Any]) -> str:
     url = template
     for name, val in path_values.items():
         url = url.replace("{" + name + "}", quote(val, safe=""))
     return url
 
 
-def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS, source=""):
+def _operation_target(spec: dict[str, Any], method: str, template: str, item: dict[str, Any],
+                      operation: dict[str, Any], base: str) -> tuple[RequestSpec, dict[str, Any]]:
+    """
+        One operation as (RequestSpec, path_meta), see specs_from_openapi()
+    """
+    raw_params = list(item.get("parameters") or []) + list(operation.get("parameters") or [])
+    query, headers, cookies, path_values = _collect_params(spec, raw_params)
+    path_values = {k: _text(v) for k, v in path_values.items()}
+
+    unsupported: str | None = ""
+    json_body, body_values = None, {}
+    if method in ("POST", "PUT", "PATCH"):
+        json_body = _json_body(spec, operation)
+        if json_body is None:
+            form, unsupported = _form_body(spec, {**operation, "parameters": raw_params})
+            body_values = _fields(form)
+        else:
+            body_values = {json_path_str(p): json_get(json_body, p) for p in json_leaf_paths(json_body)}
+
+    spec_obj = RequestSpec(
+        method=method,
+        url=urljoin(base + "/", _fill_path(template, path_values).lstrip("/")),
+        headers={k: _text(v) for k, v in headers.items()},
+        cookies={k: _text(v) for k, v in cookies.items()},
+        query_params=list(query),
+        query_values=_fields(query),
+        body_params=list(body_values),
+        body_values=body_values,
+        json_body=json_body,
+    )
+    return spec_obj, {"base": base, "template": template, "values": path_values, "unsupported_body": unsupported}
+
+
+def specs_from_openapi(spec: dict[str, Any], base_url: str | None = None, methods: Sequence[str] = SAFE_METHODS,
+                       source: str = "") -> list[tuple[RequestSpec, dict[str, Any]]]:
     """
         Turn a parsed spec into a list of (RequestSpec, path_meta) targets.
         path_meta = {"base", "template", "values", "unsupported_body"}
@@ -348,50 +399,13 @@ def specs_from_openapi(spec, base_url=None, methods=SAFE_METHODS, source=""):
     allowed = {m.upper() for m in methods}
     out = []
     for template, item in paths.items():
-        if not isinstance(item, dict):
-            continue
-        shared = item.get("parameters") or []
-        for method, operation in item.items():
-            if method.upper() not in _ALL_METHODS or method.upper() not in allowed:
+        for method, operation in item.items() if isinstance(item, dict) else ():
+            method = method.upper()
+            if method not in _ALL_METHODS or method not in allowed or not isinstance(operation, dict):
                 continue
-            if not isinstance(operation, dict):
-                continue
-            raw_params = list(shared) + list(operation.get("parameters") or [])
-            query, headers, cookies, path_values = _collect_params(spec, raw_params)
-            path_values = {k: _text(v) for k, v in path_values.items()}
-            operation_base = _server_base(
-                spec, base_url,
-                operation.get("servers") or item.get("servers") or spec.get("servers"),
-                source=source,
-            )
-            if not operation_base:
-                operation_base = base
-            url = urljoin(operation_base + "/", _fill_path(template, path_values).lstrip("/"))
-
-            json_body = _json_body(spec, operation) if method.upper() in ("POST", "PUT", "PATCH") else None
-            body_params, body_values, unsupported = [], {}, ""
-            if json_body is None and method.upper() in ("POST", "PUT", "PATCH"):
-                form, unsupported = _form_body(spec, {**operation, "parameters": raw_params})
-                body_params, body_values = list(form), _fields(form)
-            if json_body is not None:
-                leaves = json_leaf_paths(json_body)
-                body_params = [json_path_str(p) for p in leaves]
-                body_values = {json_path_str(p): json_get(json_body, p) for p in leaves}
-
-            spec_obj = RequestSpec(
-                method=method.upper(),
-                url=url,
-                headers={k: _text(v) for k, v in headers.items()},
-                cookies={k: _text(v) for k, v in cookies.items()},
-                query_params=list(query.keys()),
-                query_values=_fields(query),
-                body_params=body_params,
-                body_values=body_values,
-                json_body=json_body,
-            )
-            path_meta = {"base": operation_base, "template": template, "values": path_values,
-                         "unsupported_body": unsupported}
-            out.append((spec_obj, path_meta))
+            servers = operation.get("servers") or item.get("servers") or spec.get("servers")
+            there = _server_base(spec, base_url, servers, source=source) or base
+            out.append(_operation_target(spec, method, template, item, operation, there))
     if not out:
         raise OpenAPIError(f"no operations matched the allowed methods ({', '.join(sorted(allowed))})")
     return out

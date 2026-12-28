@@ -8,15 +8,16 @@
     payload actually executed, redirected or split a header. That keeps these
     noisy classes at a confirmed/firm confidence instead of guesswork.
 """
-
 import logging
 import random
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
+
+import requests
 
 from ..core import confirm
 from ..core.report import build_evidence
@@ -30,28 +31,31 @@ log = logging.getLogger(__name__)
 @dataclass
 class InjectionPoint:
     """
-        One place a value can be injected. `send(value, allow_redirects=True)`
-        returns a response-like object (or None on a transport error). `param`
-        labels the point for reporting; `method`/`url` describe the request.
+        One place a value can be injected. `send(value, allow_redirects=True,
+        timeout=None)` returns a response-like object (or None on a transport error). `param`
+        labels the point for reporting; `method`/`url` describe the request and
+        `value` is what the parameter held before, None when that is unknown.
     """
     send: Callable[..., Any]
     param: str
     method: str = "GET"
     url: str = ""
+    value: Any = None
 
 
-def _body(resp):
+def _body(resp: requests.Response | None) -> str:
     if resp is None:
         return ""
     return getattr(resp, "text", "") or ""
 
 
-def _page_key(point, resp):
+def _page_key(point: InjectionPoint, resp: requests.Response | None) -> str:
     url = point.url or getattr(resp, "url", "") or ""
     return url.split("?", 1)[0].split("#", 1)[0]
 
 
-def _finding(ftype, point, payload, indicator, resp, confidence, extra=None):
+def _finding(ftype: str, point: InjectionPoint, payload: str, indicator: str, resp: requests.Response,
+             confidence: str, extra: dict[str, Any] | None = None) -> Finding:
     f = Finding(
         type=ftype,
         url=_page_key(point, resp),
@@ -75,16 +79,16 @@ def _finding(ftype, point, payload, indicator, resp, confidence, extra=None):
 
 # --- command injection -----------------------------------------------------
 
-def detect_cmdi(point, baseline_text="", rng=None):
+def detect_cmdi(point: InjectionPoint, baseline_text: str = "", rng: random.Random | None = None) -> Finding | None:
     """
         Echo/arithmetic proof of OS command injection. We ask the shell to print
         a unique marker wrapped around the result of an arithmetic expansion; if
         the computed number comes back between the markers the command ran (a
         plain reflection would echo the literal `$((a*b))` instead).
     """
-    rng = rng or random
+    pick = rng or random
     marker = "Fz" + uuid4().hex[:8]
-    a, b = rng.randint(21, 99), rng.randint(21, 99)
+    a, b = pick.randint(21, 99), pick.randint(21, 99)
     product = a * b
     cmd = "echo %s$((%d*%d))%s" % (marker, a, b, marker)
     proof = "%s%d%s" % (marker, product, marker)
@@ -111,37 +115,42 @@ def detect_cmdi(point, baseline_text="", rng=None):
     return None
 
 
-def detect_cmdi_time(point, delay_s=5, rng=None):
+def detect_cmdi_time(point: InjectionPoint, delay_s: float = 5, rng: random.Random | None = None) -> Finding | None:
     """
         Blind command injection via timing, confirmed by linear scaling: the
-        server must sleep ~delay on one probe and ~2x on the next. Pure maths
-        lives in core.confirm; here we just drive the requests and measure.
+        server must sleep ~delay on one probe, ~2x on the next, and not at all
+        when the same command is told to sleep 0. Pure maths lives in
+        core.confirm; here we just drive the requests and measure.
     """
     # Baseline (no injected sleep).
     base = point.send("1")
     if base is None:
         return None
     base_ms = net_elapsed_ms(base)
+    # The usual timeout is about as long as one sleep
+    patience = base_ms / 1000.0 + 2 * delay_s + 10
 
     seps = ("; sleep %d", "| sleep %d", "&& sleep %d", "$(sleep %d)", "`sleep %d`")
     for tmpl in seps:
         p1 = tmpl % delay_s
-        r1 = point.send(p1)
+        r1 = point.send(p1, timeout=patience)
         if r1 is None:
             continue
         d1 = net_elapsed_ms(r1)
-        # Only pay for the 2x probe if the first one looks delayed.
+        # Only pay for the other probes if the first one looks delayed.
         if d1 - base_ms < 0.6 * delay_s * 1000.0:
             continue
+        # A server that is busy just now is as slow without the sleep
+        r0 = point.send(tmpl % 0, timeout=patience)
         p2 = tmpl % (delay_s * 2)
-        r2 = point.send(p2)
-        if r2 is None:
+        r2 = point.send(p2, timeout=patience)
+        if r0 is None or r2 is None:
             continue
-        d2 = net_elapsed_ms(r2)
-        if confirm.time_scales_linearly(base_ms, d1, delay_s, d2, delay_s * 2):
+        none_ms, d2 = max(base_ms, net_elapsed_ms(r0)), net_elapsed_ms(r2)
+        if confirm.time_scales_linearly(none_ms, d1, delay_s, d2, delay_s * 2):
             return _finding("cmdi_time", point, p2, "command_timing_scaled", r2,
                             "confirmed",
-                            extra={"base_ms": round(base_ms, 1),
+                            extra={"base_ms": round(none_ms, 1),
                                    "delay_ms": round(d1, 1),
                                    "double_ms": round(d2, 1)})
     return None
@@ -158,14 +167,14 @@ _SSTI_ENGINES = (
 )
 
 
-def detect_ssti(point, baseline_text="", rng=None):
+def detect_ssti(point: InjectionPoint, baseline_text: str = "", rng: random.Random | None = None) -> Finding | None:
     """
         Prove template evaluation with an arithmetic marker. We send
         PREFIX<expr>PREFIX; an engine that evaluates the expression returns
         PREFIX<product>PREFIX, while plain reflection returns the literal expr.
     """
-    rng = rng or random
-    a, b = rng.randint(100, 999), rng.randint(100, 999)
+    pick = rng or random
+    a, b = pick.randint(100, 999), pick.randint(100, 999)
     product = a * b
     pref = "Fz" + uuid4().hex[:6]
     hit = "%s%d%s" % (pref, product, pref)
@@ -197,7 +206,7 @@ _BODY_REDIRECT = re.compile(
     + r"|\blocation\.(?:replace|assign)\(\s*['\"`]" + _TO_SENTINEL, re.I)
 
 
-def _redirect_host(location):
+def _redirect_host(location: str) -> str:
     if not location:
         return ""
     loc = location.strip()
@@ -212,7 +221,7 @@ def _redirect_host(location):
     return (parsed.netloc or "").lower()
 
 
-def detect_open_redirect(point, rng=None):
+def detect_open_redirect(point: InjectionPoint, rng: random.Random | None = None) -> Finding | None:
     """
         Inject an off-site URL and, without following it, confirm the server
         hands back a 3xx Location (confirmed) or a meta/JS redirect (firm) that
@@ -249,7 +258,7 @@ def detect_open_redirect(point, rng=None):
 _CRLF_HEADER = "X-Fuzzbucket-Crlf"
 
 
-def detect_crlf(point, rng=None):
+def detect_crlf(point: InjectionPoint, rng: random.Random | None = None) -> Finding | None:
     """
         Try to split the response headers: inject CR/LF followed by a marker
         header and confirm that header comes back in the response (proof the
@@ -285,7 +294,7 @@ def detect_crlf(point, rng=None):
 # --- registry ---------------------------------------------------------------
 
 # check token -> (detector, needs_baseline_text)
-DETECTORS = {
+DETECTORS: dict[str, tuple[Callable, bool]] = {
     "cmdi": (detect_cmdi, True),
     "ssti": (detect_ssti, True),
     "redirect": (detect_open_redirect, False),
@@ -293,7 +302,7 @@ DETECTORS = {
 }
 
 
-def still_to_do(point, selected):
+def still_to_do(point: InjectionPoint, selected: Iterable[str]) -> set[str]:
     """
         The selected checks an earlier --resume run has not finished here
     """
@@ -301,7 +310,8 @@ def still_to_do(point, selected):
     return {name for name in selected if not (resume and resume.is_done(resume.point_key(point, name)))}
 
 
-def run_point(point, selected, baseline_text="", cmdi_time=False, cmdi_delay=5):
+def run_point(point: InjectionPoint, selected: Iterable[str], baseline_text: str = "", cmdi_time: bool = False,
+              cmdi_delay: float = 5) -> list[Finding]:
     """
         Run the selected detectors against one injection point and return the
         findings (one per class that fired).
@@ -310,7 +320,7 @@ def run_point(point, selected, baseline_text="", cmdi_time=False, cmdi_delay=5):
     resume = engine.current().resume
     send, lost = point.send, []
 
-    def watched(value, **kwargs):
+    def watched(value: str, **kwargs: Any) -> Any:
         resp = send(value, **kwargs)
         if resp is None:
             lost.append(value)

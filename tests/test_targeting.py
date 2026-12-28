@@ -4,6 +4,7 @@
 from argparse import Namespace
 
 from fuzzbucket.core import targeting
+from fuzzbucket.core.run_options import Options
 
 
 def test_parse_get_request_with_query_and_cookies():
@@ -137,8 +138,7 @@ def test_parse_raw_request_captures_values():
 
 
 def test_blank_values_are_still_parameters():
-    from types import SimpleNamespace
-    spec = targeting.spec_from_args(SimpleNamespace(start_url="http://t/s?q=&page=2", data="name=&x=1", method=None))
+    spec = targeting.spec_from_args(Options(start_url="http://t/s?q=&page=2", data="name=&x=1"))
     assert spec.query_values == {"q": "", "page": "2"}
     assert spec.body_values == {"name": "", "x": "1"}
 

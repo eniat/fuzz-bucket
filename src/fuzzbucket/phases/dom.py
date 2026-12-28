@@ -1,10 +1,16 @@
+from __future__ import annotations
+
 import logging
 import threading
 from collections.abc import Sequence
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
 from ..runtime import session_guard
+
+if TYPE_CHECKING:
+    from ..core.reporting import Finding
 
 log = logging.getLogger(__name__)
 
@@ -15,11 +21,11 @@ class DomXSSPhase(FuzzerPhase):
 
 
     @property
-    def name(self):
+    def name(self) -> str:
         return "XSS dom"
 
 
-    def run(self, ctx: PhaseContext):
+    def run(self, ctx: PhaseContext) -> list[Finding]:
         """
             For the running of the Dom Phase
         """
@@ -51,7 +57,7 @@ class DomXSSPhase(FuzzerPhase):
             xss_dom_fuzzer = ctx.runtime.fuzz.create(
                 "xss_dom",
                 base_url=args.start_url,
-                headless=not args.no_headless,
+                headless=ctx.cfg["crawler"]["headless_default"],
                 session=dom_sess,
                 auth=args.auth,
                 login_username=args.username,

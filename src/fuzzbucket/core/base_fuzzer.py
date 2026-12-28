@@ -1,33 +1,83 @@
+from __future__ import annotations
+
 import logging
+import threading
 from abc import ABC, abstractmethod
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
+
+import requests
 
 from ..core.baseline import baseline_values
 from ..core.report import build_evidence
 from ..core.utility import get_cfg
 from ..runtime import engine, runstate, session_guard
-from ..runtime.context import AppContext
-from ..runtime.throttle import BACKOFF_STATUSES, SEND_ERRORS, build_session
+from ..runtime.context import AppContext, Config
+from ..runtime.sessions import build_session
+from ..runtime.throttle import BACKOFF_STATUSES, answer
+
+if TYPE_CHECKING:
+    from ..core.reporting import Finding
+    from ..phases.fuzzer_phases import PhaseContext
 
 log = logging.getLogger(__name__)
 
-class AbstractFuzzer (ABC):
+# Method, URL, the arguments for requests, and what the fuzzer has to know about it
+Request = tuple[str, str, dict[str, Any], dict[str, Any]]
 
-    def __init__(self, base_url, session=None, headers =None, wordlist_path= None, bail_event=None, cfg=None, ctx: AppContext | None = None):
+# What a fuzzer is handed: a whole phase, or the endpoints or forms alone
+Found: TypeAlias = "PhaseContext | dict[str, Any] | None"
+
+
+class _Sent(NamedTuple):
+    """One request of a batch"""
+    method: str
+    url: str
+    kwargs: dict
+    meta: dict
+    key: str | None         # its id for --resume
+
+    @property
+    def page(self) -> str:
+        return self.url.split("?", 1)[0]
+
+
+def given(ctx: Found, name: str) -> list[dict[str, Any]]:
+    """
+        The forms or endpoints a fuzzer was handed, as a dict or an object
+    """
+    return (ctx.get(name) if isinstance(ctx, dict) else getattr(ctx, name, None)) or []
+
+
+class AbstractFuzzer (ABC):
+    name: str = ""
+    ctx: AppContext         # each fuzzer refuses to start without one
+
+    def __init__(self, base_url: str, session: requests.Session | None = None, headers: dict[str, str] | None = None,
+                 wordlist_path: str | Path | None = None, bail_event: threading.Event | None = None,
+                 cfg: Config | None = None, ctx: AppContext | None = None) -> None:
         self.base_url = base_url
         self.wordlist_path = wordlist_path
         self.cfg = cfg or (ctx.cfg if ctx else get_cfg())
         self.headers = headers or {"User-Agent": self.cfg["http"]["user_agent"]}
         self.bail_event = bail_event
-        self.session = session
 
         # Create session if none given
-        if self.session is None:
+        if session is None:
             mw = int(self.cfg["concurrency"]["max_workers"])
             # Shared throttled adapter: rate limiting, retries and 429 back off
-            self.session = build_session(pool_size=mw)
+            session = build_session(pool_size=mw)
+        self.session = session
 
-    def use_login(self, auth, login_username, login_password, login_path, label):
+    def bailed(self) -> bool:
+        """
+            Whether --bail-on-hit has its hit
+        """
+        return self.bail_event is not None and self.bail_event.is_set()
+
+    def use_login(self, auth: bool | None, login_username: str | None, login_password: str | None,
+                  login_path: str | None, label: str) -> bool | None:
         """
             Store the --auth details and log this fuzzer's session in with the
             HTTP form login. Shared by every fuzzer (it used to be copied into
@@ -46,16 +96,17 @@ class AbstractFuzzer (ABC):
         if not ok:
             self.ctx.util.status(f"[!] HTTP login in {label} failed")
             log.warning("HTTP login in %s failed", label)
-            session_guard.mark_dead(self.ctx, f"{label} could not log in")
+            session_guard.mark_dead(self.ctx.util, f"{label} could not log in")
         return ok
 
-    def prepare(self, ctx):
+    def prepare(self, ctx: Found) -> None:
         """
             Optional for baselines, probes ect
         """
         return None
 
-    def sqli_baselines(self, url, method, fields, targets, values):
+    def sqli_baselines(self, url: str, method: str, fields: list[str], targets: list[str],
+                       values: dict[str, Any] | None) -> dict[str, tuple[str, int]]:
         """
             One baseline per fuzzed field, each with the other fields' captured
             values in place. Fields whose baseline request would be identical
@@ -70,7 +121,7 @@ class AbstractFuzzer (ABC):
             out[target] = fetched[key]
         return out
 
-    def reduced_payloads(self, payloads):
+    def reduced_payloads(self, payloads: list[str]) -> list[str]:
         """
             A short, cheap probe set for a target the reactivity gate could not
             confirm: the two error probes, one boolean tautology and one timing
@@ -99,151 +150,74 @@ class AbstractFuzzer (ABC):
 
 
     @abstractmethod
-    def analyze_response(self, response, meta):
+    def analyze_response(self, response: requests.Response, meta: dict[str, Any]) -> Finding | None:
         """
             Return a Finding
         """
         ...
 
 
-    def send_request(self, method, url, **kwargs):
+    def send_request(self, method: str, url: str, **kwargs: Any) -> requests.Response | None:
         """
-            Send a request
+            Send a request. page is what to count it under when the payload is
+            in the path.
         """
         # If bail on first then bail
-        if self.bail_event and getattr(self.bail_event, "is_set", lambda: False)():
+        if self.bailed():
             return  None
         # A lost session stops all further sends
         if session_guard.is_dead():
             return None
 
-        try:
-            # To allow overrides
-            allow = kwargs.pop("allow_redirects", None)
-            timeout = kwargs.pop("timeout", None)
+        # To allow overrides
+        page = kwargs.pop("page", None)
+        allow = kwargs.pop("allow_redirects", None)
+        timeout = kwargs.pop("timeout", None)
 
-            kwargs.setdefault("headers", self.headers)
-            if method.upper() == "POST":
-                if allow is None:
-                    allow = self.cfg["http"]["redirects"]["fuzz_post"]
-                if timeout is None:
-                    timeout = self.cfg["http"]["timeout_post_seconds"]
-                return self.session.post( url, timeout=timeout, allow_redirects=allow, **kwargs)
+        kwargs.setdefault("headers", self.headers)
+        kind = "post" if method.upper() == "POST" else "get"
+        if allow is None:
+            allow = self.cfg["http"]["redirects"][f"fuzz_{kind}"]
+        if timeout is None:
+            timeout = self.cfg["http"][f"timeout_{kind}_seconds"]
+        call = self.session.post if kind == "post" else self.session.get
+        return answer(lambda: call(url, timeout=timeout, allow_redirects=allow, **kwargs), kind, url, page)
 
-            else:
-                if allow is None:
-                    allow = self.cfg["http"]["redirects"]["fuzz_get"]
-                if timeout is None:
-                    timeout = self.cfg["http"]["timeout_get_seconds"]
-                return self.session.get(url, timeout=timeout, allow_redirects=allow, **kwargs)
-
-        except SEND_ERRORS:
-            log.debug("send_request failed: %s %s", method, url, exc_info=True)
-            return None
-
-    def run_batch (self, requests_list, concurrency =None, collect_raw=False):
+    def run_batch(self, requests_list: list[Request], concurrency: int | None = None) -> list[Finding]:
         """
             Run a batch of requests and return the findings
         """
 
-        findings = []
+        findings: list = []
         if not requests_list:
             return findings
 
         # Pages that answered, and pages that stayed logged out after a re-login
-        answered, refused = set(), {}
+        answered: set = set()
+        refused: dict = {}
 
         # Cap per-fuzzer concurrency so nested pools (phase pool x batch pool)
         # stay bounded; actual request rate is also capped by the throttle.
         want = concurrency or int(self.cfg["concurrency"]["max_workers"])
         cap = int(self.cfg["concurrency"].get("batch_workers", want))
-        max_workers = max(1, min(want, cap))
 
-        resume = engine.current().resume
-
-        with ThreadPoolExecutor(max_workers= max_workers) as executor:
-            futures = {}
-            futures_req = {}
-            futures_key = {}
-            for method, url, kwargs, meta in requests_list:
-                if self.bail_event and self.bail_event.is_set():
-                    break
-
-                # Skip a request already completed in an earlier --resume run
-                key = resume.key(method, url, kwargs, meta) if resume else None
-                if key and resume.is_done(key):
-                    continue
-
-                fut = executor.submit(self.send_request, method, url, **dict(kwargs or {}))
-                futures[fut] = meta
-                futures_req[fut] = (method, url, kwargs)
-                futures_key[fut] = key
+        with ThreadPoolExecutor(max_workers=max(1, min(want, cap))) as executor:
+            futures = self._submit_batch(executor, requests_list)
 
             for fut in as_completed(futures):
-                if self.bail_event and self.bail_event.is_set():
+                if self.bailed() or session_guard.is_dead():
                     break
-                if session_guard.is_dead():
-                    break
-
-                try:
-                    res = fut.result()
-
-                except Exception:
-                    # A bug, not the network: send_request answers None for that
-                    log.debug("Future failed in run_batch", exc_info=True)
-                    runstate.problem("a check crashed while sending (see --log), so it was not fully tested")
-                    continue
-
+                sent = futures[fut]
+                res = self._answer_to(sent, fut, refused)
                 if res is None:
                     continue
 
-                meta = futures[fut] or {}
-
-                # A dropped authenticated session: never analyse the logged-out
-                # response (it is not the app's answer to the payload). Re-login
-                # and resend the request once; if that fails the run stops.
-                if session_guard.enabled() and session_guard.looks_logged_out(res):
-                    if not session_guard.recover(self.session, getattr(self, "ctx", None)):
-                        break
-                    method, url, kwargs = futures_req[fut]
-                    res = self.send_request(method, url, **dict(kwargs or {}))
-                    if res is None:
-                        continue
-                    if session_guard.looks_logged_out(res):
-                        refused[(method, url.split("?", 1)[0])] = res.status_code
-                        continue
-
-                method, url, _kwargs = futures_req[fut]
-                answered.add((method, url.split("?", 1)[0]))
-
-                # If raw responses required
-                if collect_raw:
-                    findings.append((res, meta))
-                    continue
-
-                try:
-                    finding = self.analyze_response(res, meta)
-
-                except Exception:
-                    # One response that breaks a detector must not lose the rest
-                    log.debug("analyze_response failed", exc_info=True)
-                    runstate.problem("a check crashed on a response (see --log), so it was not fully tested")
-                    continue
-
-                # Answered by the logged-in app and looked at, so a resumed run
-                # need not repeat it. A logged-out answer never gets here and is
-                # sent again, and so is one the target's rate limit refused.
-                if resume and futures_key.get(fut) and res.status_code not in BACKOFF_STATUSES:
-                    resume.mark(futures_key[fut])
-
+                answered.add((sent.method, sent.page))
+                finding = self._judge(res, sent)
                 if finding:
-                    # Capture full request/response/curl evidence once per finding
-                    if getattr(finding, "evidence", None) is None:
-                        finding.evidence = build_evidence(res)
                     findings.append(finding)
                     runstate.add_findings([finding])
-                    bail = getattr(finding, "bail", False)
-                    if self.bail_event and bail:
+                    if self.bail_event and getattr(finding, "bail", False):
                         self.bail_event.set()
                         break
 
@@ -258,3 +232,74 @@ class AbstractFuzzer (ABC):
                 runstate.problem(f"{method} {url} still looked logged out after logging in "
                                  f"(status {status}), so it was not tested")
         return findings
+
+    def _submit_batch(self, executor: ThreadPoolExecutor, requests_list: list[Request]) -> dict[Future, _Sent]:
+        """
+            Queue the batch, without what an earlier --resume run completed.
+            Returns {future: what it sends}.
+        """
+        resume = engine.current().resume
+        futures = {}
+        for method, url, kwargs, meta in requests_list:
+            if self.bailed():
+                break
+            key = resume.key(method, url, kwargs, meta) if resume else None
+            if resume and key and resume.is_done(key):
+                continue
+            sent = _Sent(method, url, kwargs or {}, meta or {}, key)
+            futures[executor.submit(self.send_request, method, url, **sent.kwargs)] = sent
+        return futures
+
+    def _answer_to(self, sent: _Sent, fut: Future, refused: dict[tuple[str, str], int]) -> requests.Response | None:
+        """
+            The app's answer to one request, or None when there is none
+        """
+        try:
+            res = fut.result()
+        except Exception:
+            # A bug, not the network: send_request answers None for that
+            log.debug("Future failed in run_batch", exc_info=True)
+            runstate.problem("a check crashed while sending (see --log), so it was not fully tested")
+            return None
+        if res is not None and session_guard.enabled() and session_guard.looks_logged_out(res):
+            return self._resend_logged_in(sent, refused)
+        return res
+
+    def _resend_logged_in(self, sent: _Sent, refused: dict[tuple[str, str], int]) -> requests.Response | None:
+        """
+            Log in again and resend a request whose answer was a logged-out
+            page: that is not the app's answer to the payload, so it is never
+            analysed. None when it stays logged out, or when the login fails,
+            which stops the run.
+        """
+        if not session_guard.recover(self.session, self.ctx):
+            return None
+        res = self.send_request(sent.method, sent.url, **sent.kwargs)
+        if res is not None and session_guard.looks_logged_out(res):
+            refused[(sent.method, sent.page)] = res.status_code
+            return None
+        return res
+
+    def _judge(self, res: requests.Response, sent: _Sent) -> Finding | None:
+        """
+            The finding in one response, with its evidence, or None
+        """
+        try:
+            finding = self.analyze_response(res, sent.meta)
+        except Exception:
+            # One response that breaks a detector must not lose the rest
+            log.debug("analyze_response failed", exc_info=True)
+            runstate.problem("a check crashed on a response (see --log), so it was not fully tested")
+            return None
+
+        # Answered by the logged-in app and looked at, so a resumed run need not
+        # repeat it. A logged-out answer never gets here and is sent again, and
+        # so is one the target's rate limit refused.
+        resume = engine.current().resume
+        if resume and sent.key and res.status_code not in BACKOFF_STATUSES:
+            resume.mark(sent.key)
+
+        # Capture full request/response/curl evidence once per finding
+        if finding and getattr(finding, "evidence", None) is None:
+            finding.evidence = build_evidence(res)
+        return finding

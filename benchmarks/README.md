@@ -17,8 +17,8 @@ each at four escalating difficulty tiers. Everything runs in-process on
 
 Each folder holds `target.py` (the app plus `GROUND_TRUTH` and `TRAPS`),
 `run.py` (the scorer) and `results/` (the latest `results.md` and
-`results.json`). The headline numbers are in the main
-[README](../README.md#benchmarks).
+`results.json`). The results by class and tier are in
+[docs/benchmarks.md](../docs/benchmarks.md).
 
 Re-run either set:
 

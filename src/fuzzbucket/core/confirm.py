@@ -7,8 +7,8 @@
 """
 
 
-def time_scales_linearly(base_ms, d1_ms, delay1_s, d2_ms, delay2_s,
-                         floor_ratio=0.6, scale_low=1.6):
+def time_scales_linearly(base_ms: float, d1_ms: float, delay1_s: float, d2_ms: float, delay2_s: float,
+                         floor_ratio: float = 0.6, scale_low: float = 1.6) -> bool:
     """
         Decide whether a pair of delayed responses prove a real, controllable
         server-side sleep rather than a slow page or a one-off network blip.

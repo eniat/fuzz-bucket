@@ -1,19 +1,26 @@
+from __future__ import annotations
+
 import logging
 import threading
-from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
-from uuid import uuid4
 
+import requests
+
+from ..core.reporting import Finding
 from ..core.utility import query_string
 from ..phases.fuzzer_phases import FuzzerPhase, PhaseContext
-from ..runtime import console, runstate, session_guard
+from ..runtime import console
+from .pool import build_fuzzer, fuzz_targets, new_token
+
+if TYPE_CHECKING:
+    from ..runtime.context import Utility
 
 log = logging.getLogger(__name__)
 
 
-def _per_param_urls(full_url, params, endpo, util):
+def _per_param_urls(full_url: str, params: list[str], endpo: dict[str, Any], util: Utility) -> list[tuple[str, str]]:
     """
         One URL per fuzzable param, with FUZZ in that param only and every other
         param kept at its captured value (or '1'). Honours -p (fuzz_only) and
@@ -39,8 +46,9 @@ class EndpointsPhase (FuzzerPhase):
         Runs the endpoint fuzzer/s depending on args
     """
 
-    def __init__(self, run_paths, run_params, run_xss_params, wordlist_paths_params, wordlist_xss,
-                 run_sqli=False, wordlist_sqli=None, run_sqli_b=False):
+    def __init__(self, run_paths: bool, run_params: bool, run_xss_params: bool,
+                 wordlist_paths_params: str | Path | None, wordlist_xss: str | Path | None, run_sqli: bool = False,
+                 wordlist_sqli: str | Path | None = None, run_sqli_b: bool = False) -> None:
         self.run_paths = run_paths
         self.run_params = run_params
         self.run_xss_params = run_xss_params
@@ -49,14 +57,14 @@ class EndpointsPhase (FuzzerPhase):
         self.wordlist_paths_params = wordlist_paths_params
         self.wordlist_xss = wordlist_xss
         self.wordlist_sqli = wordlist_sqli
-        self.path_endpoints = set()     # ids of the endpoints path fuzzing takes
+        self.path_endpoints: set[int] = set()     # ids of the endpoints path fuzzing takes
 
     @property
-    def name(self):
+    def name(self) -> str:
         return "Endpoints"
 
 
-    def prepare(self, ctx: PhaseContext) :
+    def prepare(self, ctx: PhaseContext) -> None:
         """
             Pick the endpoints for path fuzzing: one per directory, since it
             fuzzes the directory. Every other check looks at the parameters, so
@@ -85,229 +93,115 @@ class EndpointsPhase (FuzzerPhase):
             ctx.shared["global_visited_paths"].update((di, di.rstrip("/") + "/"))
 
 
-    def run(self, ctx:PhaseContext):
+    def _fuzz_path(self, ctx: PhaseContext, full_url: str, sess: requests.Session | None) -> list[Finding]:
+        """
+            Path traversal in the directory of the URL and each one above it
+        """
+        console.verbose(f"[Thread] Path Fuzzing: {full_url}")
+        fuzzer = build_fuzzer(ctx, "path", full_url, self.wordlist_paths_params, sess)
+        fuzzer.visited_paths = ctx.shared["global_visited_paths"]
+        fuzzer.visited_fuzz_paths = ctx.shared["global_visited_fuzz_paths"]
+        fuzzer.lock = ctx.shared["global_visited_lock"]
+
+        for path in ctx.runtime.util.get_parents(urlparse(full_url).path):
+            fuzzer.run(path=path)
+
+        # The interesting ones are tentative: the reporter hides them from the
+        # console by default but keeps them in the JSON/report.
+        return [*fuzzer.vulnerable_paths.values(), *fuzzer.interesting200, *fuzzer.interesting]
+
+    def _fuzz_marked(self, ctx: PhaseContext, full_url: str, params: list[str], endpo: dict[str, Any],
+                     sess: requests.Session | None) -> list[Finding]:
+        """
+            The checks that take a URL with FUZZ in it, one param at a time
+        """
+        results: list[Finding] = []
+        per_param = _per_param_urls(full_url, params, endpo, ctx.runtime.util)
+
+        if self.run_params:
+            for target, fuzzed_url in per_param:
+                console.verbose(f"[Thread] Param Fuzzing: {fuzzed_url}")
+                fuzzer = build_fuzzer(ctx, "param", fuzzed_url, self.wordlist_paths_params, sess, param=target)
+                results.extend(fuzzer.run() or [])
+
+        if self.run_xss_params:
+            for target, fuzzed_url in per_param:
+                console.verbose(f"[Thread] XSS Param Fuzzing: {fuzzed_url}")
+                fuzzer = build_fuzzer(ctx, "xss_param", fuzzed_url, self.wordlist_xss, sess,
+                                      token=new_token(), param=target)
+                results.extend(fuzzer.run() or [])
+
+        return results
+
+    def _fuzz_sqli(self, ctx: PhaseContext, full_url: str, params: list[str], endpo: dict[str, Any],
+                   sess: requests.Session | None) -> list[Finding]:
+        """
+            SQLi in the query params. The blind fuzzer takes form-shaped input,
+            and without it a time-based bug with no content difference would be
+            missed in a crawled GET endpoint.
+        """
+        results: list[Finding] = []
+        kept = {k: endpo[k] for k in ("fuzz_only", "values") if endpo.get(k)}
+
+        if self.run_sqli:
+            console.verbose(f"[Thread] SQLi Param Fuzzing: {full_url}")
+            fuzzer = build_fuzzer(ctx, "sqli_param", full_url, self.wordlist_sqli, sess)
+            endpoint = {"url": full_url, "method": "GET", "params": params, **kept}
+            results.extend(fuzzer.run({"endpoints": [endpoint]}) or [])
+
+        if self.run_sqli_b:
+            console.verbose(f"[Thread] SQLi Blind Param Fuzzing: {full_url}")
+            fuzzer = build_fuzzer(ctx, "sqli_blind", full_url, self.wordlist_sqli, sess)
+            form = {"url": full_url, "method": "GET", "form_fields": params, **kept}
+            results.extend(fuzzer.run({"forms": [form]}) or [])
+
+        return results
+
+    def _fuzz_endpoint(self, ctx: PhaseContext, endpo: dict[str, Any],
+                       sess: requests.Session | None) -> list[Finding]:
+        """
+            Every selected check on one endpoint
+        """
+        raw_url = endpo.get("url")
+        if not raw_url:
+            log.debug("Endpoint missing URL, skipping: %s", endpo)
+            return []
+
+        params = [] if endpo.get("with_body") else endpo.get("params", [])
+        full_url = raw_url if raw_url.startswith("http") else urljoin(ctx.base_url, raw_url)
+
+        results: list[Finding] = []
+        if self.run_paths and id(endpo) in self.path_endpoints:
+            results += self._fuzz_path(ctx, full_url, sess)
+        if params:
+            results += self._fuzz_marked(ctx, full_url, params, endpo, sess)
+            results += self._fuzz_sqli(ctx, full_url, params, endpo, sess)
+        return results
+
+    def _has_wordlists(self, ctx: PhaseContext) -> bool:
+        """
+            Whether every selected check has a wordlist to work with
+        """
+        if (self.run_paths or self.run_params) and not self.wordlist_paths_params:
+            return False
+        if self.run_xss_params and not self.wordlist_xss:
+            return False
+        if (self.run_sqli or self.run_sqli_b) and not self.wordlist_sqli:
+            ctx.runtime.util.status("[!] SQLi on URL params needs a wordlist (--swordlist). Skipping.")
+            return False
+        return True
+
+    def run(self, ctx: PhaseContext) -> list[Finding]:
         """
             For the running of the Endpoints Phase
         """
-        # Check for wordlists if not set False
-        if (self.run_paths or self.run_params) and not self.wordlist_paths_params:
+        if not self._has_wordlists(ctx):
             return []
-        if self.run_xss_params and not self.wordlist_xss:
-            return []
-        if (self.run_sqli or self.run_sqli_b) and not self.wordlist_sqli:
-            ctx.runtime.util.status("[!] SQLi on URL params needs a wordlist (--swordlist). Skipping.")
-            return []
-
         endpoints = ctx.shared["phase_endpoints"]
-
         if not endpoints:
             return []
 
-        args = ctx.args
-        cfg = ctx.cfg
-        base = ctx.base_url
-        all_vulns = []
-
-        def fuzz_endpoint(endpo, sess):
-            """
-                To allow for parallel calls
-            """
-
-            results = []
-
-            raw_url = endpo.get("url")
-
-            if not raw_url:
-                log.debug("Endpoint missing URL, skipping: %s", endpo)
-                return []
-
-            params = [] if endpo.get("with_body") else endpo.get("params", [])
-            full_url = raw_url if raw_url.startswith("http") else urljoin(base, raw_url)
-
-            if self.run_paths and id(endpo) in self.path_endpoints:
-
-                # Path traversal fuzzing
-                console.verbose(f"[Thread] Path Fuzzing: {full_url}")
-                bail = threading.Event() if args.bail_on_hit else None
-
-                path_fuzzer = ctx.runtime.fuzz.create(
-                    "path",
-                    base_url=full_url,
-                    wordlist_path= self.wordlist_paths_params,
-                    session=sess,
-                    auth=False,
-                    bail_event=bail,
-                    ctx=ctx.runtime
-                )
-                path_fuzzer.visited_paths = ctx.shared["global_visited_paths"]
-                path_fuzzer.visited_fuzz_paths = ctx.shared["global_visited_fuzz_paths"]
-                path_fuzzer.lock = ctx.shared["global_visited_lock"]
-
-                for path in ctx.runtime.util.get_parents(urlparse(full_url).path):
-                    path_fuzzer.run(path=path)
-
-                vulnerable_paths = getattr(path_fuzzer, "vulnerable_paths", {})
-                if vulnerable_paths:
-                    results.extend(list(vulnerable_paths.values()))
-                # Collected as tentative findings; the reporter hides them from
-                # the console by default but keeps them in the JSON/report.
-                interesting200 = getattr(path_fuzzer, "interesting200", None)
-                if interesting200:
-                    results.extend(interesting200)
-                interesting = getattr(path_fuzzer, "interesting", None)
-                if interesting:
-                    results.extend(interesting)
-
-            per_param = _per_param_urls(full_url, params, endpo, ctx.runtime.util) if params else []
-
-            if self.run_params and per_param:
-
-                # Param traversal fuzzing, one param at a time
-                for target, fuzzed_url in per_param:
-                    console.verbose(f"[Thread] Param Fuzzing: {fuzzed_url}")
-                    bail = threading.Event() if args.bail_on_hit else None
-
-                    param_fuzzer = ctx.runtime.fuzz.create(
-                        "param",
-                        base_url=fuzzed_url,
-                        wordlist_path=self.wordlist_paths_params,
-                        session=sess,
-                        auth=False,
-                        bail_event=bail,
-                        param=target,
-                        ctx=ctx.runtime
-                    )
-
-                    res = param_fuzzer.run()
-                    if res:
-                        results.extend(res)
-
-            if self.run_xss_params and per_param:
-
-                # XSS fuzzing, one param at a time
-                for target, fuzzed_url in per_param:
-                    run_token = f"XSSCanary-{uuid4().hex[:8]}"
-                    console.verbose(f"[Thread] XSS Param Fuzzing: {fuzzed_url}")
-                    bail = threading.Event() if args.bail_on_hit else None
-
-                    xss_param_fuzzer = ctx.runtime.fuzz.create(
-                        "xss_param",
-                        base_url=fuzzed_url,
-                        wordlist_path=self.wordlist_xss,
-                        session=sess,
-                        auth=False,
-                        token=run_token,
-                        bail_event=bail,
-                        param=target,
-                        ctx=ctx.runtime
-                    )
-
-                    res = xss_param_fuzzer.run()
-
-                    if res:
-                        results.extend(res)
-
-            if self.run_sqli and params:
-
-                # SQLi fuzzing of URL query params (per-param attribution)
-                console.verbose(f"[Thread] SQLi Param Fuzzing: {full_url}")
-                bail = threading.Event() if args.bail_on_hit else None
-
-                sqli_param_fuzzer = ctx.runtime.fuzz.create(
-                    "sqli_param",
-                    base_url=full_url,
-                    wordlist_path=self.wordlist_sqli,
-                    session=sess,
-                    auth=False,
-                    bail_event=bail,
-                    ctx=ctx.runtime
-                )
-
-                sqli_ep = {"url": full_url, "method": "GET", "params": params}
-                if endpo.get("fuzz_only"):
-                    sqli_ep["fuzz_only"] = endpo.get("fuzz_only")
-                if endpo.get("values"):
-                    sqli_ep["values"] = endpo.get("values")
-                res = sqli_param_fuzzer.run({"endpoints": [sqli_ep]})
-
-                if res:
-                    results.extend(res)
-
-            if self.run_sqli_b and params:
-
-                # Blind SQLi (boolean + timing) on GET query params. A crawled
-                # GET endpoint is otherwise only seen by the error/content
-                # fuzzer; time-based bugs with no content difference (and the
-                # blind fuzzer is ungated, so it never needed the reactivity
-                # gate) are only reached by giving the params form-shaped input,
-                # exactly as targeted mode does.
-                console.verbose(f"[Thread] SQLi Blind Param Fuzzing: {full_url}")
-                bail = threading.Event() if args.bail_on_hit else None
-
-                sqli_blind_fuzzer = ctx.runtime.fuzz.create(
-                    "sqli_blind",
-                    base_url=full_url,
-                    wordlist_path=self.wordlist_sqli,
-                    session=sess,
-                    auth=False,
-                    bail_event=bail,
-                    ctx=ctx.runtime
-                )
-
-                blind_form = {"url": full_url, "method": "GET", "form_fields": params}
-                if endpo.get("fuzz_only"):
-                    blind_form["fuzz_only"] = endpo.get("fuzz_only")
-                if endpo.get("values"):
-                    blind_form["values"] = endpo.get("values")
-                res = sqli_blind_fuzzer.run({"forms": [blind_form]})
-
-                if res:
-                    results.extend(res)
-
-            return results
-
-        modes = [m for m, on in (("paths", self.run_paths), ("params", self.run_params), ("xss-params", self.run_xss_params), ("sqli-params", self.run_sqli)) if on]
-        label = "Endpoints [" + ",".join(modes) + "]" if modes else "Endpoints"
-
+        checks = [name for name, on in (("paths", self.run_paths), ("params", self.run_params),
+                                        ("xss-params", self.run_xss_params), ("sqli-params", self.run_sqli)) if on]
         ctx.runtime.util.status("\n[+] Starting threaded fuzzing on discovered endpoints... \n")
-        sess_pool: Sequence = []
-        sess_pool = ctx.runtime.auth.build_sessions(args.auth, args.username, args.password, args.start_url, args.login_path,
-                                 desired_tasks=len(endpoints),
-                                 threads_per_sess=cfg["concurrency"]["threads_per_session"],
-                                 max_sess=cfg["concurrency"].get("max_sessions_cap", None),
-                                 pool_headroom=0.25
-                                 )
-
-        # No login, already reported: fuzzing logged-out pages proves nothing
-        if session_guard.is_dead():
-            return []
-
-        try:
-            with ThreadPoolExecutor(max_workers=min(len(endpoints), cfg["concurrency"]["max_workers"])) as executor:
-                # Run fuzzer using threads across all endpoints assigning a session from the session pool
-                futures = []
-                for i, epo in enumerate(endpoints):
-                    sess = sess_pool[i % len(sess_pool)] if sess_pool else None
-                    futures.append(executor.submit(fuzz_endpoint, epo, sess))
-
-                with console.progress(len(futures), label=label) as bar:
-                    for future in as_completed(futures):
-                        try:
-                            resu = future.result()
-                        except Exception:
-                            # One broken target must not cost the others
-                            log.debug("Endpoint future failed", exc_info=True)
-                            runstate.problem("a check crashed on one endpoint (see --log), so it was not fully tested")
-                            bar.update()
-                            continue
-                        if resu:
-                            all_vulns.extend(resu)
-                        bar.update()
-        # Close sessions and delete the pool
-        finally:
-            if sess_pool:
-                for sess in sess_pool:
-                    sess.close()
-                del sess_pool
-
-        return all_vulns
+        return fuzz_targets(ctx, endpoints, lambda endpo, sess: self._fuzz_endpoint(ctx, endpo, sess), "endpoint", checks)

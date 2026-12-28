@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from fuzzbucket.runtime import engine, runstate, throttle
+from fuzzbucket.runtime import budget, engine, runstate, sessions, throttle
 
 
 @pytest.fixture
@@ -54,12 +54,12 @@ def _trickle(server, seconds):
 
 def _get(server, **config):
     throttle.configure(config)
-    return throttle.build_session().get(server.url, timeout=5)
+    return sessions.build_session().get(server.url, timeout=5)
 
 
 def _timed(call):
     started = time.monotonic()
-    with pytest.raises(throttle.BudgetExceeded):
+    with pytest.raises(budget.BudgetExceeded):
         call()
     return time.monotonic() - started
 
@@ -68,8 +68,8 @@ def test_nothing_leaves_after_max_time(server):
     server.pieces = [HEAD + b"\r\nok"]
     with engine.activate():
         throttle.configure({"rate": {"min_interval_seconds": 1.0}})
-        throttle.set_budget(max_seconds=0.5)
-        session = throttle.build_session()
+        budget.set_budget(max_seconds=0.5)
+        session = sessions.build_session()
         session.get(server.url, timeout=5)
         # Its turn comes a second later, when the time is up
         _timed(lambda: session.get(server.url, timeout=5))
@@ -80,8 +80,8 @@ def test_a_page_that_trickles_does_not_outlive_max_time(server):
     _trickle(server, 8)
     with engine.activate():
         throttle.configure({})
-        throttle.set_budget(max_seconds=0.5)
-        assert _timed(lambda: throttle.build_session().get(server.url, timeout=5)) < 3
+        budget.set_budget(max_seconds=0.5)
+        assert _timed(lambda: sessions.build_session().get(server.url, timeout=5)) < 3
 
 
 def test_a_page_that_trickles_does_not_outlive_ctrl_c(server):
@@ -90,7 +90,7 @@ def test_a_page_that_trickles_does_not_outlive_ctrl_c(server):
         run = run or engine.current()
         throttle.configure({})
         threading.Timer(0.5, run.stop.set).start()
-        assert _timed(lambda: throttle.build_session().get(server.url, timeout=5)) < 3
+        assert _timed(lambda: sessions.build_session().get(server.url, timeout=5)) < 3
 
 
 def test_a_page_that_never_ends_is_cut_and_reported(server):

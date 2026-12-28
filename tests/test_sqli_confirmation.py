@@ -186,3 +186,46 @@ def test_a_cookie_hit_is_verified_the_way_it_was_sent(monkeypatch, tmp_path):
         return 200, {}, "<table>" + "".join(f"<tr><td>{r}</td><td>x</td></tr>" for r in rows or []) + "</table>"
     run = scan(monkeypatch, tmp_path, app, ["http://127.0.0.1/s", "--inject-cookie", "theme", "--checks", "sqli"])
     assert _proven(run)
+
+
+# --- the parameter's own value ----------------------------------------------------
+
+def _only_item_7(req):
+    """WHERE id = <value> with the SQL errors hidden behind a bare 500, and no item 1"""
+    import json
+    body = json.loads(req.body) if "json" in (req.headers.get("Content-Type") or "") else {}
+    cookie = re.search(r"item=([^;]*)", req.headers.get("Cookie") or "")
+    value = str(_value(req) or body.get("id") or req.headers.get("X-Item") or (cookie and cookie[1]) or "")
+    found = re.fullmatch(r"(\d+)(?:-(\d+))?", value)
+    if not found:
+        return 500, {}, "Something went wrong"
+    return (200, {}, "Item 7") if int(found[1]) - int(found[2] or 0) == 7 else (404, {}, "No such item")
+
+
+@pytest.mark.parametrize("argv", [
+    ["http://127.0.0.1/s?id=7"],
+    ["http://127.0.0.1/s", "--data", "id=7"],
+    ["http://127.0.0.1/s", "--data", '{"id": 7}'],
+    ["http://127.0.0.1/s?id=7", "--data", "x=1", "-p", "id"],
+    ["http://127.0.0.1/s", "-H", "X-Item: 7", "--inject-header", "x-item"],
+    ["http://127.0.0.1/s", "--cookie", "item=7", "--inject-cookie", "item"],
+], ids=["query", "body", "json", "query-of-a-post", "header", "cookie"])
+def test_a_hidden_error_is_verified_with_the_captured_value(monkeypatch, tmp_path, argv):
+    run = scan(monkeypatch, tmp_path, _only_item_7, [*argv, "--checks", "sqli"])
+    assert run.code == 1, run.findings
+    assert [f["indicator"] for f in _proven(run)] == ["server_error (numeric context: '8-1' was evaluated like 7)"]
+
+
+# --- each payload once -----------------------------------------------------------
+
+@pytest.mark.parametrize("checks", ["sqli", "all"])
+def test_a_targeted_get_sends_each_sqli_payload_once(monkeypatch, tmp_path, checks):
+    words = tmp_path / "words.txt"
+    words.write_text("1 marker-a\n1 marker-b\n")
+    empty = tmp_path / "empty.txt"
+    empty.write_text("plain\n")
+    others = ["--xwordlist", str(empty), "--pwordlist", str(empty)] if checks == "all" else []
+    run = scan(monkeypatch, tmp_path, lambda req: (200, {}, PAGE.format("")),
+               [URL, "--checks", checks, "--swordlist", str(words), *others])
+    values = [_value(req) for req in run.sent]
+    assert [values.count(f"1 marker-{x}") for x in "ab"] == [1, 1]

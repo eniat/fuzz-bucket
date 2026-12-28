@@ -10,8 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from fuzzbucket.runtime import throttle
-from fuzzbucket.runtime.throttle import RateLimiter
+from fuzzbucket.runtime import pacing, sessions, throttle
+from fuzzbucket.runtime.pacing import RateLimiter
 
 # ---------------------------------------------------------------------------
 # Local test server
@@ -124,7 +124,7 @@ def test_rate_limiter_penalty_and_relax():
 
 def test_net_elapsed_ms_is_set_and_excludes_throttle_wait(server):
     throttle.configure(_cfg(min_interval_seconds=0.2))
-    sess = throttle.build_session()
+    sess = sessions.build_session()
     # The per-request 0.2s spacing must not land in net_elapsed_ms
     sess.get(server + "/ok")  # warm the limiter slot
     res = sess.get(server + "/ok")
@@ -134,10 +134,10 @@ def test_net_elapsed_ms_is_set_and_excludes_throttle_wait(server):
 
 def test_requests_are_counted(server):
     throttle.configure(_cfg())
-    sess = throttle.build_session()
+    sess = sessions.build_session()
     for _ in range(3):
         sess.get(server + "/ok")
-    assert throttle.stats().snapshot()["requests"] == 3
+    assert pacing.stats().snapshot()["requests"] == 3
 
 
 def test_retry_on_429_then_success(server):
@@ -145,25 +145,25 @@ def test_retry_on_429_then_success(server):
     with STATE.lock:
         STATE.flap_left = 2  # first two hits 429, third 200
         STATE.hits.pop("/flap", None)
-    sess = throttle.build_session()
+    sess = sessions.build_session()
     res = sess.get(server + "/flap")
     assert res.status_code == 200
     assert STATE.hits["/flap"] == 3
-    snap = throttle.stats().snapshot()
+    snap = pacing.stats().snapshot()
     assert snap["throttled"] >= 2
 
 
 def test_no_retry_when_retries_zero(server):
     throttle.configure(_cfg(retries=0))
-    sess = throttle.build_session()
+    sess = sessions.build_session()
     res = sess.get(server + "/always429")
     assert res.status_code == 429
-    assert throttle.stats().snapshot()["requests"] == 1
+    assert pacing.stats().snapshot()["requests"] == 1
 
 
 def test_global_rate_limit_serialises_across_threads(server):
     throttle.configure(_cfg(min_interval_seconds=0.1))
-    sess = throttle.build_session()
+    sess = sessions.build_session()
 
     def worker():
         sess.get(server + "/ok")
@@ -182,12 +182,12 @@ def test_global_rate_limit_serialises_across_threads(server):
 def test_max_rps_is_converted_to_interval():
     throttle.configure(_cfg(max_rps=4.0))
     # 4 req/s per host means a 0.25s minimum interval
-    assert throttle.limiter().min_interval == pytest.approx(0.25)
+    assert pacing.limiter().min_interval == pytest.approx(0.25)
 
 
 def test_custom_headers_and_cookies_applied(server):
     throttle.configure(_cfg(), headers={"X-Forwarded-For": "10.0.0.9"}, cookies={"sid": "abc123"})
-    sess = throttle.build_session()
+    sess = sessions.build_session()
     sess.get(server + "/ok")
     assert STATE.last_headers.get("x-forwarded-for") == "10.0.0.9"
     assert "sid=abc123" in STATE.last_headers.get("cookie", "")
@@ -207,9 +207,9 @@ def test_retry_after_beyond_the_cap_is_not_waited_for(monkeypatch):
         return res
     monkeypatch.setattr(throttle.HTTPAdapter, "send", send)
 
-    assert throttle.build_session().get("http://t.test/").status_code == 429
+    assert sessions.build_session().get("http://t.test/").status_code == 429
     assert sum(slept) < 31
-    assert throttle.stats().snapshot()["requests"] == 1     # and it is not pushed again early
+    assert pacing.stats().snapshot()["requests"] == 1     # and it is not pushed again early
     assert runs and "3600s" in runs[0]
 
 
@@ -224,7 +224,7 @@ def test_only_safe_methods_are_resent_after_a_dropped_connection(monkeypatch, me
     monkeypatch.setattr(throttle.HTTPAdapter, "send", drop)
 
     with pytest.raises(throttle.requests.exceptions.ConnectionError):
-        throttle.build_session().request(method, "http://t.test/")
+        sessions.build_session().request(method, "http://t.test/")
     assert len(tries) == sent
 
 
@@ -232,24 +232,24 @@ def test_post_that_never_left_is_resent():
     # Nothing listens on the port, so the target cannot have acted on it
     throttle.configure(_cfg(retries=2, retry_backoff_seconds=0.001))
     with pytest.raises(throttle.requests.exceptions.ConnectionError):
-        throttle.build_session().post("http://127.0.0.1:9/")
-    assert throttle.stats().snapshot()["retries"] == 2
+        sessions.build_session().post("http://127.0.0.1:9/")
+    assert pacing.stats().snapshot()["retries"] == 2
 
 
 def test_session_for_another_host_has_no_target_credentials():
     throttle.configure(_cfg(), headers={"Authorization": "Bearer x"}, cookies={"sid": "abc"})
-    sess = throttle.build_session(for_target=False)
+    sess = sessions.build_session(for_target=False)
     assert "Authorization" not in sess.headers and not sess.cookies
 
 
 def test_operation_headers_never_replace_the_operators_own():
     throttle.configure(_cfg(), headers={"X-Api-Key": "real"})
-    throttle.set_operation({"x-api-key": "example", "X-Tenant": "acme"}, {"lang": "en"})
-    sess = throttle.build_session()
+    sessions.set_operation({"x-api-key": "example", "X-Tenant": "acme"}, {"lang": "en"})
+    sess = sessions.build_session()
     assert sess.headers["X-Api-Key"] == "real" and sess.headers["X-Tenant"] == "acme"
     assert sess.cookies.get("lang") == "en"
     throttle.configure(_cfg())
-    assert "X-Tenant" not in throttle.build_session().headers
+    assert "X-Tenant" not in sessions.build_session().headers
 
 
 def test_retry_after_holds_back_every_thread(monkeypatch):
@@ -257,7 +257,7 @@ def test_retry_after_holds_back_every_thread(monkeypatch):
     monkeypatch.setattr(throttle.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(throttle.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
     for interval in (0.0, 0.1):
-        rl = throttle.RateLimiter(min_interval=interval)
+        rl = pacing.RateLimiter(min_interval=interval)
         rl.acquire("h")
         rl.penalise("h", 5, pause=True)
         told = now[0]
@@ -268,7 +268,7 @@ def test_retry_after_holds_back_every_thread(monkeypatch):
 
 
 def test_a_thread_already_waiting_still_honours_a_new_pause(monkeypatch):
-    now, rl = [0.0], throttle.RateLimiter(min_interval=1.0)
+    now, rl = [0.0], pacing.RateLimiter(min_interval=1.0)
     monkeypatch.setattr(throttle.time, "monotonic", lambda: now[0])
 
     def sleep(seconds):

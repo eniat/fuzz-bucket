@@ -1,24 +1,30 @@
+from __future__ import annotations
+
 import copy
 import logging
 import posixpath
 import re
-from collections.abc import MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlparse
 
 import yaml
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from bs4.builder import ParserRejectedMarkup
 
 from ..core.reporting import Finding
 from ..runtime import engine
 from .scope import DEFAULT_EXCLUDE
 
+if TYPE_CHECKING:
+    from ..runtime.context import Config
+
 log = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
-def _load_defaults():
+def _load_defaults() -> dict[str, Any]:
     """
         Parse defaults.yaml once. Never handed out: callers get a copy.
     """
@@ -27,7 +33,7 @@ def _load_defaults():
         return yaml.safe_load(f)
 
 
-def _engine_cfg():
+def _engine_cfg() -> dict[str, Any]:
     """
         The active run's config dict, seeded from defaults the first time it is
         touched (see runtime/engine.py). Each run gets its own, so one run's
@@ -47,29 +53,29 @@ class _CfgProxy(MutableMapping):
         the current run's config rather than a process-wide singleton.
     """
 
-    def __getitem__(self, key):
+    def __getitem__(self, key: str) -> Any:
         return _engine_cfg()[key]
 
-    def __setitem__(self, key, value):
+    def __setitem__(self, key: str, value: Any) -> None:
         _engine_cfg()[key] = value
 
-    def __delitem__(self, key):
+    def __delitem__(self, key: str) -> None:
         del _engine_cfg()[key]
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[str]:
         return iter(_engine_cfg())
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(_engine_cfg())
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return repr(_engine_cfg())
 
 
 _PROXY = _CfgProxy()
 
 
-def get_cfg():
+def get_cfg() -> MutableMapping[str, Any]:
     """
         The live config for the current run. One stable proxy object, so
         modules that bind it at import time keep seeing the active run's config.
@@ -77,7 +83,7 @@ def get_cfg():
     return _PROXY
 
 
-def reset_cfg():
+def reset_cfg() -> MutableMapping[str, Any]:
     """
         Put the live config back to a fresh copy of the defaults, in place.
         run() calls this first so CLI overrides never carry over to the next
@@ -96,7 +102,7 @@ def reset_cfg():
 cfg = get_cfg()
 
 
-def is_fuzzable_field(field):
+def is_fuzzable_field(field: str | None) -> bool:
     """
         Check if form field is fuzzable
     """
@@ -120,7 +126,7 @@ def is_fuzzable_field(field):
             return False
     return True
 
-def _mutate(words):
+def _mutate(words: list[str]) -> list[str]:
     """
         Apply the configured payload mutation (--mutate / --tamper) to a loaded
         wordlist. No-op unless apply_overrides put a 'mutate' block on the cfg.
@@ -136,7 +142,7 @@ def _mutate(words):
     return mutate_wordlist(words, tamper=tamper, expand=expand,
                            cap=mut.get("cap"))
 
-def load_wordlist(path):
+def load_wordlist(path: str | Path | list[str]) -> list[str]:
     """
         Load payload from wordlist
     """
@@ -154,7 +160,8 @@ def load_wordlist(path):
     words = [expand_time_token(w) if "__TIME__" in w else w for w in words]
     return _mutate(words)
 
-def _finding_group(item, raw_url, sensitive_files, file_extensions):
+def _finding_group(item: Finding, raw_url: str, sensitive_files: list[str],
+                   file_extensions: tuple[str, ...]) -> tuple[str, str, str | None, str, str, tuple]:
     """
         The normalised identity of one finding for de-duplication: returns
         (type, indicator, param, method, page_url, key). Findings that share a
@@ -218,114 +225,98 @@ def _finding_group(item, raw_url, sensitive_files, file_extensions):
     return typ, indicator, param, method, page_url, key
 
 
-def collapse_duplicates (items: list[Finding]) -> list[Finding]:
+_CONFIDENCE_RANK = {"confirmed": 3, "firm": 2, "tentative": 1}
+
+
+def _start_group(item: Finding, typ: str, indicator: str, param: str | None, page_url: str) -> Finding:
+    """
+        The finding that stands for a group, nothing counted yet
+    """
+    from ..core.report import classify_confidence
+    rep = Finding(
+        type=typ or "unknown",
+        url=page_url,
+        method=item.method or "GET",
+        param=param,
+        payload=item.payload,
+        indicator=indicator,
+        status_code=item.status_code,
+        count=0,
+        payload_samples=[],
+        response_snippet=(item.response_snippet or "")[:200],
+        # The run collapses twice, and this decides the group of a path finding
+        fuzzed_path=item.fuzzed_path
+    )
+    rep.confidence = item.confidence or classify_confidence(rep)
+    rep.evidence = item.evidence
+    return rep
+
+
+def _merge_finding(rep: Finding, item: Finding, indicator: str, max_samples: int) -> None:
+    """
+        Add one finding to its group: merge the indicators and keep the
+        strongest confidence seen
+    """
+    if indicator != "N/A" and indicator not in (rep.indicator or "").split(", "):
+        rep.indicator = indicator if rep.indicator in ("", "N/A", None) else f"{rep.indicator}, {indicator}"
+    if _CONFIDENCE_RANK.get(item.confidence or "", 0) > _CONFIDENCE_RANK.get(rep.confidence or "", 0):
+        rep.confidence = item.confidence
+        # The proof goes with the confidence it earned, or the report shows
+        # "confirmed" next to a payload that did not confirm anything
+        rep.payload = item.payload or rep.payload
+        rep.status_code = item.status_code
+        rep.evidence = item.evidence or rep.evidence
+        rep.response_snippet = (item.response_snippet or rep.response_snippet or "")[:200]
+    # Else keep the first captured evidence for the group
+    if rep.evidence is None and item.evidence is not None:
+        rep.evidence = item.evidence
+        rep.status_code = item.status_code or rep.status_code
+
+    rep.count = (rep.count or 0) + (item.count or 1)
+    rep.payload = rep.payload or item.payload
+
+    samples: list[str | None] = [*item.payload_samples] if item.payload_samples else [item.payload]
+    for sample in samples:
+        if sample is not None and sample not in rep.payload_samples and len(rep.payload_samples) < max_samples:
+            rep.payload_samples.append(sample)
+
+
+def _max_samples(typ: str, cfg: Config) -> int:
+    if typ.startswith("xss"):
+        return cfg["xss"]["max_samples_per_group"]
+    if "sqli" in typ:
+        return cfg["sqli"]["max_samples_per_group"]
+    if "path" in typ or "param" in typ:
+        return cfg["path_traversal"]["max_samples_per_group"]
+    return 3
+
+
+def collapse_duplicates(items: list[Finding]) -> list[Finding]:
     """
         Collapses duplicates that go into the same normalised path
     """
-    groups = {}
-    emitted: list[Finding] = []
-
     cfg = get_cfg()
-
-    # List of vuln files
     sensitive_files = cfg["paths"]["sensitive_files"]
     file_extensions = tuple(cfg["paths"]["file_extensions"] or ())
-    xss_max_samples = cfg["xss"]["max_samples_per_group"]
-    path_max_samples = cfg["path_traversal"]["max_samples_per_group"]
-    sqli_max_samples =cfg["sqli"]["max_samples_per_group"]
 
+    groups: dict = {}
     counted = set()
     for item in (items or []):
-        raw_url = (getattr(item, "url", "") or "").strip()
+        raw_url = (item.url or "").strip()
 
         # A fuzzer that updates one finding hands it in once per hit
         if not raw_url or id(item) in counted:
             continue
         counted.add(id(item))
 
-        typ, indicator, param, method, page_url, key = _finding_group(
+        typ, indicator, param, _method, page_url, key = _finding_group(
             item, raw_url, sensitive_files, file_extensions)
-
         if key not in groups:
-            rep = Finding(
-                type=typ or "unknown",
-                url=page_url,
-                method=(getattr(item, "method", "GET") or "GET"),
-                param=param,
-                payload=getattr(item, "payload", None),
-                indicator=indicator,
-                status_code=getattr(item, "status_code", None),
-                count=0,
-                payload_samples=[],
-                response_snippet=((getattr(item, "response_snippet", "") or "")[:200])
-            )
-            from ..core.report import classify_confidence
-            rep.confidence = getattr(item, "confidence", None) or classify_confidence(rep)
-            rep.evidence = getattr(item, "evidence", None)
-            # The run collapses twice, and this decides the group of a path finding
-            if getattr(item, "fuzzed_path", None):
-                rep.fuzzed_path = item.fuzzed_path  # type: ignore[attr-defined]
-            groups[key] = rep
-            emitted.append(rep)
+            groups[key] = _start_group(item, typ, indicator, param, page_url)
+        _merge_finding(groups[key], item, indicator, _max_samples(typ, cfg))
+    return list(groups.values())
 
-        rep = groups[key]
-        # Merge indicators and keep the strongest confidence seen
-        if indicator and indicator != "N/A" and indicator not in (rep.indicator or "").split(", "):
-            rep.indicator = indicator if rep.indicator in ("", "N/A", None) else f"{rep.indicator}, {indicator}"
-        _rank = {"confirmed": 3, "firm": 2, "tentative": 1}
-        item_conf = getattr(item, "confidence", None)
-        if item_conf and _rank.get(item_conf, 0) > _rank.get(rep.confidence or "", 0):
-            rep.confidence = item_conf
-            # The proof goes with the confidence it earned, or the report shows
-            # "confirmed" next to a payload that did not confirm anything
-            rep.payload = getattr(item, "payload", None) or rep.payload
-            rep.evidence = getattr(item, "evidence", None) or rep.evidence
-            rep.response_snippet = (getattr(item, "response_snippet", "") or rep.response_snippet or "")[:200]
-        # Else keep the first captured evidence for the group
-        if getattr(rep, "evidence", None) is None and getattr(item, "evidence", None) is not None:
-            rep.evidence = item.evidence
-
-        rep.count = (rep.count or 0) + (item.count or 1)
-
-        # Keep highest status code achieved
-        if (item.status_code or 0) > (rep.status_code or 0):
-            rep.status_code = item.status_code
-
-        if not rep.payload:
-            rep.payload = getattr(item, "payload", None)
-
-        # Assign sample caps
-        if typ.startswith("xss"):
-            cap = xss_max_samples
-        elif "sqli" in typ:
-            cap = sqli_max_samples
-        elif ("path" in typ) or ("param" in typ):
-            cap = path_max_samples
-        else:
-            cap = 3
-
-        samples = list(getattr(item, "payload_samples", []) or [])
-        if not samples and getattr(item, "payload", None) is not None:
-            samples = [item.payload]
-
-        if samples:
-            seen = set(rep.payload_samples or [])
-            for samp in samples:
-                if samp is None:
-                    continue
-                if len(rep.payload_samples) >= cap:
-                    break
-                if samp not in seen:
-                    rep.payload_samples.append(samp)
-                    seen.add(samp)
-
-        if (rep.indicator or "N/A") == "N/A":
-            ind = (getattr(item, "indicator", "") or "").strip()
-            if ind:
-                rep.indicator = ind
-    return emitted
-
-def parse_html(html):
+def parse_html(html: str | None) -> BeautifulSoup:
     """
         A page as a soup, empty when the parser gives up on broken markup
     """
@@ -336,7 +327,7 @@ def parse_html(html):
         return BeautifulSoup("", "html.parser")
 
 
-def auto_submits(html, params):
+def auto_submits(html: str | None, params: dict[str, Any]) -> dict[str, Any]:
     """
         Some targets only act on a request when the form's submit control is
         present (its name=value), so add that control to the parameters. The
@@ -354,7 +345,7 @@ def auto_submits(html, params):
 
     for form in parse_html(html).find_all("form"):
         # Without a type a <button> submits, but an <input> is a text field
-        controls = [(el, (el.get("type") or ("submit" if el.name == "button" else "text")).lower(), (el.get("name") or "").strip())
+        controls = [(el, (attr(el, "type") or ("submit" if el.name == "button" else "text")).lower(), attr(el, "name").strip())
                     for el in form.find_all(["input", "button", "select", "textarea"])]
         buttons = [(el, name) for el, typ, name in controls if name and typ in ("submit", "image")]
         fields = {name for _el, typ, name in controls if name and typ not in ("submit", "image", "button", "reset")}
@@ -370,7 +361,7 @@ def auto_submits(html, params):
 
 WORDLIST_DIR = Path(__file__).resolve().parent.parent / "resources" / "wordlists"
 
-def sort_wordlist(name):
+def sort_wordlist(name: str) -> Path:
     """
         Allows wordlist to be passed by name as well as full file location
     """
@@ -388,7 +379,7 @@ def sort_wordlist(name):
     raise FileNotFoundError(f"Wordlist '{name}' not found: it is not a file and not a bundled "
                             f"list ({bundled}). Not starting the scan")
 
-def get_directories(path):
+def get_directories(path: str) -> str:
     """
         Helper for stripping filenames and only leaving directories
     """
@@ -403,7 +394,7 @@ def get_directories(path):
 
     return "/" + "/".join(s for s in segments if s)
 
-def get_parents(path):
+def get_parents(path: str) -> list[str]:
     """
         Gets the parents of the given URL
     """
@@ -426,7 +417,7 @@ def get_parents(path):
             out.append(n)
     return out
 
-def is_blind_payload(payload):
+def is_blind_payload(payload: str | None) -> bool:
     """
         Checks if payload is a blind payload
     """
@@ -437,7 +428,7 @@ def is_blind_payload(payload):
     markers = get_cfg()["sqli"]["blind_markers"]
     return any(mark in low for mark in markers)
 
-def build_boolean_payloads():
+def build_boolean_payloads() -> list[tuple[str, str]]:
     """
         Builds boolean true/false payload pairs for blind sqli boolean tests
     """
@@ -454,7 +445,7 @@ def build_boolean_payloads():
             ))
     return payload_pairs
 
-def expand_time_token(payload, seconds=None):
+def expand_time_token(payload: str | None, seconds: int | None = None) -> str:
     """
         Replaces __TIME__ in payload strings with the configured number of seconds
     """
@@ -464,7 +455,7 @@ def expand_time_token(payload, seconds=None):
 
 _DELAY = re.compile(r"(?i)(sleep\s*\(\s*|benchmark\s*\(\s*|delay\s*'(?:\d+:)*|receive_message\s*\([^,]*,\s*)(\d+)")
 
-def scale_delay(payload, factor):
+def scale_delay(payload: str, factor: int) -> str | None:
     """
         A blind payload with its delay (seconds, or BENCHMARK rounds) times
         factor, or None when it has no delay to change
@@ -478,7 +469,7 @@ def scale_delay(payload, factor):
 _ENCODING_TAMPERS = ("urlencode", "doubleurlencode", "charencode", "htmlencode", "htmlencodehex")
 
 
-def canary(payload, token):
+def canary(payload: str, token: str) -> str:
     """
         Append payload with unique token. With --tamper, the appended canary is
         encoded the same way as the payload so nothing goes out raw.
@@ -492,7 +483,7 @@ def canary(payload, token):
     return marked
 
 
-def _canary_core(payload, token):
+def _canary_core(payload: str, token: str) -> str:
     """
         Append payload with unique token
     """
@@ -528,7 +519,7 @@ def _canary_core(payload, token):
     # plain
     return striped + ';window.__XSS_CANARY__="' + token + '";'
 
-def query_string(params, quote_keys=False):
+def query_string(params: Mapping[str, Any], quote_keys: bool = False) -> str:
     """
         Encode a {name: value} mapping as a query string. A list or tuple value
         (multi-select, repeated checkbox) becomes one name=value pair per item,
@@ -542,7 +533,16 @@ def query_string(params, quote_keys=False):
     return "&".join(pairs)
 
 
-def extract_identifier(el):
+def attr(tag: Tag, name: str) -> str:
+    """
+        An attribute of a parsed tag as text, empty without one. BeautifulSoup
+        gives a list for the few that hold several words, like class.
+    """
+    value = tag.get(name) or ""
+    return value if isinstance(value, str) else " ".join(value)
+
+
+def extract_identifier(el: Any) -> str | None:
     """
         Extract identifier finds and filters identifiers for input fields
         -- Can be edited depending on what to filter/ find
@@ -582,7 +582,7 @@ def extract_identifier(el):
 
     return raw.strip()
 
-def status (msg, *args):
+def status(msg: str, *args: Any) -> None:
     """
         To avoid duplicates when console logging is on
     """
@@ -618,12 +618,12 @@ def status (msg, *args):
 _TOKEN_FIELD = re.compile(r"csrf|xsrf|_?token|nonce|authenticity|verification|viewstate|__eventvalidation", re.I)
 
 
-def token_fields(names):
+def token_fields(names: Iterable[str]) -> list[str]:
     """Which of these field names look like an anti-CSRF token / nonce."""
     return [n for n in (names or []) if n and _TOKEN_FIELD.search(n)]
 
 
-def fresh_tokens_from_html(html, field_names):
+def fresh_tokens_from_html(html: str, field_names: Iterable[str]) -> dict[str, str]:
     """
         The current value of each named hidden field on the page, so a submit
         carries a fresh token instead of the one captured during the crawl.
@@ -632,6 +632,6 @@ def fresh_tokens_from_html(html, field_names):
     soup = parse_html(html)
     for name in field_names:
         el = soup.find(["input", "textarea"], attrs={"name": name})
-        if el is not None and el.get("value") is not None:
-            out[name] = el.get("value")
+        if el is not None and el.has_attr("value"):
+            out[name] = attr(el, "value")
     return out

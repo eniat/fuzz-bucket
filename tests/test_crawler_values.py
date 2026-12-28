@@ -14,7 +14,7 @@ from fuzzbucket.core.controller.active import _crawl_injection_points
 from fuzzbucket.core.scope import Scope
 from fuzzbucket.crawler.both_crawler import BothCrawler
 from fuzzbucket.crawler.static_crawler import StaticCrawler
-from fuzzbucket.runtime import throttle
+from fuzzbucket.runtime import engine, runstate, sessions, throttle
 
 SEARCH = "<form method='post' action='/find?site=3'><input type='hidden' name='csrf' value='{}'><input name='q'></form>"
 
@@ -70,7 +70,7 @@ def test_query_values_reach_the_checks(site):
     assert item["values"] == {"id": "5", "lang": "en", "debug": ""}
 
     site.log.clear()
-    points = _crawl_injection_points(ctx, [item], throttle.build_session(), site.url)
+    points = _crawl_injection_points(ctx, [item], sessions.build_session(), site.url)
     next(p for p in points if p.param == "id").send("X")
     assert site.log == [("GET", "/item?id=X&lang=en&debug=")]
 
@@ -100,3 +100,27 @@ def test_failed_pages_count_towards_max_pages(site):
 def test_ui_noise_is_a_prefix(name, kept):
     from fuzzbucket.core.utility import extract_identifier
     assert (extract_identifier({"name": name}) is not None) is kept
+
+
+def test_active_checks_visit_each_page_a_parameter_routes_to(site):
+    ctx = controller.build_ctx(SimpleNamespace())
+    seen = [{"url": "/p", "method": "GET", "params": ["page", "q"], "values": {"page": page, "q": q}}
+            for page, q in (("a", "1"), ("b", "1"), ("b", "2"))]
+    points = _crawl_injection_points(ctx, seen, sessions.build_session(), site.url)
+    for point in points:
+        if point.param == "q":
+            point.send("X")
+    assert site.log == [("GET", "/p?page=a&q=X"), ("GET", "/p?page=b&q=X")]
+
+
+@pytest.mark.parametrize("page,action,url", [
+    ("https://t.test/a", "http://t.test/save", None),
+    ("https://t.test/a", "https://t.test/save", "https://t.test/save"),
+    ("https://t.test/a", "/save", "https://t.test/save"),
+    ("http://t.test/a", "http://t.test/save", "http://t.test/save"),
+])
+def test_a_form_that_leaves_https_is_not_sent(page, action, url):
+    with engine.activate():
+        crawler = StaticCrawler(ctx=controller.build_ctx(SimpleNamespace()))
+        assert crawler.form_address(action, "POST", page, "t.test") == url
+        assert bool(runstate.problems()) == (url is None)

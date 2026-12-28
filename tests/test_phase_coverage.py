@@ -21,7 +21,8 @@ def test_traversal_does_not_drop_pages_from_the_other_checks(paths, tmp_path, mo
     ran = []
 
     def create(kind, base_url, **kw):
-        return SimpleNamespace(run=lambda *a, **k: ran.append((kind, base_url.split("?")[0])) or [])
+        return SimpleNamespace(run=lambda *a, **k: ran.append((kind, base_url.split("?")[0])) or [],
+                               vulnerable_paths={}, interesting200=[], interesting=[])
 
     ctx = controller.build_ctx(SimpleNamespace())
     ctx.fuzz = SimpleNamespace(create=create)

@@ -1,11 +1,18 @@
+from __future__ import annotations
+
 import logging
 import time
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from ..core.base_crawler import BaseCrawler, Control, absolute
-from ..core.utility import get_cfg, parse_html
+import requests
+from bs4 import BeautifulSoup, Tag
+
+from ..core.base_crawler import BaseCrawler, Control, EndpointsMap, absolute
+from ..core.utility import attr, get_cfg, parse_html
 from ..runtime import runstate, session_guard
-from ..runtime.throttle import SEND_ERRORS, note_form_page
+from ..runtime.sessions import note_form_page
+from ..runtime.throttle import SEND_ERRORS, note_unanswered
 
 cfg = get_cfg()
 log = logging.getLogger(__name__)
@@ -14,7 +21,8 @@ log = logging.getLogger(__name__)
 class StaticCrawler(BaseCrawler):
     name = "static"
 
-    def _request_scoped(self, method, url, *, origin, max_redirects=10, **kwargs):
+    def _request_scoped(self, method: str, url: str, *, origin: str, max_redirects: int = 10,
+                        **kwargs: Any) -> requests.Response:
         """Send a crawler request while validating every redirect destination.
 
         Requests follows redirects automatically by default, which can send a
@@ -47,42 +55,33 @@ class StaticCrawler(BaseCrawler):
             current_url = next_url
         return response
 
-    def _collect_links(self, soup, current_url, domain, endpoints_map, visited, queue):
+    def _collect_links(self, soup: BeautifulSoup, current_url: str, domain: str, endpoints_map: EndpointsMap,
+                       visited: set[str], queue: list[str]) -> None:
         """
             Record <a href> links and <script>/<img src> resources as endpoints,
             and queue the same-domain, in-scope links that have not been seen.
             A script or an image has no links, so it is not worth a page.
         """
         for a in soup.find_all('a', href=True):
-            href = a['href']
-
-            if href.startswith('mailto:') or href.startswith('javascript:') or href.startswith('#'):
-                # If its #ect then record route and params
-                if href.startswith('#'):
-                    frag = href[1:]
-                    if frag.startswith('/'):
-                        # Split fragment into path and query string
-                        frag_path, _, frag_query = frag.partition('?')
-                        self.note_endpoint(endpoints_map, "/#" + frag_path.lstrip('/'), frag_query)
+            href = attr(a, 'href')
+            if href.startswith('#/'):
+                # A route of a single-page app: split it into path and query string
+                route, _, query = href[1:].partition('?')
+                self.note_endpoint(endpoints_map, "/#" + route.lstrip('/'), query)
+            if href.startswith(('mailto:', 'javascript:', '#')):
                 continue
 
-            # Convert URL to absolute
-            abs_url_c = absolute(current_url, href)
-            if abs_url_c is None:
+            # Links to other hosts are not endpoints of this target, so their
+            # paths are never fuzzed here
+            abs_url = absolute(current_url, href)
+            if abs_url is None or urlparse(abs_url).netloc != domain:
                 continue
-            abs_url = urljoin(current_url, href)
+            if abs_url not in visited and self.in_scope(abs_url):
+                visited.add(abs_url)
+                queue.append(abs_url)
 
-            # Make sure link is within the base domain and hasn't been visited
-            if urlparse(abs_url_c).netloc == domain and abs_url_c not in visited and self.in_scope(abs_url_c):
-                visited.add(abs_url_c)
-                queue.append(abs_url_c)
-
-            # Record endpoint and any query parameters. Links to other hosts
-            # are not endpoints of this target, so their paths are never
-            # fuzzed here.
-            parsed = urlparse(abs_url)
-            if parsed.netloc != domain:
-                continue
+            # Record endpoint and any query parameters
+            parsed = urlparse(urljoin(current_url, href))
             endpoint_path = parsed.path or "/"
             # A #section is the same page, a #/route is one of its own
             if parsed.fragment.startswith("/"):
@@ -91,7 +90,7 @@ class StaticCrawler(BaseCrawler):
 
         # Find other resources like img with src attributes
         for tag in soup.find_all(['script', 'img'], src=True):
-            src = tag['src']
+            src = attr(tag, 'src')
 
             if src.startswith('javascript:') or src.startswith('data:'):
                 continue
@@ -103,32 +102,33 @@ class StaticCrawler(BaseCrawler):
             parsed_src = urlparse(abs_src)
             self.note_endpoint(endpoints_map, parsed_src.path or "/", parsed_src.query)
 
-    def _controls(self, form):
+    def _controls(self, form: Tag) -> list[Control]:
         """
             A form's controls as BeautifulSoup parsed them
         """
         out = []
         for el in form.find_all(["input", "textarea", "select", "button"]):
-            typ = (el.get("type") or ("submit" if el.name == "button" else "text")).lower()
-            name = (el.get("name") or "").strip()
+            typ = (attr(el, "type") or ("submit" if el.name == "button" else "text")).lower()
+            name = attr(el, "name").strip()
             field = self.ctx.util.extract_identifier(el)
             target, field = field is not None, field or name
             # A plain or reset button sends nothing
             if typ in ("file", "button", "reset") and el.name in ("input", "button"):
                 continue
             if typ in ("submit", "image") and el.name in ("input", "button"):
-                label = (el.get("value") or el.get_text(" ", strip=True) or name).strip()
+                label = (attr(el, "value") or el.get_text(" ", strip=True) or name).strip()
                 out.append(Control(name, "button", label if name else None, label))
                 continue
             if not field:
                 continue
 
+            value: str | list[str]
             kind, sent = "text", bool(name) and not el.has_attr("disabled")
             if el.name == "textarea":
                 value = el.text or ""
             elif el.name == "select":
                 kind = "fixed"
-                options = [((o.get("value") if o.has_attr("value") else o.get_text(strip=True)) or "", o.has_attr("selected"))
+                options = [((attr(o, "value") if o.has_attr("value") else o.get_text(strip=True)) or "", o.has_attr("selected"))
                            for o in el.find_all("option")]
                 chosen = [v for v, picked in options if picked]
                 if el.has_attr("multiple"):
@@ -138,13 +138,15 @@ class StaticCrawler(BaseCrawler):
                     value = next(iter(chosen or [v for v, _p in options if v]), "")
             else:
                 boxed = typ in ("checkbox", "radio")
-                value = el.get("value", "on" if boxed else "")
+                value = attr(el, "value") if el.has_attr("value") else "on" if boxed else ""
                 sent = sent and (not boxed or el.has_attr("checked"))
                 kind = "fixed" if boxed or typ == "hidden" else "password" if typ == "password" else "text"
             out.append(Control(field, kind, value if name else None, sent=sent, target=target))
         return out
 
-    def _submit_and_discover(self, form, data, domain, endpoints_map, visited, queue, submitted):
+    def _submit_and_discover(self, form: dict[str, Any], data: dict[str, Any], domain: str,
+                             endpoints_map: EndpointsMap, visited: set[str], queue: list[str],
+                             submitted: set[tuple]) -> None:
         """
             Submit a same-site POST form once to reach pages behind it, record
             the page it lands on and any forms there.
@@ -159,8 +161,9 @@ class StaticCrawler(BaseCrawler):
         try:
             res = self._request_scoped("POST", form["url"], origin=domain,
                                        data=data, timeout=cfg["http"]["crawl_post"])
-        except SEND_ERRORS:
+        except SEND_ERRORS as e:
             log.debug("Submitting form via POST failed: %s", form["url"], exc_info=True)
+            note_unanswered(e, "POST", form["url"])
             return
 
         # If not 200 OK there is nothing to record
@@ -179,19 +182,69 @@ class StaticCrawler(BaseCrawler):
         for found in parse_html(res.text).find_all("form"):
             self._read_form(found, res.url, domain)
 
-    def _read_form(self, form, page_url, domain):
+    def _read_form(self, form: Tag, page_url: str, domain: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """
             Record a form of a page. Returns (form, data a browser would send),
             or None for one that goes to another host.
         """
-        method = (form.get("method") or "GET").upper()
-        url = self.form_address(form.get("action"), method, page_url, domain)
+        method = (attr(form, "method") or "GET").upper()
+        url = self.form_address(attr(form, "action"), method, page_url, domain)
         if url is None:
             return None
         note_form_page(url, page_url)
         return self.keep_form(url, method, self._controls(form))
 
-    def run(self, start_url, ctx= None):
+    def _logs_in(self) -> bool:
+        return bool(self.auth and self.login_username and self.login_password)
+
+    def _log_in(self, start_url: str) -> bool:
+        return self.ctx.auth.http_login(self.session, start_url, self.login_username or "",
+                                        self.login_password or "", self.login_path)
+
+    def _get(self, url: str, domain: str) -> requests.Response:
+        return self._request_scoped("GET", url, origin=domain, timeout=cfg["http"]["crawl_get"])
+
+    def _open(self, url: str, domain: str, start_url: str, relogin_tried: set[str]) -> requests.Response | None:
+        """
+            Fetch one page. If the session looks logged out (bounced to the
+            login form), re-login once and refetch: belt-and-braces with logout
+            avoidance. None for a page there is nothing to read on.
+        """
+        try:
+            response = self._get(url, domain)
+        except SEND_ERRORS as e:
+            # What this page links to is never seen
+            log.debug("Request failed during crawl", exc_info=True)
+            note_unanswered(e, "GET", url)
+            return None
+        if response.status_code != 200:
+            return None
+
+        landed = response.url or url
+        if (self._logs_in() and landed not in relogin_tried and landed != start_url
+                and session_guard.looks_logged_out(response)):
+            relogin_tried.add(landed)
+            if self._log_in(start_url):
+                self.ctx.util.status("[*] Session looked logged out, re-logged in")
+                try:
+                    response = self._get(landed, domain)
+                except SEND_ERRORS:
+                    log.debug("Refetch after re-login failed", exc_info=True)
+
+        if self.rate_limit:
+            time.sleep(self.rate_limit)
+        # Only parse HTML
+        return response if "text/html" in response.headers.get("Content-Type", "") else None
+
+    def _may_submit(self, form_info: dict[str, Any], controls: list[Control]) -> bool:
+        """
+            Only a harmless POST form is submitted, never one with a password
+        """
+        scope = getattr(self.ctx, "scope", None)
+        return (form_info["method"] == "POST" and (scope is None or scope.fuzz_allows_form(form_info))
+                and not any(c.kind == "password" for c in controls))
+
+    def run(self, start_url: str, ctx: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """
             Static crawl fetches pages with requests and parses HTML with BeautifulSoup
             return endpoint_dicts, staticForms
@@ -202,87 +255,40 @@ class StaticCrawler(BaseCrawler):
         # Extract domain from start
         domain = urlparse(start_url).netloc
 
-        if self.auth and self.login_username and self.login_password:
-            ok = self.ctx.auth.http_login(
-                self.session,
-                start_url,
-                self.login_username,
-                self.login_password,
-                self.login_path
-            )
-            if not ok:
-                self.ctx.util.status("[!] HTTP login failed")
-                log.warning("HTTP login failed")
-                runstate.problem("the crawler could not log in, so pages behind the login were not crawled")
+        if self._logs_in() and not self._log_in(start_url):
+            self.ctx.util.status("[!] HTTP login failed")
+            log.warning("HTTP login failed")
+            runstate.problem("the crawler could not log in, so pages behind the login were not crawled")
 
         queue = [start_url]
         visited = {start_url}
-        relogin_tried = set()
-        submitted = set()
+        relogin_tried: set = set()
+        submitted: set = set()
         pages_crawled = 0
 
-        while queue:
-            current_url = queue.pop(0)
-            if self.max_pages and pages_crawled >= self.max_pages:
-                break
+        while queue and not (self.max_pages and pages_crawled >= self.max_pages):
+            url = queue.pop(0)
             # Whatever the answer is: a site of endless 404, 500 or download
             # links must not crawl forever
             pages_crawled += 1
-            try:
-                response = self._request_scoped("GET", current_url, origin=domain,
-                                                timeout=cfg["http"]["crawl_get"])
-            except SEND_ERRORS:
-                # On error requesting notify
-                log.debug("Request failed during crawl", exc_info=True)
-                continue
-            if response.status_code != 200:
+            response = self._open(url, domain, start_url, relogin_tried)
+            if response is None:
                 continue
 
             # Resolve links and form actions against the FINAL url after any
             # redirect, so a form is not mis-recorded under the requested path.
-            current_url = response.url or current_url
-
-            # If the session looks logged out (bounced to the login form),
-            # re-login once and refetch. Belt-and-braces with logout avoidance.
-            if (self.auth and self.login_username and self.login_password
-                    and current_url not in relogin_tried and current_url != start_url):
-                if session_guard.looks_logged_out(response):
-                    relogin_tried.add(current_url)
-                    if self.ctx.auth.http_login(self.session, start_url, self.login_username,
-                                                self.login_password, self.login_path):
-                        self.ctx.util.status("[*] Session looked logged out, re-logged in")
-                        try:
-                            response = self._request_scoped("GET", current_url, origin=domain,
-                                                            timeout=cfg["http"]["crawl_get"])
-                            current_url = response.url or current_url
-                        except SEND_ERRORS:
-                            log.debug("Refetch after re-login failed", exc_info=True)
-
-            if self.rate_limit:
-                time.sleep(self.rate_limit)
-
-            # Only parse HTML
-            content_type = response.headers.get("Content-Type", "")
-            if "text/html" not in content_type:
-                continue
-
+            page_url = response.url or url
             soup = parse_html(response.text)
+            self._collect_links(soup, page_url, domain, endpoints_map, visited, queue)
 
-            self._collect_links(soup, current_url, domain, endpoints_map, visited, queue)
-
-            # Record the forms, and submit the harmless POST ones to see what
-            # is behind them. Never one with a password.
-            scope = getattr(self.ctx, "scope", None)
+            # Record the forms, and submit the harmless ones to see what is
+            # behind them
             for form in soup.find_all('form'):
-                found = self._read_form(form, current_url, domain)
+                found = self._read_form(form, page_url, domain)
                 if found is None:
                     continue
                 form_info, data = found
-                if (form_info["method"] == "POST" and (scope is None or scope.fuzz_allows_form(form_info))
-                        and not any(c.kind == "password" for c in self._controls(form))):
+                if self._may_submit(form_info, self._controls(form)):
                     self._submit_and_discover(form_info, data, domain, endpoints_map, visited, queue, submitted)
 
-        # Convert set of tuples
-        endpoint_dicts = self.build_endpoint_dicts(endpoints_map)
-
-        return endpoint_dicts, list(self.forms.values())
+        return self.build_endpoint_dicts(endpoints_map), list(self.forms.values())

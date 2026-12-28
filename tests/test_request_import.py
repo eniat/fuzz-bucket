@@ -71,3 +71,9 @@ def test_the_crawler_presses_the_real_submit_button(monkeypatch, tmp_path):
                ["http://t.test/", "--use-crawler", "-m", "static"])
     [post] = [r for r in run.sent if r.method == "POST"]
     assert form(post) == {"q": "", "act": "save"} and query(post) == {}
+
+
+@pytest.mark.parametrize("body,kind", [("null", "application/json"), ("[]x", "application/json")])
+def test_json_without_a_value_to_fuzz_is_refused(body, kind):
+    with pytest.raises(ValueError, match="no field was found"):
+        targeting.parse_raw_request(f"POST /x HTTP/1.1\nHost: t.test\nContent-Type: {kind}\n\n{body}\n")

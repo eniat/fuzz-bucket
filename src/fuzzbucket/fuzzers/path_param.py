@@ -1,10 +1,16 @@
+from __future__ import annotations
+
 import logging
 import threading
+from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlparse
 
-from ..core.base_fuzzer import AbstractFuzzer
+import requests
+
+from ..core.base_fuzzer import AbstractFuzzer, Found
 from ..core.reporting import Finding
-from ..runtime.context import AppContext
+from ..runtime.context import AppContext, Config
 
 log = logging.getLogger(__name__)
 
@@ -14,13 +20,17 @@ class ParamPathFuzzer(AbstractFuzzer):
     """
     name: str = "param"
 
-    def __init__(self, base_url, wordlist_path=None, login_username=None, login_password=None,login_path=None, session=None, auth=None, bail_event=None,cfg=None, param=None, ctx: AppContext | None = None):
+    def __init__(self, base_url: str, wordlist_path: str | Path | None = None, login_username: str | None = None,
+                 login_password: str | None = None, login_path: str | None = None,
+                 session: requests.Session | None = None, auth: bool | None = None,
+                 bail_event: threading.Event | None = None, cfg: Config | None = None, param: str | None = None,
+                 ctx: AppContext | None = None) -> None:
 
         super().__init__(base_url=base_url, session=session, wordlist_path=wordlist_path, bail_event=bail_event, cfg=cfg)
+        if ctx is None:
+            raise ValueError("Param Fuzzer requires an AppContext")
         self.ctx = ctx
         self.param = param
-        if self.ctx is None:
-            raise ValueError("Param Fuzzer requires an AppContext")
 
         self.payloads = self.ctx.util.load_wordlist(self.wordlist_path) if self.wordlist_path is not None else []
 
@@ -34,21 +44,21 @@ class ParamPathFuzzer(AbstractFuzzer):
 
         self.use_login(auth, login_username, login_password, login_path, "ParamPathFuzzer")
 
-        self.baseline = None
+        self.baseline: dict | None = None
 
 
-    def prepare(self, ctx):
+    def prepare(self, ctx: Found) -> None:
         if self.baseline is None:
-            self.baseline = self.ctx.base.get_baseline(self.session, self.base_url, self.headers) or {}
+            baseline = self.ctx.base.get_baseline(self.session, self.base_url, self.headers) or {}
             # The page itself with a harmless value too: whatever it always
             # shows is not something a payload read
             normal = self.send_request("GET", self.base_url.replace("FUZZ", "1"), headers=self.headers)
             if normal is not None:
-                self.baseline = {**self.baseline,
-                                 "content": (self.baseline.get("content") or "") + "\n" + (normal.text or "")}
+                baseline = {**baseline, "content": (baseline.get("content") or "") + "\n" + (normal.text or "")}
+            self.baseline = baseline
 
 
-    def run(self, ctx=None):
+    def run(self, ctx: Found = None) -> list[Finding]:
         """
             Fuzz query params
         """
@@ -70,7 +80,7 @@ class ParamPathFuzzer(AbstractFuzzer):
         batch = []
 
         for raw in self.payloads:
-            if self.bail_event and self.bail_event.is_set():
+            if self.bailed():
                 break
             enc = quote(raw, safe="")
             # Replace FUZZ with the payload
@@ -87,7 +97,7 @@ class ParamPathFuzzer(AbstractFuzzer):
         return findings
 
 
-    def analyze_response(self, response, meta):
+    def analyze_response(self, response: requests.Response, meta: dict[str, Any]) -> Finding | None:
         """
             Analyze the responses and return findings
         """

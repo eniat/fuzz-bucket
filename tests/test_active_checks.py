@@ -88,7 +88,7 @@ def test_cmdi_marker_in_baseline_not_flagged():
 
 def test_cmdi_time_confirmed():
     delay = 5
-    def handler(value, allow_redirects=True):
+    def handler(value, **options):
         if "sleep" not in value:
             return FakeResp(net_ms=100)
         m = re.search(r"sleep (\d+)", value)
@@ -100,9 +100,15 @@ def test_cmdi_time_confirmed():
 
 
 def test_cmdi_time_rejects_slow_page():
-    def handler(value, allow_redirects=True):
+    def handler(value, **options):
         return FakeResp(net_ms=6000)  # always slow, never scales
     assert ac.detect_cmdi_time(point_from(handler), delay_s=5) is None
+
+
+def test_cmdi_time_rejects_a_server_that_was_busy_for_a_moment():
+    # 5s and 10s by chance, but the sleep has nothing to do with it
+    times = iter([100, 5100, 5000, 10100])
+    assert ac.detect_cmdi_time(point_from(lambda value, **options: FakeResp(net_ms=next(times, 100))), delay_s=5) is None
 
 
 # --- SSTI -------------------------------------------------------------------

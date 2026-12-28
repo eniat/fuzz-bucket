@@ -13,7 +13,7 @@ class AuthService:
         Every login of a run goes through here: a password the target turned
         down is not sent again, and a run that cannot log in stops.
     """
-    def __init__(self, util: Any = utility):
+    def __init__(self, util: Any = utility) -> None:
         self.util = util
 
     def http_login(self, session: requests.Session, start_url: str, username: str,
@@ -60,8 +60,5 @@ class AuthService:
         if auth and not pool:
             self.util.status(f"[-] Failed to create any authenticated sessions for {start_url}")
             # Carrying on unauthenticated would report logged-out pages as clean
-            from types import SimpleNamespace
-
-            session_guard.mark_dead(SimpleNamespace(util=self.util),
-                                    "no authenticated session could be created")
+            session_guard.mark_dead(self.util, "no authenticated session could be created")
         return pool

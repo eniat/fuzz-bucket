@@ -3,7 +3,10 @@ import re
 from difflib import SequenceMatcher
 from html import escape, unescape
 from html.parser import HTMLParser
+from typing import Any
 from urllib.parse import unquote_plus
+
+import requests
 
 from ..core.utility import get_cfg
 
@@ -24,7 +27,49 @@ _CANARY = r"(?:^|[^a-z0-9_])(?:window\.)?(__xss_canary__)\s*[:=]\s*[\"']?\s*%s\s
 # import. These keys are not CLI-overridable today, so a snapshot works, but
 # the moment one became overridable the override would silently not apply.
 
-def js_code(script):
+def _template_text(script: str, i: int, templates: list[int]) -> tuple[int, bool]:
+    """
+        Where the next piece of a template literal's text ends, and whether the
+        text goes on after it
+    """
+    if script[i] == "\\":
+        return min(i + 2, len(script)), True
+    if script.startswith("${", i):
+        templates.append(0)
+        return i + 2, False
+    return i + 1, script[i] != "`"
+
+
+def _enters_template(c: str, templates: list[int]) -> bool:
+    """
+        Whether the text of a template literal starts after this character: a
+        backtick opens one, and the } that closes a ${ goes back to it
+    """
+    if templates and c == "{":
+        templates[-1] += 1
+    elif templates and c == "}":
+        if templates[-1] == 0:
+            templates.pop()
+            return True
+        templates[-1] -= 1
+    return c == "`"
+
+
+def _literal(script: str, i: int, out: list[str]) -> re.Match[str] | None:
+    """
+        The match of the string, comment or regex that starts here, or None
+    """
+    if script[i] in "'\"":
+        return _STRING.match(script, i)
+    if script[i] not in "/<":
+        return None
+    m = _COMMENT.match(script, i)
+    if m is None and script[i] == "/" and _BEFORE_REGEX.search("".join(out[max(0, i - 40):i])):
+        m = _REGEX.match(script, i)
+    return m
+
+
+def js_code(script: str) -> str:
     """
         The script with everything that is not code (strings, comments, the
         text of template literals, regexes) blanked out, at its old length. Read
@@ -33,36 +78,19 @@ def js_code(script):
     """
     out = list(script)
 
-    def blank(start, end):
+    def blank(start: int, end: int) -> None:
         out[start:end] = " " * (end - start)
 
-    i, templates = 0, []        # one brace count per ${ that is open
-    in_template = False
+    i, in_template = 0, False
+    templates: list[int] = []       # one brace count per ${ that is open
     while i < len(script):
-        c = script[i]
         if in_template:
-            if c == "\\":
-                blank(i, min(i + 2, len(script)))
-                i += 2
-                continue
-            if script.startswith("${", i):
-                templates.append(0)
-                in_template = False
-                blank(i, i + 2)
-                i += 2
-                continue
-            in_template = c != "`"
-            blank(i, i + 1)
-            i += 1
+            end, in_template = _template_text(script, i, templates)
+            blank(i, end)
+            i = end
             continue
 
-        m = None
-        if c in "'\"":
-            m = _STRING.match(script, i)
-        elif c in "/<":
-            m = _COMMENT.match(script, i)
-            if m is None and c == "/" and _BEFORE_REGEX.search("".join(out[max(0, i - 40):i])):
-                m = _REGEX.match(script, i)
+        m = _literal(script, i, out)
         if m and m.re is _STRING and not m.group(2):
             # A line break in a string is a syntax error, so none of it runs
             blank(0, len(script))
@@ -72,18 +100,9 @@ def js_code(script):
             i = max(m.end(), i + 1)
             continue
 
-        if c == "`":
-            in_template = True
+        in_template = _enters_template(script[i], templates)
+        if in_template:
             blank(i, i + 1)
-        elif templates and c == "{":
-            templates[-1] += 1
-        elif templates and c == "}":
-            if templates[-1] == 0:
-                templates.pop()
-                in_template = True
-                blank(i, i + 1)
-            else:
-                templates[-1] -= 1
         i += 1
     return "".join(out)
 
@@ -103,22 +122,22 @@ class _Page(HTMLParser):
     JS_TYPES = ("", "module", "text/javascript", "application/javascript", "text/ecmascript",
                 "application/ecmascript", "application/x-javascript", "text/jscript", "text/livescript")
 
-    def __init__(self, token):
+    def __init__(self, token: str) -> None:
         super().__init__(convert_charrefs=True)
         self.token = token
         self.live_attribute = False
-        self.scripts = []
-        self.inside = None
-        self.script = None
+        self.scripts: list[str] = []
+        self.inside: str | None = None
+        self.script: list[str] | None = None
 
-    def handle_starttag(self, tag, attrs):
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self.inside:
             return
         for name, value in attrs:
-            value = (value or "").strip().lower()
-            runs = (name.startswith("on") and len(name) > 2) or (value.startswith("javascript:") and (
+            does = (value or "").strip().lower()
+            runs = (name.startswith("on") and len(name) > 2) or (does.startswith("javascript:") and (
                 name in ("href", "xlink:href") or (name == "src" and tag in self.FRAMES)))
-            if runs and self.token in value and self._handler_runs(value):
+            if runs and self.token in does and self._handler_runs(does):
                 self.live_attribute = True
         if tag in self.TEXT_ONLY:
             self.inside = tag
@@ -126,7 +145,7 @@ class _Page(HTMLParser):
             kind = next((v or "" for k, v in attrs if k == "type"), "").split(";")[0].strip().lower()
             self.script = [] if kind in self.JS_TYPES else None
 
-    def _handler_runs(self, value):
+    def _handler_runs(self, value: str) -> bool:
         """
             False for a payload the page put, escaped, in a string of its own
             handler. One that is the handler got a tag of its own on the page,
@@ -136,15 +155,15 @@ class _Page(HTMLParser):
         return ("__xss_canary__" not in value or _runs_token(value, self.token)
                 or re.match(r"[\\\"'\s]*(?:window\.)?__xss_canary__", value) is not None)
 
-    def handle_startendtag(self, tag, attrs):
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         # <title/> still opens the element in HTML
         self.handle_starttag(tag, attrs)
 
-    def handle_data(self, data):
+    def handle_data(self, data: str) -> None:
         if self.script is not None:
             self.script.append(data)
 
-    def handle_endtag(self, tag):
+    def handle_endtag(self, tag: str) -> None:
         if tag == self.inside:
             self.inside = None
         elif tag == "script" and self.script is not None:
@@ -152,7 +171,7 @@ class _Page(HTMLParser):
             self.script = None
 
 
-def _runs_token(script, token):
+def _runs_token(script: str, token: str) -> bool:
     """Whether the token is code in this script, or the canary is set to it."""
     low = script.lower()
     if token not in low:
@@ -165,7 +184,7 @@ def _runs_token(script, token):
                for m in re.finditer(_CANARY % re.escape(token), low))
 
 
-def detect_xss(body, token):
+def detect_xss(body: str | None, token: str | None) -> tuple[bool, str | None]:
     """
         If token appears then it's worked
     """
@@ -188,7 +207,7 @@ def detect_xss(body, token):
     return False, None
 
 
-def detect_sql_error(body):
+def detect_sql_error(body: str | None) -> tuple[bool, str | None]:
     """
         Detects SQL errors which highlights potential vulnerabilities
     """
@@ -201,7 +220,7 @@ def detect_sql_error(body):
 
     return False, None
 
-def detect_sqli_blind(base_ms, test_ms, threshold_ms=None):
+def detect_sqli_blind(base_ms: float, test_ms: float, threshold_ms: float | None = None) -> bool:
     """
         Whether a response took so much longer than its baseline that the delay
         may have worked. Only a first look: a page that is slow by itself does
@@ -214,7 +233,7 @@ def detect_sqli_blind(base_ms, test_ms, threshold_ms=None):
         log.debug("SQLi blind: base=%.1fms test=%.1fms thr=%dms", base_ms, test_ms, threshold_ms)
     return ok
 
-def detect_sqli_diff(base_html, html, payload=None):
+def detect_sqli_diff(base_html: str | None, html: str | None, payload: str | None = None) -> bool:
     """
         Whether a page gained rows, or changed size, against its baseline
     """
@@ -256,7 +275,7 @@ def detect_sqli_diff(base_html, html, payload=None):
 
     return False
 
-def _shows(content, indicator):
+def _shows(content: str, indicator: str) -> bool:
     """
         Whether a page has an indicator as a word of its own. An edge that is a
         letter or a digit needs a boundary, so "bin:x" is not found in
@@ -267,7 +286,7 @@ def _shows(content, indicator):
     right = r"(?![0-9A-Za-z])" if ind[-1:].isalnum() else ""
     return re.search(left + re.escape(ind) + right, content) is not None
 
-def detect_path_traversal(response, baseline=None, similarity_skip_threshold=None):
+def detect_path_traversal(response: requests.Response, baseline: dict[str, Any] | None = None, similarity_skip_threshold: float | None = None) -> tuple[str, Any]:
     """
         Detect success based on response. "vulnerable" needs the contents of a
         known file; an error text that only shows the path reached a file call,
@@ -280,7 +299,7 @@ def detect_path_traversal(response, baseline=None, similarity_skip_threshold=Non
     status = response.status_code
     baseline_low = ((baseline or {}).get("content", "") or "").lower()
 
-    def new(kind):
+    def new(kind: str) -> list[str]:
         """The indicators of a kind the page shows now and its baseline did not"""
         return [i for i in cfg["path_traversal"].get(kind) or [] if _shows(content, i) and i.lower() not in baseline_low]
 

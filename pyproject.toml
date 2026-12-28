@@ -56,6 +56,11 @@ where = ["src"]
 
 [tool.mypy]
 files = ["src"]
+# Look inside the functions without annotations too
+check_untyped_defs = true
+# Every function says what it takes and returns
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
 # Selenium is an optional extra
 ignore_missing_imports = true
 
@@ -78,13 +83,16 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 # pycodestyle errors/warnings, pyflakes, bugbear, import order, pyupgrade,
-# pep8-naming (snake_case functions, arguments and variables)
-select = ["E", "W", "F", "B", "I", "UP", "N"]
+# pep8-naming (snake_case functions, arguments and variables), complexity
+select = ["E", "W", "F", "B", "I", "UP", "N", "C901"]
 ignore = [
   "E501",   # long lines: payload strings and log lines read better unwrapped
   "UP031",  # %-formatting kept on purpose: SSTI payloads are full of {{ }}
             # braces, so str.format/f-strings would be the riskier choice
 ]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
 
 [tool.ruff.lint.pep8-naming]
 # http.server dispatches to do_GET, do_POST, ... by name
@@ -92,7 +100,10 @@ extend-ignore-names = ["do_*"]
 
 [tool.ruff.lint.per-file-ignores]
 # the scorers import the benchmark target module as T
-"benchmarks/*/run.py" = ["N812"]
+"benchmarks/*/run.py" = ["N812", "C901"]
+# the practice targets are one long list of routes
+"benchmarks/*/target.py" = ["C901"]
+"tests/*" = ["C901"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["fuzzbucket"]

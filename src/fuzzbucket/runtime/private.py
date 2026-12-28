@@ -4,14 +4,16 @@
 """
 import os
 import stat
+from pathlib import Path
+from typing import IO, Any
 
 
-def open_private(path, mode="w", encoding="utf-8", errors=None):
+def open_private(path: str | Path, mode: str = "w", encoding: str | None = "utf-8", errors: str | None = None) -> IO[Any]:
     """
         open() that makes the file readable by its owner only, also one that was
         there already (no effect on Windows)
     """
-    def opener(name, flags):
+    def opener(name: str, flags: int) -> int:
         fd = os.open(name, flags, 0o600)
         try:
             # Not /dev/null or a pipe, which others use too
@@ -24,6 +26,6 @@ def open_private(path, mode="w", encoding="utf-8", errors=None):
     return open(path, mode, encoding=encoding, errors=errors, opener=opener)
 
 
-def write_private(path, text):
+def write_private(path: str | Path, text: str) -> None:
     with open_private(path) as f:
         f.write(text)
