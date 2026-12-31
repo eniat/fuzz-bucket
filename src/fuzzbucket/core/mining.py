@@ -10,6 +10,8 @@ import re
 from collections.abc import Iterable
 from urllib.parse import urljoin, urlparse
 
+from ..runtime.redirects import keep_https
+
 # Parameter names worth fuzzing: 1-40 chars, not purely numeric.
 _PARAM_RE = re.compile(r"^[A-Za-z_][\w\-\.]{0,39}$")
 
@@ -78,12 +80,22 @@ def mine_params(*texts: str, links: bool = True) -> set[str]:
     return _clean_params(found)
 
 
-def mine_endpoints(*texts: str, base: str | None = None, same_host_only: bool = True) -> set[str]:
+def resolve(base: str, address: str) -> str | None:
+    """An address on a page as a full URL, or None for one that is broken (http://[x)."""
+    try:
+        return keep_https(base, urljoin(base, address))
+    except ValueError:
+        return None
+
+
+def mine_endpoints(*texts: str, base: str | None = None, same_host_only: bool = True,
+                   host: str | None = None) -> set[str]:
     """
         Candidate endpoint URLs/paths found in HTML/JS. Resolved against `base`
-        when given; restricted to the base host when same_host_only.
+        when given; restricted to host when same_host_only, the base host
+        unless it is given.
     """
-    base_host = urlparse(base).netloc.lower() if base else None
+    base_host = host or (urlparse(base).netloc.lower() if base else None)
     raw: set[str] = set()
     for text in texts:
         if not text:
@@ -94,15 +106,16 @@ def mine_endpoints(*texts: str, base: str | None = None, same_host_only: bool = 
             raw.update(g for g in m.groups() if g)
 
     out = set()
-    for u in raw:
-        u = u.strip()
-        if not u or u.startswith(("javascript:", "mailto:", "tel:", "data:", "#")):
+    for address in raw:
+        address = address.strip()
+        if not address or address.startswith(("javascript:", "mailto:", "tel:", "data:", "#")):
             continue
-        if base:
-            u = urljoin(base, u)
+        u = resolve(base or "", address)
+        if u is None:
+            continue
         if same_host_only and base_host:
-            host = urlparse(u).netloc.lower()
-            if host and host != base_host:
+            found = urlparse(u).netloc.lower()
+            if found and found != base_host:
                 continue
         # keep only http(s) or site-relative paths
         if u.startswith(("http://", "https://")) or u.startswith("/"):

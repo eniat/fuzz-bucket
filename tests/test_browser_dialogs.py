@@ -11,7 +11,6 @@ pytest.importorskip("selenium")
 
 from fuzzbucket.core import controller  # noqa: E402
 from fuzzbucket.core.cli import build_parser  # noqa: E402
-from fuzzbucket.runtime import runstate  # noqa: E402
 
 PAGE = b"""<html><body><script>alert(1)</script>
 <script>document.write(decodeURIComponent(location.search))</script>
@@ -30,7 +29,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(PAGE)
 
 
-def test_a_page_with_dialogs_is_still_tested():
+def test_a_page_with_dialogs_is_still_tested(capsys):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -41,7 +40,9 @@ def test_a_page_with_dialogs_is_still_tested():
     finally:
         srv.shutdown()
         srv.server_close()
-    if any("Chrome could not be started" in p for p in runstate.problems()):
+    # The problems of a run are gone when it ends, so read what it said
+    out = " ".join(capsys.readouterr().out.split())
+    if "Chrome could not be started" in out:
         pytest.skip("Chrome is not available")
-    assert runstate.problems() == []
+    assert "Scan incomplete" not in out
     assert code == 1

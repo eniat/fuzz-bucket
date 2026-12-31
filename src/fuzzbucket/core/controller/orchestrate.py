@@ -33,7 +33,7 @@ from ...runtime import (
 )
 from ...runtime.context import AppContext, Wordlists
 from ...runtime.interrupt import stop_on_interrupt
-from ...runtime.logging_setup import setup_logging
+from ...runtime.logging_setup import close_logging, setup_logging
 from .. import baseline, openapi, probes, report, targeting, utility
 from ..config_file import load_config
 from ..reporting import crawler_print
@@ -133,6 +133,7 @@ def run(args: Options | argparse.Namespace) -> int:
             return _run(Options.of(args))
         finally:
             audit.set_audit_log(None)
+            close_logging()
 
 
 def _run(args: Options) -> int:
@@ -219,6 +220,7 @@ def _read_options(app_ctx: AppContext, args: Options) -> None:
     if not args.start_url and args.openapi:
         args.start_url = args.base_url or args.openapi
     app_ctx.scope.target_host = (urlparse(args.start_url).hostname or "").lower()
+    app_ctx.scope.home_https = urlparse(args.start_url).scheme == "https"
     app_ctx.scope.browser_hosts = browser_hosts(args)
 
     # The password only goes to the target, or to a host the operator named
@@ -533,6 +535,7 @@ def _run_operation(app_ctx: AppContext, args: Options, spec_obj: RequestSpec, pa
     # The start URL can be the spec file: re-login where the operation lives
     session_guard.login_at(spec_obj.url)
     app_ctx.scope.page_host = (urlparse(spec_obj.url).hostname or "").lower()
+    app_ctx.scope.home_https = urlparse(spec_obj.url).scheme == "https"
     there = args if args.base_url else replace(args, start_url=spec_obj.url)
     return run_targeted_spec(app_ctx, there, spec_obj, only_params, wordlists, path_values=path_meta) or []
 

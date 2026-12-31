@@ -29,7 +29,7 @@ findings count; tentative leads are excluded.
 | Set 1 | 51 | 4 | 1 | 0.93 | 0.98 | 0.95 |
 | Set 2 | 47 | 6 | 3 | 0.89 | 0.94 | 0.91 |
 
-The FuzzBucket scores are from 0.2.7. Its ten false positives are all XSS
+The FuzzBucket scores are from 0.2.8. Its ten false positives are all XSS
 on endpoints that print the input back unescaped (nine command-injection, one
 redirect page): real XSS, but the answer key does not list it, so it counts
 against FuzzBucket.

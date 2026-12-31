@@ -242,7 +242,8 @@ class BlindSQLiFuzzer(SQLiFuzzer):
             if key not in timed:
                 timed[key] = self.ctx.base.get_blind_baseline(self.session, url, method, fields,
                                                               probes=probes, headers=self.headers,
-                                                              values=vals, target=target)
+                                                              values=vals, target=target,
+                                                              page=targ["base_text"])
             out[target] = timed[key]
         return out
 

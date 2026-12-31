@@ -15,6 +15,7 @@ from fuzzbucket.core.scope import Scope
 from fuzzbucket.crawler.both_crawler import BothCrawler
 from fuzzbucket.crawler.static_crawler import StaticCrawler
 from fuzzbucket.runtime import engine, runstate, sessions, throttle
+from offline import install, path
 
 SEARCH = "<form method='post' action='/find?site=3'><input type='hidden' name='csrf' value='{}'><input name='q'></form>"
 
@@ -124,3 +125,39 @@ def test_a_form_that_leaves_https_is_not_sent(page, action, url):
         crawler = StaticCrawler(ctx=controller.build_ctx(SimpleNamespace()))
         assert crawler.form_address(action, "POST", page, "t.test") == url
         assert bool(runstate.problems()) == (url is None)
+
+
+def _links_and_forms(monkeypatch, page):
+    """Where a crawl of http://t.test/dir/ finds the link to view, and its forms"""
+    sent = install(monkeypatch, lambda r: (200, {}, page if path(r) == "/dir/" else "<p>x</p>"))
+    _ctx, _endpoints, forms = _crawl("http://t.test/dir/")
+    return [path(r) for r in sent if path(r).endswith("view")], [f["url"] for f in forms]
+
+
+@pytest.mark.parametrize("base,links,forms", [
+    ("<base href='/app/'>", ["/app/view"], ["http://t.test/app/save", "http://t.test/dir/"]),
+    ("<base target='_top'><base href='/app/'><base href='/no/'>", ["/app/view"],
+     ["http://t.test/app/save", "http://t.test/dir/"]),
+    ("<base href='http://other.test/'>", [], ["http://t.test/dir/"]),
+    ("<base href='javascript:x'>", ["/dir/view"], ["http://t.test/dir/save", "http://t.test/dir/"]),
+    ("<base href='http://[x'>", ["/dir/view"], ["http://t.test/dir/save", "http://t.test/dir/"]),
+], ids=["path", "first with an address", "other host", "no address", "broken"])
+def test_the_base_of_a_page_is_where_its_links_start(monkeypatch, base, links, forms):
+    # A form without an action is still sent to the page itself
+    found = _links_and_forms(monkeypatch, base + "<a href='view'>v</a><form method=post action=save><input name=q></form>"
+                                                 "<form method=post><input name=r></form>")
+    assert found == (links, forms)
+
+
+@pytest.mark.parametrize("answers,params", [
+    ({"/start": (200, {}, "<p>x</p>")}, {"/start": ["name"]}),
+    ({"/start": (200, {"Content-Type": "application/json"}, "{}")}, {"/start": ["name"]}),
+    ({"/start": (302, {"Location": "/home?tab=2"}, ""), "/home": (200, {}, "<p>x</p>")},
+     {"/start": ["name"], "/home": ["tab"]}),
+], ids=["page", "json", "redirect"])
+def test_the_parameters_of_the_start_url_are_tested(monkeypatch, answers, params):
+    # No page has to link to it
+    install(monkeypatch, lambda r: answers[path(r)])
+    _ctx, endpoints, _forms = _crawl("http://t.test/start?name=bob")
+    assert {e["url"]: e["params"] for e in endpoints} == params
+    assert endpoints[0]["values"] == {"name": "bob"}

@@ -82,14 +82,16 @@ def reactivity_verdict(session: requests.Session, url: str, method: str, fields:
     """
         Decide whether a parameter is worth the full SQLi payload list.
 
-        Returns a dict: {"reactive": bool, "signal": str|None, "dynamic": bool}.
-        "reactive" True means give it the full list; False means the caller
-        should fall back to a short probe set rather than skip it (the gate is a
-        priority hint, not a hard filter). "dynamic" True means the page changes
-        on its own between identical requests, so the content diff is not
-        trusted. Timing is deliberately never part of this verdict.
+        Returns a dict: {"reactive": bool, "signal": str|None, "dynamic": bool,
+        "failed": bool}. "reactive" True means give it the full list; False means
+        the caller should fall back to a short probe set rather than skip it (the
+        gate is a priority hint, not a hard filter). "dynamic" True means the page
+        changes on its own between identical requests, so the content diff is not
+        trusted, and "failed" True that a probe got no answer: either way the gate
+        could not tell, so the caller should not cut the list. Timing is
+        deliberately never part of this verdict.
     """
-    verdict: dict[str, Any] = {"reactive": False, "signal": None, "dynamic": False}
+    verdict: dict[str, Any] = {"reactive": False, "signal": None, "dynamic": False, "failed": False}
     try:
         if not fields or not fuzz_field:
             return verdict
@@ -136,6 +138,7 @@ def reactivity_verdict(session: requests.Session, url: str, method: str, fields:
 
     except SEND_ERRORS:
         log.debug("reactivity_verdict failed for %s %s", method, url, exc_info=True)
+        verdict["failed"] = True
         return verdict
 
 

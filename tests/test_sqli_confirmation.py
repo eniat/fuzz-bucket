@@ -229,3 +229,19 @@ def test_a_targeted_get_sends_each_sqli_payload_once(monkeypatch, tmp_path, chec
                [URL, "--checks", checks, "--swordlist", str(words), *others])
     values = [_value(req) for req in run.sent]
     assert [values.count(f"1 marker-{x}") for x in "ab"] == [1, 1]
+
+
+def test_the_timing_baseline_never_submits_an_empty_form(monkeypatch, tmp_path):
+    # It used to, to look for the submit buttons, and followed a redirect
+    # that the payloads it is compared with do not follow
+    def app(req):
+        if req.method == "GET":
+            return 200, {}, "<p>saved</p>"
+        return 302, {"Location": "/saved"}, '<form><input name="id"><input type="submit" name="go" value="Send"></form>'
+
+    run = scan(monkeypatch, tmp_path, app, ["http://127.0.0.1/s", "--data", "id=1", "--checks", "sqli-blind"])
+    assert run.code == 0, run.incomplete
+    assert [r.method for r in run.sent if r.method != "POST"] == []
+    assert all("id=" in (r.body or "") for r in run.sent)
+    # the button is still sent along
+    assert sum("go=Send" in r.body for r in run.sent) == len(run.sent) - 1

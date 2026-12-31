@@ -318,7 +318,7 @@ def _path_injection_points(spec: RequestSpec, path_meta: dict[str, Any], session
         Build an InjectionPoint per OpenAPI path parameter. For the target
         parameter the segment carries the payload (URL-encoded for the path);
         the other path parameters keep their valid value, so the route still
-        resolves. Query, cookies and any JSON body are sent intact (the
+        resolves. Query, cookies and the JSON or form body are sent intact (the
         operation's headers are on the session).
     """
     from urllib.parse import quote, urljoin
@@ -353,6 +353,8 @@ def _path_injection_points(spec: RequestSpec, path_meta: dict[str, Any], session
                 kw["cookies"] = cookies
             if body is not None:
                 kw["json"] = body
+            elif spec.body_values:
+                kw["data"] = dict(spec.body_values)
             return throttle.answer(lambda: session.request(method, url, **kw), method, url, page)
         return send
 
@@ -403,6 +405,10 @@ def _fuzz_point(app_ctx: AppContext, point: InjectionPoint, token: str,
                                       base_text=base_text, base_status=base_status, base_url=point.url)
         if found:
             found.evidence = found.evidence or build_evidence(resp)
+            if point.param.startswith("path:"):
+                # Its payload is in the address, so each one would be a finding
+                # of its own. The page is the route, the evidence has the request
+                found.url = point.url
             findings.append(found)
         if resume and resp.status_code not in throttle.BACKOFF_STATUSES:
             resume.mark(resume.point_key(point, kind, raw))

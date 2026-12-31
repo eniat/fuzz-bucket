@@ -4,6 +4,8 @@
 """
 import re
 
+import pytest
+
 from fuzzbucket.core import confirm
 from fuzzbucket.fuzzers import active_checks as ac
 from fuzzbucket.fuzzers.active_checks import InjectionPoint
@@ -133,6 +135,26 @@ def test_ssti_reflection_not_flagged():
 
 
 # --- open redirect ----------------------------------------------------------
+
+@pytest.mark.parametrize("page,off_site", [("http://t/app", True), ("https://t/app", False)])
+def test_one_slash_is_only_another_site_on_the_other_scheme(page, off_site):
+    # A filter that lets only https:/host through. A browser on an https page
+    # reads that as a path on the same host.
+    def handler(value, allow_redirects=True):
+        if re.match(r"https:/[^/]", value):
+            return FakeResp(status=302, headers={"Location": value}, url=page)
+        return FakeResp(text="no", url=page)
+    assert bool(ac.detect_open_redirect(point_from(handler))) is off_site
+
+
+def test_two_slashes_are_another_site_on_every_page():
+    for page in ("http://t/app", "https://t/app"):
+        for start in ("https://", "//", "HTTP://"):
+            def handler(value, allow_redirects=True, page=page, start=start):
+                return FakeResp(status=302, url=page, headers={
+                    "Location": re.sub(r"^(https:)?/+", start, value)})
+            assert ac.detect_open_redirect(point_from(handler)), (page, start)
+
 
 def test_open_redirect_location_confirmed():
     def handler(value, allow_redirects=True):

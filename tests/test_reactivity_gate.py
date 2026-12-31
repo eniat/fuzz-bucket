@@ -5,10 +5,15 @@
     reactive from an error probe or a stable content diff, must not be fooled by
     a dynamic page, and must never gate on timing.
 """
+import itertools
 from urllib.parse import parse_qs, unquote_plus, urlparse
+
+import pytest
+import requests
 
 from fuzzbucket.core import probes, utility
 from fuzzbucket.fuzzers import detection
+from offline import query, scan
 
 HEADERS = {"User-Agent": "test"}
 
@@ -73,7 +78,6 @@ def test_content_diff_flags_counter_change_without_error():
 def test_dynamic_page_is_not_trusted():
     # A page that changes on every request (random short token normalisation
     # cannot strip) must be called dynamic, not reactive.
-    import itertools
     counter = itertools.count()
 
     def body(v):
@@ -158,3 +162,21 @@ def test_a_post_form_is_not_submitted_to_decide_on_the_full_list():
     verdict = probes.reactivity_verdict(NoSend(), "http://t/x", "POST", ["f"], ["f"],
                                         dete=detection, headers=HEADERS)
     assert verdict["reactive"] is True
+
+
+@pytest.mark.parametrize("kind,full", [("still", False), ("dynamic", True), ("lost probe", True)])
+def test_the_list_is_only_cut_when_the_gate_could_tell(monkeypatch, tmp_path, kind, full):
+    # On a page that changes by itself, or when a probe got no answer, nothing
+    # is known about the field, so the short list would hide a miss
+    counter = itertools.count()
+
+    def app(req):
+        if kind == "lost probe" and query(req).get("id") == "2":
+            raise requests.exceptions.ReadTimeout("lost")
+        return 200, {}, f"<p>item {'n' * (next(counter) % 7) if kind == 'dynamic' else ''}</p>"
+
+    res = scan(monkeypatch, tmp_path, app, ["http://127.0.0.1/item?id=1", "--checks", "sqli"])
+    sent = {query(req).get("id") for req in res.sent}
+    # Only the full list has a UNION
+    assert any("UNION" in str(value) for value in sent) is full, sorted(sent, key=str)
+    assert not [f for f in res.findings if f["confidence"] != "tentative"]

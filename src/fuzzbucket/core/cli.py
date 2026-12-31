@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     # API import
     parser.add_argument("--openapi", type=str, default=None, metavar="SPEC", help="Import an OpenAPI 3 / Swagger 2 spec (file or URL) and fuzz every operation; use --base-url if the spec has no server")
     parser.add_argument("--base-url", type=str, default=None, metavar="URL", help="Base URL for --openapi operations (overrides the spec's server)")
-    parser.add_argument("--openapi-methods", type=str, default=None, metavar="LIST", help="HTTP methods to import from --openapi (default GET,HEAD; add POST,PUT,PATCH,DELETE to test state-changing operations)")
+    parser.add_argument("--openapi-methods", type=str, default=None, metavar="LIST", help="HTTP methods to import from --openapi (default GET,HEAD; add POST,PUT,PATCH,DELETE to test state-changing operations, the last three only where the spec gives a JSON body). A HEAD operation is listed but not tested, it has no page to look at")
 
     # Crawling
     parser.add_argument("-c", "--use-crawler", action="store_true", help="Crawl to discover endpoints and forms before fuzzing")
@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scope", action="append", default=None, metavar="REGEX", help="Allowlist: only touch URLs matching this host/regex. Repeatable")
     parser.add_argument("--browser-host", action="append", default=None, metavar="HOST", help="Let the browser also load scripts and images from this host, such as a CDN. It never gets the -H headers. Repeatable")
     parser.add_argument("--exclude", action="append", default=None, metavar="REGEX", help="Extra denylist on top of the built-in one (logout/delete/reset/password/...). Repeatable")
-    parser.add_argument("--allow", action="append", default=None, metavar="REGEX", help="Re-permit URLs the denylist would block. Repeatable")
+    parser.add_argument("--allow", action="append", default=None, metavar="REGEX", help="Re-permit URLs whose path matches (or a form field name) that the denylist would block. Repeatable")
     parser.add_argument("--safe", action="store_true", help="Never send state-changing requests (crawled POST forms, or a targeted POST/PUT/PATCH/DELETE) unless --allow-ed")
     parser.add_argument("--no-csrf-refresh", action="store_true", help="Do not refetch a fresh anti-CSRF token before each form submit")
 

@@ -34,6 +34,18 @@ class OpenAPIError(ValueError):
     pass
 
 
+class _SpecLoader(yaml.SafeLoader):
+    """
+        YAML, with a date left as the text it is. As a date object it cannot go
+        into a JSON body.
+    """
+    def date_text(self, node: yaml.ScalarNode) -> str:
+        return str(self.construct_scalar(node))
+
+
+_SpecLoader.add_constructor("tag:yaml.org,2002:timestamp", _SpecLoader.date_text)
+
+
 def load_spec(source: str, session: requests.Session | None = None) -> dict[str, Any]:
     """
         Read a spec from a local path or an http(s) URL. JSON first, then YAML.
@@ -54,6 +66,8 @@ def load_spec(source: str, session: requests.Session | None = None) -> dict[str,
                 text = f.read()
         except OSError as e:
             raise OpenAPIError(f"could not read spec file {source}: {e}") from e
+        except UnicodeDecodeError as e:
+            raise OpenAPIError(f"spec {source} is not UTF-8, save it as UTF-8 first") from e
     return _parse(text, source)
 
 
@@ -63,7 +77,7 @@ def _parse(text: str, source: str) -> dict[str, Any]:
     except ValueError:
         data = None
     try:
-        data = data if data is not None else yaml.safe_load(text)
+        data = data if data is not None else yaml.load(text, Loader=_SpecLoader)
     except yaml.YAMLError as e:
         raise OpenAPIError(f"spec {source} is not valid JSON or YAML: {e}") from e
     if not isinstance(data, dict):
@@ -289,8 +303,9 @@ def _json_body(spec: dict[str, Any], operation: dict[str, Any]) -> Any:
                     return media["example"]
                 return _example_for(spec, media.get("schema") or {})
         return None
-    # Swagger 2: a body parameter with a schema
-    for p in (operation.get("parameters") or []):
+    # Swagger 2: a body parameter with a schema. The operation's own comes after
+    # the path's, and wins.
+    for p in reversed(operation.get("parameters") or []):
         p = _resolve(spec, p)
         if isinstance(p, dict) and p.get("in") == "body":
             return _example_for(spec, p.get("schema") or {})
@@ -356,10 +371,11 @@ def _operation_target(spec: dict[str, Any], method: str, template: str, item: di
 
     unsupported: str | None = ""
     json_body, body_values = None, {}
-    if method in ("POST", "PUT", "PATCH"):
-        json_body = _json_body(spec, operation)
+    if method in ("POST", "PUT", "PATCH", "DELETE"):
+        with_params = {**operation, "parameters": raw_params}
+        json_body = _json_body(spec, with_params)
         if json_body is None:
-            form, unsupported = _form_body(spec, {**operation, "parameters": raw_params})
+            form, unsupported = _form_body(spec, with_params)
             body_values = _fields(form)
         else:
             body_values = {json_path_str(p): json_get(json_body, p) for p in json_leaf_paths(json_body)}

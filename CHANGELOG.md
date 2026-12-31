@@ -6,6 +6,73 @@ use [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-29
+
+Fixes from a full review: an `--allow` that opened more than it should, a login
+password in the debug log, false SQLi and redirect hits, and API operations
+that were left out without a word.
+
+### Fixed
+- `--allow` was matched against the whole URL, host name and query included, so
+  `--allow shop` on `shop.example.com` switched off the safety denylist and
+  `--safe` for the whole site, and `--allow /reset-demo` let in
+  `/delete?next=/reset-demo`. It is matched against the path now, or the query
+  when the query is what is blocked.
+- An app that redirects every value with a quote or a keyword in it was reported
+  as firm SQLi, since the letters-only control value got through. A status
+  change now also has to go away when the SQL in the payload is made false or
+  broken, or it is a tentative lead.
+- `--log --log-level DEBUG` wrote the password typed into a login form to the
+  log file, since Selenium logs every command it sends. Selenium and urllib3
+  only log warnings now.
+- A YAML spec with a bare date in an example (`example: 2024-01-01`) stopped the
+  whole run with a `TypeError`. Dates are kept as text.
+- A redirect to `https:/host` from an HTTPS page was a confirmed open redirect,
+  but a browser stays on the same site there. It still counts from an HTTP page.
+- `--openapi-methods DELETE` never tested anything, since the JSON body of a
+  `DELETE` operation was not read from the spec. The help and the docs now say
+  which operations are skipped.
+- A Swagger 2 `body` parameter declared on the path, not on the operation, was
+  left out without a word, so its fields were never tested.
+- A regex right after a condition (`if (a) /'/.test(b)`) was read as a division,
+  so a quote in it made the rest of the script count as broken and an XSS in it
+  was missed.
+- The SQLi check sent only about four payloads, without saying so, to a page that
+  changes by itself or when one of its first probes got no answer. Those get the
+  full list now. Only a page that showed no reaction gets the short one.
+- A SQL error caused by a payload was missed on a page that always shows another
+  one, such as a deprecation warning. Only the errors that were there before are
+  passed over now.
+- With more than one public host (a target and a login page or an API server
+  elsewhere), typing the first one confirmed them all. Each is asked for now.
+- `--max-time` counted the time the authorisation prompt waited for an answer.
+- The blind SQLi check submitted each POST form once more with nothing filled in,
+  only to look for its buttons. It reads them from the answer it already has. Its
+  normal response time is now measured without following redirects, like the
+  payloads it is compared with.
+- A second run in the same process logged to the file of the first one, whatever
+  its own `--log-file` said.
+- `--mine` reads at most 25 scripts and now says so when it skips the rest.
+- On an HTTPS target, the crawlers and `--mine` followed links to the same host
+  over plain HTTP, and the static crawler and the browser redirects too, so the
+  `-H` headers and cookies went out in the clear. Links are opened over HTTPS
+  now, and a redirect to HTTP is not followed: the run says so and exits `2`.
+- The static crawler and the login ignored a page's `<base href>`, so they asked
+  for the wrong links and sent forms to the wrong address.
+- A static crawl from `/item?id=1` never tested `id` unless a page linked to it,
+  and exited `0`. The start URL and the pages that redirects lead to are tested
+  now.
+- `--mine` read a relative address in a page or script (`fetch('api/items')`) as
+  if it was on the front page, so on any other page it tested the wrong one. One
+  broken address (`http://[x`) stopped the whole run.
+- `--openapi` tested the path parameters of an operation with a form body without
+  that body, so an API that needs it refused every request and the run exited
+  `0`.
+- A spec file that is not UTF-8 stopped the run with "unexpected error". The run
+  says what is wrong with it now.
+- SQLi and XSS in an OpenAPI path parameter was listed once per payload. It is
+  one finding on the route (`/items/{id}`) now, with the payloads as samples.
+
 ## [0.2.7] - 2026-12-28
 
 More fixes from the review: checks that exited `0` without testing what was

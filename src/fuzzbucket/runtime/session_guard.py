@@ -125,15 +125,15 @@ def is_login_location(target: str | None, login_path: str | None) -> bool:
     return path == lp or (lp != "/" and path.startswith((lp + "/", lp + ".")))
 
 
-def _is_login_form(form: Tag, page_url: str) -> bool:
-    """Whether a form is the one the run logged in with."""
+def _is_login_form(form: Tag, base: str) -> bool:
+    """Whether a form is the one the run logged in with. base is what its action starts from."""
     from ..core.utility import attr
     fields = {attr(el, "name") for el in form.find_all("input")} - {""}
     post_path, post_query, login_fields = _state()["login_form"]
     if login_fields and fields == login_fields:
         return True
     try:
-        action = urljoin(page_url, attr(form, "action"))
+        action = urljoin(base, attr(form, "action"))
     except ValueError:
         return False
     # A register or change-password form can be part of any page, one that
@@ -166,8 +166,9 @@ def looks_logged_out(response: requests.Response) -> bool:
         return True
     if _state()["login_form"] is None:
         return False
-    from ..core.utility import parse_html
-    return any(_is_login_form(form, url) for form in parse_html(body).find_all("form")
+    from ..core.utility import page_base, parse_html
+    soup = parse_html(body)
+    return any(_is_login_form(form, page_base(soup, url)) for form in soup.find_all("form")
                if _PASSWORD_INPUT.search(str(form)))
 
 

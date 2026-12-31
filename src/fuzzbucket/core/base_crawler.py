@@ -219,12 +219,15 @@ class BaseCrawler(ABC):
         record_form(self.forms, form, getattr(self.ctx, "scope", None))
         return form, data
 
-    def form_address(self, action: str, method: str, page_url: str, domain: str) -> str | None:
+    def form_address(self, action: str, method: str, page_url: str, domain: str,
+                     base: str | None = None) -> str | None:
         """
             The address a form is sent to, or None for another host. A POST
             keeps its action's query (/do?act=save), a GET form replaces it.
+            Without an action it goes to the page, whatever its <base> says.
         """
-        target = absolute(page_url, action if action and not action.startswith("javascript:") else "")
+        named = bool(action) and not action.startswith("javascript:")
+        target = absolute(base or page_url, action) if named else absolute(page_url, "")
         if target is None or urlparse(target).netloc != domain:
             return None
         parts = urlparse(target)

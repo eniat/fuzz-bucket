@@ -25,7 +25,7 @@ concurrency:
 
 # Request pacing and resilience. Applied to every request the tool sends
 # (crawl, baseline, probe and fuzz) through the shared throttled adapter.
-# Defaults are a no-op (no spacing) so behaviour is unchanged until set.
+# By default a host gets at most 10 requests per second.
 rate:
   min_interval_seconds: 0.0   # fixed gap between requests per host (--rate-limit)
   max_rps: 10.0               # default cap on requests per second per host (--max-rps 0 = unlimited)

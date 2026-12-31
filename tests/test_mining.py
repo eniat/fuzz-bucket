@@ -1,7 +1,10 @@
 """
     Tests for discovery: param/endpoint mining and DOM-XSS source->sink leads.
 """
+import pytest
+
 from fuzzbucket.core import mining
+from offline import path, scan
 
 # --- param mining ----------------------------------------------------------
 
@@ -96,3 +99,32 @@ def test_asset_helpers_skip_binary_and_scripts():
     assert _is_fuzz_skippable_asset("https://t.example/app.css")
     assert not _is_fuzz_skippable_asset("https://t.example/api/users")
     assert not _is_fuzz_skippable_asset("https://t.example/report")
+
+
+# --- where a relative address on a page points to -----------------------------
+
+def test_mined_addresses_are_relative_to_the_page_they_are_on(monkeypatch, tmp_path):
+    # A script asks from the page that loads it, wherever its own file is
+    pages = {"/shop/": "<script>fetch('api/items?id=1')</script><script src='js/a.js'></script>",
+             "/shop/js/a.js": "axios.get('api/two?id=1')"}
+    res = scan(monkeypatch, tmp_path, lambda r: (200, {}, pages.get(path(r), "")),
+               ["http://t.test/shop/", "-c", "-m", "static", "--mine", "--checks", "traversal-params"])
+    assert {"/shop/api/items", "/shop/api/two"} <= {path(r) for r in res.sent}
+    assert not {path(r) for r in res.sent} & {"/api/items", "/api/two", "/shop/js/api/two"}
+
+
+def test_mining_follows_the_base_of_a_page(monkeypatch, tmp_path):
+    page = ("<base href='/app/'><script>fetch('api?id=1')</script><script src='a.js'></script>"
+            "<script>fetch('http://t.test/full?id=1')</script>")
+    for base, asked in (("/app/", {"/app/a.js", "/app/api", "/full"}), ("http://cdn.test/", {"/full"})):
+        res = scan(monkeypatch, tmp_path / base.strip("/:")[-3:], lambda r, b=base: (200, {}, page.replace("/app/", b)),
+                   ["http://t.test/", "-c", "-m", "static", "--mine", "--checks", "traversal-params"])
+        assert {path(r) for r in res.sent if "thisshouldnotexist" not in path(r)} == {"/", *asked}
+        assert {r.url.split("/")[2] for r in res.sent} == {"t.test"}
+
+
+@pytest.mark.parametrize("broken", ["<script src='http://[x/a.js'></script>", "<script>fetch('http://[x/a?id=1')</script>"])
+def test_a_broken_address_does_not_stop_the_mining(monkeypatch, tmp_path, broken):
+    res = scan(monkeypatch, tmp_path, lambda r: (200, {}, broken + "<script>fetch('/api?id=1')</script>"),
+               ["http://t.test/", "-c", "-m", "static", "--mine", "--checks", "traversal-params"])
+    assert "/api" in {path(r) for r in res.sent}

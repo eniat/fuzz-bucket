@@ -12,6 +12,7 @@ import pytest
 
 from fuzzbucket.core import controller, openapi
 from fuzzbucket.core.cli import build_parser
+from offline import form, run_cli, scan, select
 
 SQL_ERROR = "You have an error in your SQL syntax; check the manual"
 
@@ -79,11 +80,69 @@ def test_opt_in_to_state_changing_methods():
     assert ("POST", "/users") in by
 
 
+def test_a_delete_is_tested_with_the_json_body_it_declares(monkeypatch, tmp_path):
+    spec = _spec("http://127.0.0.1")
+    spec["paths"] = {"/users": {"delete": spec["paths"]["/users"]["post"]}}
+    file = tmp_path / "spec.json"
+    file.write_text(json.dumps(spec))
+    res = scan(monkeypatch, tmp_path / "out", lambda req: (200, {}, "ok"), [
+        "--openapi", str(file), "--openapi-methods", "DELETE", "--checks", "sqli"])
+    assert res.code == 0, res.incomplete
+    assert {r.method for r in res.sent} == {"DELETE"}
+    assert json.loads(res.sent[0].body)["role"] == "user"
+
+
+def test_a_delete_without_a_json_body_is_reported_as_untested(monkeypatch, tmp_path):
+    file = tmp_path / "spec.json"
+    file.write_text(json.dumps(_spec("http://127.0.0.1")))
+    res = scan(monkeypatch, tmp_path / "out", lambda req: (200, {}, "ok"), [
+        "--openapi", str(file), "--openapi-methods", "DELETE", "--checks", "sqli"])
+    assert res.code == 2 and not res.sent
+
+
+def test_swagger2_body_on_the_path_is_used():
+    body = {"name": "b", "in": "body", "schema": {"properties": {"email": {"type": "string"}}}}
+    spec = {"swagger": "2.0", "host": "api.test", "schemes": ["https"],
+            "paths": {"/users": {"parameters": [body], "post": {}}}}
+    [(target, _meta)] = openapi.specs_from_openapi(spec, methods=["POST"])
+    assert target.body_params == ["email"]
+    # the operation's own body wins
+    own = {"name": "b", "in": "body", "schema": {"properties": {"phone": {"type": "string"}}}}
+    spec["paths"]["/users"]["post"] = {"parameters": [own]}
+    [(target, _meta)] = openapi.specs_from_openapi(spec, methods=["POST"])
+    assert target.body_params == ["phone"]
+
+
 def test_json_body_becomes_leaf_params():
     targets = openapi.specs_from_openapi(_spec(), methods=["POST"])
     spec = next(t[0] for t in targets if t[0].method == "POST")
     assert spec.json_body["role"] == "user"
     assert set(spec.body_params) >= {"name", "role", "age", "profile.bio"}
+
+
+def test_a_date_in_a_yaml_spec_can_be_sent(monkeypatch, tmp_path):
+    # YAML reads a bare date as a date, which no JSON body can hold
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("""
+openapi: 3.0.0
+servers: [{url: "http://127.0.0.1"}]
+paths:
+  /book:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              properties:
+                day: {type: string, example: 2024-01-01}
+                at: {type: string, example: 2024-01-01T10:00:00Z}
+                name: {type: string}
+""")
+    res = scan(monkeypatch, tmp_path / "out", lambda req: (200, {}, "booked"), [
+        "--openapi", str(spec), "--openapi-methods", "POST", "--checks", "sqli"])
+    assert res.code == 0, res.incomplete
+    first = json.loads(res.sent[0].body)
+    assert (first["day"], first["at"]) == ("2024-01-01", "2024-01-01T10:00:00Z")
 
 
 def test_path_meta_is_returned_for_injection():
@@ -322,3 +381,51 @@ def test_values_are_written_the_way_the_api_reads_them():
     assert target.headers == {"X-On": "false"}
     assert target.url == "http://t.test/u/a%2Fb%20c%3F/true"
     assert meta["values"] == {"name": "a/b c?", "flag": "true"}
+
+
+def test_a_path_parameter_is_tested_with_the_form_its_operation_needs(monkeypatch, tmp_path):
+    def app(req):
+        if form(req) != {"text": "hi", "tag": "test"}:
+            return 400, {}, "text is required"
+        value = unquote(req.url.split("/items/")[1].split("/")[0])
+        return (500, {}, "sqlite3.OperationalError: x") if select(f"id = '{value}'") is None else (200, {}, "ok")
+
+    fields = {"text": {"type": "string", "example": "hi"}, "tag": {"type": "string"}}
+    file = tmp_path / "spec.json"
+    file.write_text(json.dumps({"openapi": "3.0.0", "paths": {"/items/{id}/comment": {"post": {
+        "parameters": [{"name": "id", "in": "path", "schema": {"type": "integer"}}],
+        "requestBody": {"content": {"application/x-www-form-urlencoded": {
+            "schema": {"type": "object", "properties": fields}}}}}}}}))
+    res = scan(monkeypatch, tmp_path / "out", app, [
+        "--openapi", str(file), "--base-url", "http://127.0.0.1", "--openapi-methods", "POST", "--checks", "sqli"])
+    assert res.code == 1 and "path:id" in {f["param"] for f in res.findings}
+
+
+def test_a_spec_that_is_not_utf8_is_refused_by_name(tmp_path, capsys):
+    file = tmp_path / "spec.yaml"
+    file.write_bytes("openapi: 3.0.0\ninfo: {title: café}\npaths: {/a: {get: {}}}\n".encode("latin-1"))
+    assert run_cli(["--openapi", str(file), "--base-url", "http://127.0.0.1", "--checks", "sqli"]) == 2
+    out = capsys.readouterr().out
+    assert f"{file} is not UTF-8" in " ".join(out.split()) and "unexpected error" not in out
+
+
+def test_a_path_parameter_is_one_finding_however_many_payloads_hit(monkeypatch, tmp_path):
+    # The payload is in the address, which must not make every one a page of its own
+    def app(req):
+        org, user = (unquote(p) for p in req.url.split("/o/")[1].split("/u/"))
+        broken = any(select(f"id = '{v}'") is None for v in (org, user))
+        return (500, {}, "sqlite3.OperationalError: x") if broken else (200, {}, f"<p>{org}</p>")
+
+    params = [{"name": name, "in": "path", "schema": {"type": "integer"}} for name in ("org", "id")]
+    file = tmp_path / "spec.json"
+    file.write_text(json.dumps({"openapi": "3.0.0", "paths": {"/o/{org}/u/{id}": {"get": {"parameters": params}}}}))
+    res = scan(monkeypatch, tmp_path / "out", app, [
+        "--openapi", str(file), "--base-url", "http://127.0.0.1", "--checks", "sqli,xss"])
+    found = {(f["type"], f["param"]): f for f in res.findings}
+    assert len(found) == len(res.findings)
+    assert set(found) == {("sqli_potential", "path:org"), ("sqli_potential", "path:id"), ("xss_param", "path:org")}
+    for f in res.findings:
+        assert f["url"] == "http://127.0.0.1/o/{org}/u/{id}"
+        assert f["count"] > 1 and len(f["payload_samples"]) > 1
+        # The request to repeat still has its payload
+        assert "{" not in f["evidence"]["curl"]

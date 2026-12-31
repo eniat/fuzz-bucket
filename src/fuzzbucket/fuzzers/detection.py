@@ -15,6 +15,8 @@ log = logging.getLogger(__name__)
 
 # What a slash after one of these starts is a regex, not a division
 _BEFORE_REGEX = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%~^<>]|\b(?:return|typeof|case|in|of|delete|void|do|else))\s*$")
+# ...and so is one after the brackets of these: if (a) /b/.test(c)
+_CONTROL = re.compile(r"(?<![\w$.])(?:if|while|for|with)\s*$")
 _REGEX = re.compile(r"/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/")
 _STRING = re.compile(r"""(['"])(?:\\(?:\r\n|[\s\S])|(?!\1)[^\\\r\n])*(\1)?""")
 _COMMENT = re.compile(r"/\*[\s\S]*?(?:\*/|$)|(?://|<!--)[^\r\n]*")
@@ -55,7 +57,24 @@ def _enters_template(c: str, templates: list[int]) -> bool:
     return c == "`"
 
 
-def _literal(script: str, i: int, out: list[str]) -> re.Match[str] | None:
+def _code_before(out: list[str], i: int) -> str:
+    """The last bit of code before this place, enough to tell what comes next."""
+    return "".join(out[max(0, i - 40):i])
+
+
+def _note_bracket(c: str, out: list[str], i: int, control: list[bool]) -> None:
+    """
+        Keep count of the round brackets. control says for each open one whether
+        it belongs to an if, while, for or with. The first entry is the last one
+        that was closed.
+    """
+    if c == "(":
+        control.append(bool(_CONTROL.search(_code_before(out, i))))
+    elif c == ")" and len(control) > 1:
+        control[0] = control.pop()
+
+
+def _literal(script: str, i: int, out: list[str], control: list[bool]) -> re.Match[str] | None:
     """
         The match of the string, comment or regex that starts here, or None
     """
@@ -64,8 +83,10 @@ def _literal(script: str, i: int, out: list[str]) -> re.Match[str] | None:
     if script[i] not in "/<":
         return None
     m = _COMMENT.match(script, i)
-    if m is None and script[i] == "/" and _BEFORE_REGEX.search("".join(out[max(0, i - 40):i])):
-        m = _REGEX.match(script, i)
+    if m is None and script[i] == "/":
+        before = _code_before(out, i)
+        if _BEFORE_REGEX.search(before) or (control[0] and before.rstrip().endswith(")")):
+            m = _REGEX.match(script, i)
     return m
 
 
@@ -83,6 +104,7 @@ def js_code(script: str) -> str:
 
     i, in_template = 0, False
     templates: list[int] = []       # one brace count per ${ that is open
+    control = [False]               # see _note_bracket
     while i < len(script):
         if in_template:
             end, in_template = _template_text(script, i, templates)
@@ -90,7 +112,7 @@ def js_code(script: str) -> str:
             i = end
             continue
 
-        m = _literal(script, i, out)
+        m = _literal(script, i, out, control)
         if m and m.re is _STRING and not m.group(2):
             # A line break in a string is a syntax error, so none of it runs
             blank(0, len(script))
@@ -100,6 +122,7 @@ def js_code(script: str) -> str:
             i = max(m.end(), i + 1)
             continue
 
+        _note_bracket(script[i], out, i, control)
         in_template = _enters_template(script[i], templates)
         if in_template:
             blank(i, i + 1)
@@ -207,14 +230,16 @@ def detect_xss(body: str | None, token: str | None) -> tuple[bool, str | None]:
     return False, None
 
 
-def detect_sql_error(body: str | None) -> tuple[bool, str | None]:
+def detect_sql_error(body: str | None, baseline: str | None = None) -> tuple[bool, str | None]:
     """
-        Detects SQL errors which highlights potential vulnerabilities
+        Detects SQL errors which highlights potential vulnerabilities. One that
+        the baseline shows too was not caused by the payload, so it is passed
+        over for the next.
     """
-    lower = (body or "").lower()
+    lower, always = (body or "").lower(), (baseline or "").lower()
 
     for err in get_cfg()["sqli"]["error_signatures"]:
-        if err in lower:
+        if err in lower and err not in always:
             log.debug("SQL error signature matched: %s", err)
             return True, err
 

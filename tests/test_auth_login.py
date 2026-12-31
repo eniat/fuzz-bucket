@@ -232,3 +232,16 @@ def test_right_password_on_a_redirecting_login_finds_the_bug(app, tmp_path):
 def test_run_without_auth_does_not_see_the_page(app, tmp_path):
     findings, _code = _run(tmp_path, [f"{app}/secure?q=1", "--checks", "xss"])
     assert not [f for f in findings if f["type"].startswith("xss")]
+
+
+def test_the_login_goes_where_the_base_of_the_page_says(monkeypatch):
+    from offline import install, path
+    page = ("<base href='/app/'><form method='post' action='login'><input name='user'>"
+            "<input type='password' name='pass'></form>")
+
+    def app(req):
+        if req.method == "POST":
+            return (302, {"Location": "/home"}, "") if path(req) == "/app/login" else (404, {}, "")
+        return 200, {}, page if path(req) == "/login" else "<p>hello</p>"
+    install(monkeypatch, app)
+    assert auth.login(requests.Session(), "http://t.test/", "bob", "x", "/login")

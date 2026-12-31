@@ -57,8 +57,10 @@ class InjSQLFuzzer(ResponseSQLiFuzzer):
         base_text, base_status = meta.get("base_text") or "", meta.get("base_status")
         fresh_text, fresh_status = self._fresh_baseline(meta)
         if signal == "error":
-            is_err, _ = self.ctx.dete.detect_sql_error(fresh_text or "")
-            same = is_err or (fresh_status >= 500 and fresh_status != base_status)
+            # An error of its own only explains this one when it is the same
+            errs, _ = self.ctx.dete.detect_sql_error(fresh_text, base_text)
+            is_new, _ = self.ctx.dete.detect_sql_error(body, f"{base_text}\n{fresh_text}")
+            same = (errs and not is_new) or (fresh_status >= 500 and fresh_status != base_status)
         else:
             same = fresh_status != base_status or self.ctx.dete.detect_sqli_diff(base_text, fresh_text or "", payload=None)
         if same:

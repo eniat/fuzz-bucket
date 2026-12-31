@@ -9,8 +9,9 @@ import requests
 from bs4 import BeautifulSoup, Tag
 
 from ..core.base_crawler import BaseCrawler, Control, EndpointsMap, absolute
-from ..core.utility import attr, get_cfg, parse_html
+from ..core.utility import attr, get_cfg, page_base, parse_html
 from ..runtime import runstate, session_guard
+from ..runtime.redirects import keep_https, redirect_allowed, to_http
 from ..runtime.sessions import note_form_page
 from ..runtime.throttle import SEND_ERRORS, note_unanswered
 
@@ -47,6 +48,12 @@ class StaticCrawler(BaseCrawler):
             next_url = urljoin(response.url or current_url, location)
             if urlparse(next_url).netloc.lower() != origin.lower() or not self.in_scope(next_url):
                 return response
+            if to_http(current_url, next_url):
+                runstate.problem("a page on https redirects to http, which would send the session in the clear, "
+                                 "so it was not crawled")
+                return response
+            if not redirect_allowed(current_url, next_url):
+                return response
 
             if response.status_code == 303 or (response.status_code in (301, 302) and current_method == "POST"):
                 current_method = "GET"
@@ -62,6 +69,7 @@ class StaticCrawler(BaseCrawler):
             and queue the same-domain, in-scope links that have not been seen.
             A script or an image has no links, so it is not worth a page.
         """
+        base = page_base(soup, current_url)
         for a in soup.find_all('a', href=True):
             href = attr(a, 'href')
             if href.startswith('#/'):
@@ -73,15 +81,16 @@ class StaticCrawler(BaseCrawler):
 
             # Links to other hosts are not endpoints of this target, so their
             # paths are never fuzzed here
-            abs_url = absolute(current_url, href)
+            abs_url = absolute(base, href)
             if abs_url is None or urlparse(abs_url).netloc != domain:
                 continue
+            abs_url = keep_https(current_url, abs_url)
             if abs_url not in visited and self.in_scope(abs_url):
                 visited.add(abs_url)
                 queue.append(abs_url)
 
             # Record endpoint and any query parameters
-            parsed = urlparse(urljoin(current_url, href))
+            parsed = urlparse(urljoin(base, href))
             endpoint_path = parsed.path or "/"
             # A #section is the same page, a #/route is one of its own
             if parsed.fragment.startswith("/"):
@@ -95,7 +104,7 @@ class StaticCrawler(BaseCrawler):
             if src.startswith('javascript:') or src.startswith('data:'):
                 continue
 
-            abs_src = absolute(current_url, src)
+            abs_src = absolute(base, src)
 
             if abs_src is None or urlparse(abs_src).netloc != domain:
                 continue
@@ -179,16 +188,19 @@ class StaticCrawler(BaseCrawler):
             queue.append(res.url)
             self.note_endpoint(endpoints_map, landed.path or "/", landed.query)
 
-        for found in parse_html(res.text).find_all("form"):
-            self._read_form(found, res.url, domain)
+        soup = parse_html(res.text)
+        for found in soup.find_all("form"):
+            self._read_form(found, res.url, domain, page_base(soup, res.url))
 
-    def _read_form(self, form: Tag, page_url: str, domain: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    def _read_form(self, form: Tag, page_url: str, domain: str,
+                   base: str | None = None) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """
             Record a form of a page. Returns (form, data a browser would send),
-            or None for one that goes to another host.
+            or None for one that goes to another host. base is what its action
+            starts from, when that is not the page.
         """
         method = (attr(form, "method") or "GET").upper()
-        url = self.form_address(attr(form, "action"), method, page_url, domain)
+        url = self.form_address(attr(form, "action"), method, page_url, domain, base)
         if url is None:
             return None
         note_form_page(url, page_url)
@@ -260,6 +272,10 @@ class StaticCrawler(BaseCrawler):
             log.warning("HTTP login failed")
             runstate.problem("the crawler could not log in, so pages behind the login were not crawled")
 
+        # Nothing has to link to it, and its answer need not be a page to read
+        start = urlparse(start_url)
+        self.note_endpoint(endpoints_map, start.path or "/", start.query)
+
         queue = [start_url]
         visited = {start_url}
         relogin_tried: set = set()
@@ -278,13 +294,15 @@ class StaticCrawler(BaseCrawler):
             # Resolve links and form actions against the FINAL url after any
             # redirect, so a form is not mis-recorded under the requested path.
             page_url = response.url or url
+            here = urlparse(page_url)
+            self.note_endpoint(endpoints_map, here.path or "/", here.query)
             soup = parse_html(response.text)
             self._collect_links(soup, page_url, domain, endpoints_map, visited, queue)
 
             # Record the forms, and submit the harmless ones to see what is
             # behind them
             for form in soup.find_all('form'):
-                found = self._read_form(form, page_url, domain)
+                found = self._read_form(form, page_url, domain, page_base(soup, page_url))
                 if found is None:
                     continue
                 form_info, data = found

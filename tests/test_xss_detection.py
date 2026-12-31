@@ -128,6 +128,8 @@ SET = f"window.__XSS_CANARY__='{TOKEN}'"
     f"<script>var q = `{SET}`;</script>",
     f"<script>var q = `a ${{b + '{SET.replace(chr(39), chr(34))}'}} c`;</script>",
     f"<script>var r = /['\"]/; var q = \"{SET}\";</script>",                # nor does one in a regex
+    f"<script>if (a) /['\"]/.test(b); var q = \"{SET}\";</script>",
+    f"<script>if (a) /{SET}/.test(b);</script>",
     f"<script>var q = '\n{SET};//';</script>",                              # broken, so nothing runs
     f'<script type="application/json">{{"q": {TOKEN}}}</script>',
     f"<!-- <script>{SET}</script> -->",
@@ -145,6 +147,11 @@ def test_a_canary_that_cannot_run_is_not_xss(body):
     (f"<script>var q = `a`;{SET};//`;</script>", "script_ctx"),
     (f"<script>var q = `a ${{{SET}}} b`;</script>", "script_ctx"),
     (f"<script>var q = 8 / 2; {SET}; var r = 1 / 2;</script>", "script_ctx"),
+    (f"<script>if (a) /'/.test(b); {SET};</script>", "script_ctx"),       # a regex after a condition
+    (f"<script>while (f(a) && (b)) /* it */ /\"/.exec(c); {SET};</script>", "script_ctx"),
+    (f"<script>q = `${{(() => {{ if (a) /'/.test(b) }})()}}`; {SET};</script>", "script_ctx"),
+    (f"<script>x = (a + b) / 2; {SET}; y = f(a) / 2;</script>", "script_ctx"),
+    (f"<script>x = o.if(a) / 2; {SET}; y = 1 / 2;</script>", "script_ctx"),
     (f'<script type="module">{SET}</script>', "script_ctx"),
     (f'<iframe src="javascript:{SET}"></iframe>', "attr_ctx"),
     (f'<body onload="track(\'\');{SET};(\'\')">', "attr_ctx"),

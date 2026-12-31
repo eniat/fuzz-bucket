@@ -122,11 +122,12 @@ class ResponseSQLiFuzzer(SQLiFuzzer):
             # so a wrong "not reactive" verdict can no longer guarantee a miss.
             verdict = self.ctx.prob.reactivity_verdict(self.session, url, method, fields, fuzz_targets,
                                                        dete=self.ctx.dete, headers=self.headers, values=vals)
-            targ["reactive"] = bool(verdict.get("reactive"))
+            # When the gate could not tell, a short list would hide a miss
+            targ["full_list"] = any(verdict.get(k) for k in ("reactive", "dynamic", "failed"))
             self.targets.append(targ)
 
-        log.info("[%s] prepared %d targets (%d reactive)", self.name, len(self.targets),
-                 sum(1 for t in self.targets if t["reactive"]))
+        log.info("[%s] prepared %d targets (%d with the full list)", self.name, len(self.targets),
+                 sum(1 for t in self.targets if t["full_list"]))
 
     def run(self, ctx: Found = None) -> list[Finding]:
         """
@@ -148,9 +149,9 @@ class ResponseSQLiFuzzer(SQLiFuzzer):
     def _build_batch(self, targ: dict[str, Any]) -> list[Request]:
         url, method, vals = targ["url"], targ["method"], targ["values"]
 
-        # Reactive target gets the full list; an unconfirmed one gets the
-        # cheap probe set rather than being skipped outright.
-        payloads = self.payloads if targ["reactive"] else self.reduced_payloads(self.payloads)
+        # A target that showed no reaction gets the cheap probe set rather than
+        # being skipped outright, any other the full list.
+        payloads = self.payloads if targ["full_list"] else self.reduced_payloads(self.payloads)
 
         batch: list = []
         for raw in dict.fromkeys(payloads):
@@ -226,9 +227,7 @@ class ResponseSQLiFuzzer(SQLiFuzzer):
         base_status = meta.get("base_status", 0)
 
         # Check for SQL Error, unless the page always shows it
-        is_err, indicator = self.ctx.dete.detect_sql_error(body)
-        if is_err and indicator and indicator.lower() in base_text.lower():
-            is_err = False
+        is_err, indicator = self.ctx.dete.detect_sql_error(body, base_text)
 
         # A client error (4xx) with no SQL error text is never a SQLi hit
         # (e.g. a WAF 403), so do not let the content diff flag it either.

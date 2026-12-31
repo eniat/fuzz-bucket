@@ -48,10 +48,7 @@ def _sqli_signal(ctx: AppContext, response: requests.Response, body: str, payloa
         ((finding type, indicator) or None, the signal that still needs a check)
     """
     status_c = getattr(response, "status_code", 0)
-    is_err, indicator = ctx.dete.detect_sql_error(body)
-    # The page shows that error without a payload too: not caused by it
-    if is_err and ctx.dete.detect_sql_error(base_text or "")[0]:
-        is_err = False
+    is_err, indicator = ctx.dete.detect_sql_error(body, base_text)
     if is_err:
         return ("sqli_potential", indicator or "sql_error"), None
     # A 4xx without a SQL error (validation / WAF) is not SQLi

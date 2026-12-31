@@ -39,7 +39,7 @@ def select(where, rows=8):
         db.execute("create table items (id int, name text)")
         db.executemany("insert into items values (?, ?)", [(1, f"item {n}") for n in range(rows)])
         return [name for name, in db.execute(f"select name from items where {where}")]
-    except sqlite3.Error:
+    except (sqlite3.Error, sqlite3.Warning):    # Python 3.10 has a Warning for a second statement
         return None
     finally:
         db.close()

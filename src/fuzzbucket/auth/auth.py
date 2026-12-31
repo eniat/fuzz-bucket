@@ -9,7 +9,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 from bs4 import BeautifulSoup, Tag
 
-from ..core.utility import attr, get_cfg, parse_html
+from ..core.utility import attr, get_cfg, page_base, parse_html
 from ..runtime import runstate, session_guard
 from ..runtime.browser import BROWSER_ERRORS, open_page
 from ..runtime.redirects import origin, redirect_allowed
@@ -56,8 +56,7 @@ def _form_targets(soup: BeautifulSoup, form: Tag | None, page_url: str) -> list[
     """
     if form is None:
         return [page_url]
-    base_tag = soup.find("base", href=True)
-    base = urljoin(page_url, attr(base_tag, "href") if base_tag else "")
+    base = page_base(soup, page_url)
     actions = [attr(form, "action")]
     actions += [attr(el, "formaction") for el in form.find_all(["button", "input"], formaction=True)]
     return [page_url, *(urljoin(base, a) for a in actions if a and not a.startswith("javascript:"))]
@@ -399,10 +398,11 @@ def login(session: requests.Session, base_url: str, username: str, password: str
         _drop_replaced_cookies(session)
 
         # pick the login form on the page, if not post to loginURL
-        form = _pick_login_form(parse_html(res.text), sel["username_field"])
+        soup = parse_html(res.text)
+        form = _pick_login_form(soup, sel["username_field"])
         action = attr(form, "action") if form else ""
         # Relative to where the page was really served from
-        post_url = urljoin(res.url, action) if action and not action.startswith("javascript:") else login_url
+        post_url = urljoin(page_base(soup, res.url), action) if action and not action.startswith("javascript:") else login_url
 
         # The page chooses the action, so it could name any host
         if not _may_receive_credentials(post_url, login_url, base_url):

@@ -10,9 +10,11 @@ import requests
 
 from ...runtime import runstate, sessions, throttle
 from ...runtime.context import AppContext
+from ...runtime.redirects import keep_https
 from .. import mining
 from ..reporting import Finding
 from ..run_options import Options
+from ..utility import page_base, parse_html
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +58,7 @@ class _Mine:
 
     def __init__(self, app_ctx: AppContext, session: requests.Session, base: str) -> None:
         self.scope = app_ctx.scope
+        self.say = app_ctx.util.status
         self.timeout = app_ctx.cfg["http"]["timeout_get_seconds"]
         self.session = session
         self.base = base
@@ -70,28 +73,36 @@ class _Mine:
         return urlparse(url).netloc.lower() == urlparse(self.base).netloc.lower() and self.scope.allows_url(url)
 
     def pages(self, endpoints: list[dict[str, Any]]) -> list[str]:
-        """The pages of the crawl worth reading, the start page always first"""
+        """
+            The pages of the crawl worth reading, the start page always first.
+            The scripts come last: most are read with the page that loads them,
+            which is what tells where their relative addresses go.
+        """
         # Endpoint URLs may be site-relative
         urls = dict.fromkeys(urljoin(self.base, ep["url"]) for ep in endpoints if ep.get("url"))
         # Images, fonts and styles yield nothing to mine
         pages = [u for u in urls if not _is_binary_asset(u) and self.in_reach(u)]
         if self.base not in pages and self.scope.allows_url(self.base):
             pages.insert(0, self.base)
-        return pages
+        return sorted(pages, key=_is_fuzz_skippable_asset)
 
-    def _fetch(self, url: str) -> str:
+    def _fetch(self, url: str) -> tuple[str, str]:
+        """(text, the address it came from in the end)"""
         try:
-            return self.session.get(url, timeout=self.timeout, allow_redirects=True).text or ""
+            res = self.session.get(url, timeout=self.timeout, allow_redirects=True)
+            return res.text or "", res.url or url
         except throttle.SEND_ERRORS:
             log.debug("mining fetch failed: %s", url, exc_info=True)
-            return ""
+            return "", url
 
-    def _note(self, text: str, url: str, page: str) -> None:
+    def _note(self, text: str, url: str, page: str, start: str) -> None:
         """
-            Record what a page, or a script the page loads, mentions
+            Record what a page, or a script the page loads, mentions. start is
+            what a relative address in it starts from: the page, also for a
+            script, wherever its own file is.
         """
         params = mining.mine_params(text, links=False)
-        found = mining.mine_endpoints(text, base=self.base)
+        found = mining.mine_endpoints(text, base=start, host=urlparse(self.base).netloc.lower())
         self.page_params.setdefault(page, set()).update(params)
         for u in found:
             self.ep_params.setdefault(u.split("?", 1)[0], set()).update(params)
@@ -102,21 +113,26 @@ class _Mine:
         """
             Fetch one page and the scripts of this host it loads
         """
-        html = self._fetch(url)
+        if url in self.scripts:
+            return
+        html, landed = self._fetch(url)
         if not html:
             return
         page = url.split("?", 1)[0]
-        self._note(html, url, page)
+        start = keep_https(landed, page_base(parse_html(html), landed))
+        self._note(html, url, page, start)
         for m in _SCRIPT_SRC.finditer(html):
-            js_url = urljoin(url, m.group(1))
-            if js_url in self.scripts or not self.in_reach(js_url):
+            js_url = mining.resolve(start, m.group(1))
+            if js_url is None or js_url in self.scripts or not self.in_reach(js_url):
                 continue
             if len(self.scripts) >= self.MAX_SCRIPTS:
+                if runstate.once("mine-scripts"):
+                    self.say(f"[!] Mining read the first {self.MAX_SCRIPTS} scripts of the site and skipped the rest")
                 break
             self.scripts.add(js_url)
-            js = self._fetch(js_url)
+            js, _ = self._fetch(js_url)
             if js:
-                self._note(js, js_url, page)
+                self._note(js, js_url, page, start)
 
     def attach_params(self, endpoints: list[dict[str, Any]], cap: int) -> int:
         """

@@ -3,6 +3,8 @@
 """
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import requests
 
@@ -59,6 +61,21 @@ def set_budget(max_requests: int = 0, max_seconds: float = 0.0) -> Budget | None
     cur = engine.current()
     cur.budget = Budget(max_requests, max_seconds) if (max_requests or max_seconds) else None
     return cur.budget
+
+
+@contextmanager
+def clock_stopped() -> Iterator[None]:
+    """
+        The time spent in here does not count towards --max-time (a prompt the
+        operator has yet to answer)
+    """
+    asked = time.monotonic()
+    try:
+        yield
+    finally:
+        cap = budget()
+        if cap is not None:
+            cap.start += time.monotonic() - asked
 
 
 def budget() -> Budget | None:

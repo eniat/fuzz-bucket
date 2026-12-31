@@ -57,6 +57,51 @@ def test_log_to_a_file_works(monkeypatch, tmp_path):
             handler.close()
 
 
+def test_the_debug_log_does_not_hold_what_is_typed_into_the_browser(monkeypatch, tmp_path):
+    remote = pytest.importorskip("selenium.webdriver.remote.remote_connection")
+    root = logging.getLogger()
+    before, level = list(root.handlers), root.level
+    monkeypatch.setattr(root, "_uf_configured", False, raising=False)
+    monkeypatch.setattr(remote.RemoteConnection, "_request", lambda *a, **kw: {})
+    log = tmp_path / "run.log"
+    try:
+        logging_setup.setup_logging(level="DEBUG", log_file=str(log), to_console=False)
+        # What the browser login does: Selenium logs each command with its text
+        remote.RemoteConnection("http://127.0.0.1:1").execute(
+            "sendKeysToElement", {"sessionId": "s", "id": "e", "text": "S3CRET", "value": list("S3CRET")})
+        logging.getLogger("urllib3.connectionpool").debug("GET /?token=S3CRET")
+        logging.getLogger("fuzzbucket").debug("hello")
+        assert "S3CRET" not in log.read_text() and "hello" in log.read_text()
+    finally:
+        root.setLevel(level)
+        for handler in [h for h in root.handlers if h not in before]:
+            root.removeHandler(handler)
+            handler.close()
+
+
+def test_each_run_logs_to_its_own_file(monkeypatch, tmp_path):
+    def run(name, *extra):
+        scan(monkeypatch, tmp_path / name, lambda req: (200, {}, "ok"), [
+            f"http://t.test/{name}?x=1", "--checks", "xss", *extra])
+
+    first, second = tmp_path / "1.log", tmp_path / "2.log"
+    before = list(logging.getLogger().handlers)
+    run("one", "--log", "--log-file", str(first))
+    text = first.read_text()
+    run("two", "--log", "--log-file", str(second))
+    run("three")
+    assert "t.test/one" in text and first.read_text() == text
+    assert "t.test/two" in second.read_text() and "t.test/three" not in second.read_text()
+    assert logging.getLogger().handlers == before
+
+
+def test_mining_says_when_it_skips_scripts(monkeypatch, tmp_path, capsys):
+    page = "".join(f'<script src="/{n}.js"></script>' for n in range(30))
+    scan(monkeypatch, tmp_path, lambda req: (200, {}, "" if ".js" in req.url else page), [
+        "http://t.test/", "-c", "-m", "static", "--mine", "--checks", "xss"])
+    assert capsys.readouterr().out.count("first 25 scripts") == 1
+
+
 def test_a_lost_session_and_the_password_end_with_the_run():
     with engine.activate():
         engine.current().session.update({"enabled": True, "password": "PW", "dead": True})

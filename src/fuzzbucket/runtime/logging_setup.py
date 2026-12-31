@@ -10,6 +10,10 @@ from .private import open_private
 
 cfg = get_cfg()
 
+# At DEBUG these log every command and request whole: the password typed into a
+# login form, and tokens in a URL
+_CHATTY_LIBRARIES = ("selenium", "urllib3")
+
 
 class JsonFormatter(logging.Formatter):
     """
@@ -46,18 +50,32 @@ class _PrivateRotating(RotatingFileHandler):
         return open_private(self.baseFilename, self.mode, encoding=self.encoding)
 
 
+def close_logging() -> None:
+    """
+        Take the handlers of setup_logging off again, so the next run in this
+        process logs to its own file, or not at all
+    """
+    root = logging.getLogger()
+    for handler in getattr(root, "_uf_handlers", []):
+        root.removeHandler(handler)
+        handler.close()
+    root._uf_handlers = []          # type: ignore[attr-defined]
+    root._uf_configured = False     # type: ignore[attr-defined]
+
+
 def setup_logging(level: str = "INFO", log_file: str = "fuzzbucket.log", to_console: bool = True,
                   json_mode: bool = False, max_bytes: int = 0, back_up_count: int = 1) -> None:
     """
         To configure the logging for the fuzzer
     """
 
-    root = logging.getLogger()
-
     # Prevents duplicate handlers
-    if getattr(root, "_uf_configured", False):
-        return
+    close_logging()
+    root = logging.getLogger()
+    handlers: list[logging.Handler] = []
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
+    for name in _CHATTY_LIBRARIES:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     datefmt = cfg["logging"]["date_format"]
     formatter = (JsonFormatter(datefmt=datefmt) if json_mode
@@ -69,13 +87,16 @@ def setup_logging(level: str = "INFO", log_file: str = "fuzzbucket.log", to_cons
                        if max_bytes else _PrivateFile(log_file, encoding="utf-8"))
         file_handler.setFormatter(formatter)
         file_handler.setLevel(root.level)
-        root.addHandler(file_handler)
+        handlers.append(file_handler)
 
     if to_console:
         console_handler = logging.StreamHandler()
         console_handler.setFormatter(formatter if json_mode
                                      else PlainFormatter(fmt=cfg["logging"]["format"], datefmt=datefmt))
         console_handler.setLevel(root.level)
-        root.addHandler(console_handler)
+        handlers.append(console_handler)
 
+    for handler in handlers:
+        root.addHandler(handler)
+    root._uf_handlers = handlers    # type: ignore[attr-defined]
     root._uf_configured = True      # type: ignore[attr-defined]

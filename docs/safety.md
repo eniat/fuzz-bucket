@@ -17,8 +17,11 @@
   - The one exception is what traversal payloads are for: the directory they start from must be in scope, but `../../etc/passwd` climbs out of a `--scope` path on that same host.
 - **`--exclude REGEX`** is an extra denylist on top of the built-in one (repeatable).
 - **`--allow REGEX`** re-permits something the denylist blocks (e.g. a delete endpoint you are authorised to test). It cannot widen `--scope`, so a URL outside the allowlist stays out even if `--allow` matches it.
+  - It is matched against the path, so `--allow shop` does not lift the denylist for all of `shop.example.com`. A whole address (`https://target\.tld/account/delete`) works too.
+  - A match in the query only counts when the query is what is blocked: `--allow action=delete` lets in `/index.php?action=delete`, and `--allow /reset-demo` does not let in `/delete?next=/reset-demo`.
 - **An invalid regex** in any of these stops the run before any request is sent (exit `2`).
 - **Redirects** are held to the same rules. A request follows one only while it stays on the same host and port (plain `http` to `https` on the default ports is fine, never the reverse) and inside `--scope`/`--exclude`/the denylist, otherwise it stops at the 3xx.
+- **HTTPS stays HTTPS.** On an `https` target, the crawlers and `--mine` open a link to the same host over plain `http` as `https`, and the browser is kept off `http` on that host, so the `-H` headers and cookies are not sent in the clear. A page that redirects to `http` is left out, and the run says so and exits `2`.
 
 The browser gets the same rules through a local proxy, with some limits over HTTPS. See [The browser](browser.md).
 
@@ -33,7 +36,7 @@ The browser gets the same rules through a local proxy, with some limits over HTT
 
 ## Authorisation prompt
 
-- The first time a run targets a public host it asks you to confirm the host is in scope.
+- The first time a run targets a public host it asks you to confirm the host is in scope. With more than one (a login page or a spec elsewhere), it asks for each.
 - Loopback, private and `.local`/`.test`/`.internal` lab hosts are taken as authorised and never prompt.
 - With `-r`, the host in the file is the one confirmed and tested, even if you give another URL next to it.
 - A public server that an OpenAPI spec names is confirmed the same way once the spec is read.

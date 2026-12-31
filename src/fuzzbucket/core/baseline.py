@@ -123,59 +123,24 @@ def sqli_baseline(session: requests.Session, endpoint: str, method: str, fields:
         no_baseline(method, endpoint)
         return "",0
 
-def get_blind_baseline(session: requests.Session, endpoint: str, method: str, fields: Sequence[str], probes: int, headers: dict | None = None, values: dict[str, Any] | None = None, target: str | None = None) -> float:
+def get_blind_baseline(session: requests.Session, endpoint: str, method: str, fields: Sequence[str], probes: int, headers: dict | None = None, values: dict[str, Any] | None = None, target: str | None = None, page: str = "") -> float:
     """
-        Get time baseline for blind SQLi timing
+        Get time baseline for blind SQLi timing. page is what the endpoint
+        answered before, for the submit buttons in it. Sent the way the payloads
+        are, redirects included, so the two times can be compared.
     """
     try:
         elapses = []
+        sent = auto_submits(page, baseline_values(fields, values, target))
+        args = {"headers": headers, "timeout": cfg["sqli"]["timeout_blind"]}
+        redirects = cfg["http"]["redirects"]
 
-        if method == "POST":
-            res = session.post(
-                endpoint,
-                headers=headers,
-                timeout=cfg["sqli"]["timeout_blind"],
-                allow_redirects=cfg["http"]["redirects"]["baseline_post"]
-            )
-
-            html = res.text or ""
-
-            base_data = baseline_values(fields, values, target)
-            base_data = auto_submits(html, base_data)
-
-            for _ in range(max(1, int(probes))):
-                res = session.post(
-                    endpoint,
-                    data=base_data,
-                    headers=headers,
-                    timeout=cfg["sqli"]["timeout_blind"],
-                    allow_redirects=cfg["http"]["redirects"]["baseline_post"]
-                )
-                elapses.append(net_elapsed_ms(res))
-
-
-        else:
-            res = session.get(
-                endpoint,
-                headers=headers,
-                timeout=cfg["sqli"]["timeout_blind"],
-                allow_redirects=cfg["http"]["redirects"]["baseline_get"]
-            )
-
-            html = res.text or ""
-
-            params = baseline_values(fields, values, target)
-            params = auto_submits(html, params)
-
-            for _ in range(max(1, int(probes))):
-                res = session.get(
-                    endpoint,
-                    params=params,
-                    headers=headers,
-                    timeout=cfg["sqli"]["timeout_blind"],
-                    allow_redirects=cfg["http"]["redirects"]["baseline_get"]
-                )
-                elapses.append(net_elapsed_ms(res))
+        for _ in range(max(1, int(probes))):
+            if method == "POST":
+                res = session.post(endpoint, data=sent, allow_redirects=redirects["fuzz_post"], **args)
+            else:
+                res = session.get(endpoint, params=sent, allow_redirects=redirects["fuzz_get"], **args)
+            elapses.append(net_elapsed_ms(res))
 
         if not elapses:
             return 0.0

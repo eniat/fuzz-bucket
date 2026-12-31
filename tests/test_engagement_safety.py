@@ -124,7 +124,10 @@ def test_safe_means_no_post_at_all(app, tmp_path):
 def test_scope_confines_crawl_and_traversal(app, tmp_path):
     _data, _code, log = _run(tmp_path, [f"{app}/about/team", "-c", "-m", "static",
                                         "--checks", "traversal", "--scope", "/about"])
-    assert log and all(r[1].startswith("/about") for r in log), sorted({r[1] for r in log})
+    # A payload may climb out of the directory with ../, which is what it is for
+    climbed = {"/etc/passwd", "/boot.ini"}
+    assert log and {r[1] for r in log if not r[1].startswith("/about")} <= climbed, sorted({r[1] for r in log})
+    assert "/about/team" in {r[1] for r in log}
 
 
 @pytest.mark.parametrize("flag", ["--scope", "--exclude", "--allow"])

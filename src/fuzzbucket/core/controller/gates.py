@@ -7,7 +7,7 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING
 
-from ...runtime import runstate
+from ...runtime import budget, runstate
 from ...runtime.context import AppContext
 from .. import targeting
 from ..run_options import Options
@@ -48,11 +48,21 @@ def fields_allowed(app_ctx: AppContext, spec: RequestSpec) -> bool:
 
 def confirm_authorisation(app_ctx: AppContext, args: Options) -> bool:
     """
-        True if the run may proceed. A public target needs one confirmation
+        True if the run may proceed. Each public host needs one confirmation
         that it is in scope; --yes gives it up front. With no terminal to ask
         at and no --yes, the run is refused (exit 2) rather than left hanging.
     """
     return confirm_hosts(app_ctx, args, hosts_needing_authorisation(args))
+
+
+def _typed(host: str) -> bool:
+    """Whether the operator types this host name when asked to."""
+    try:
+        with budget.clock_stopped():
+            answer = input(f"    Type the hostname to confirm authorisation ({host}), or anything else to abort: ")
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return answer.strip().lower() == host.lower()
 
 
 def confirm_hosts(app_ctx: AppContext, args: Options, hosts: list[str]) -> bool:
@@ -69,11 +79,7 @@ def confirm_hosts(app_ctx: AppContext, args: Options, hosts: list[str]) -> bool:
                            "you are authorised to test this target.")
         runstate.problem(f"authorisation for {line} was not confirmed (pass --yes for an unattended run)")
         return False
-    try:
-        answer = input(f"    Type the hostname to confirm authorisation ({hosts[0]}), or anything else to abort: ")
-    except (EOFError, KeyboardInterrupt):
-        answer = ""
-    if answer.strip().lower() == hosts[0].lower():
+    if all(_typed(host) for host in hosts):
         return True
     app_ctx.util.status(f"[!] Not confirmed, aborting. No attack traffic was sent to {line}.")
     runstate.problem(f"authorisation for {line} was not confirmed")

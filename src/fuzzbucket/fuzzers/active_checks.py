@@ -206,15 +206,22 @@ _BODY_REDIRECT = re.compile(
     + r"|\blocation\.(?:replace|assign)\(\s*['\"`]" + _TO_SENTINEL, re.I)
 
 
-def _redirect_host(location: str) -> str:
+def _redirect_host(location: str, page: str) -> str:
+    """
+        The host a browser on this page would go to, "" for the page's own
+    """
     if not location:
         return ""
     loc = location.strip()
-    # Protocol-relative //host/... and scheme-relative https:/host handled by
-    # normalising to something urlparse can read.
+    scheme = urlparse(page).scheme.lower()
+    # Protocol-relative //host/... and https:/host handled by normalising to
+    # something urlparse can read.
     if loc.startswith("//"):
         parsed = urlparse("http:" + loc)
-    elif re.match(r"(?i)^https?:/[^/]", loc):
+    elif one_slash := re.match(r"(?i)(https?):/[^/]", loc):
+        # Under the page's own scheme a browser reads one slash as a path
+        if one_slash[1].lower() == scheme:
+            return ""
         parsed = urlparse(loc.replace(":/", "://", 1))
     else:
         parsed = urlparse(loc)
@@ -241,7 +248,8 @@ def detect_open_redirect(point: InjectionPoint, rng: random.Random | None = None
         status = getattr(resp, "status_code", 0) or 0
         headers = getattr(resp, "headers", {}) or {}
         loc = headers.get("Location") or headers.get("location") or ""
-        if loc and 300 <= status < 400 and _REDIRECT_SENTINEL in _redirect_host(loc):
+        page = getattr(resp, "url", None) or point.url
+        if loc and 300 <= status < 400 and _REDIRECT_SENTINEL in _redirect_host(loc, page):
             return _finding("open_redirect", point, t,
                             "location_header -> %s" % loc[:120], resp, "confirmed",
                             extra={"location": loc, "status": status})

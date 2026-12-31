@@ -21,6 +21,21 @@ def origin(url: str | None) -> tuple[str, str, int | None]:
     return scheme, (parts.hostname or "").lower(), parts.port or {"http": 80, "https": 443}.get(scheme)
 
 
+def to_http(source_url: str, target_url: str) -> bool:
+    """Whether going from one address to the other leaves https for plain http."""
+    return urlparse(source_url).scheme == "https" and urlparse(target_url).scheme == "http"
+
+
+def keep_https(page_url: str, link: str) -> str:
+    """
+        A link of an https page to its own host over http, as https: the page
+        is the same one, but the session would go out in the clear.
+    """
+    if to_http(page_url, link) and urlparse(link).netloc.lower() == urlparse(page_url).netloc.lower():
+        return "https" + link[len("http"):]
+    return link
+
+
 def scope_redirect_guard(scope: "Scope | None") -> Guard:
     """
         Redirect policy for a run: a hop is followed only if it stays on the

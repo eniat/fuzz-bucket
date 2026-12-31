@@ -10,11 +10,12 @@
     number, or a "no such item" page. So before one is reported, the same
     parameter is sent a control value that contains no SQL at all (letters only:
     no quote, digit, space or keyword). If the control gets the same reaction,
-    it is input handling, not SQL, and the finding drops to tentative. If only
-    the SQL payloads trigger it, it stays firm. A changed page is confirmed only
-    when the same payload with a false condition gives a different page, also
-    when both are made of the same characters. A real SQL error signature is
-    never touched by this module.
+    it is input handling, not SQL, and the finding drops to tentative. A status
+    change also has to go away when the SQL is made false or broken, since a
+    filter on quotes lets the control value through. A changed page is
+    confirmed only when the same payload with a false condition gives a
+    different page, also when both are made of the same characters. A real SQL
+    error signature is never touched by this module.
 """
 from __future__ import annotations
 
@@ -131,25 +132,6 @@ def verify_server_error(send: Callable[..., Any], base_status: int, base_value: 
                          "returns %d: input validation, not SQL)" % ctrl)
 
 
-def verify_status_change(send: Callable[..., Any], base_status: int, changed_status: int | None,
-                         rng: random.Random | None = None) -> tuple[str, str]:
-    """
-        A payload changed the response status with no content difference.
-        Returns (confidence, indicator).
-    """
-    ctrl = _status(send(control_value(rng)))
-    if ctrl is None:
-        return "tentative", "status_change (unverified: control request failed)"
-    if ctrl == changed_status:
-        return "tentative", ("status_change_not_sql (a plain non-SQL value also "
-                             "gets %s: input handling, not SQL)" % ctrl)
-    if ctrl == base_status:
-        return "firm", ("status_change (%s -> %s only for SQL payloads; a plain "
-                        "value kept %s)" % (base_status, changed_status, ctrl))
-    return "tentative", ("status_change (unstable: baseline %s, payload %s, "
-                         "plain value %s)" % (base_status, changed_status, ctrl))
-
-
 def _unlike(a: requests.Response | None, b: requests.Response | None) -> bool:
     """Whether two responses differ by as much as a content hit has to."""
     if _status(a) != _status(b):
@@ -214,6 +196,50 @@ def _verify_without_condition(send: Callable[..., Any], payload: str, hit: reque
                          "a filter or block page, not SQL)")
 
 
+def _sql_moves(send: Callable[..., Any], payload: str, changed_status: int | None) -> bool:
+    """
+        Whether the payload gets this status for what it means to a database,
+        not for the characters and words in it, which a filter reads too.
+    """
+    true, false = reworded(payload, True), reworded(payload, False)
+    if true is not None and false is not None:
+        return _status(send(true)) == changed_status and _status(send(false)) not in (None, changed_status)
+    # Nothing to make false (a lone quote, a UNION): the same text in a query
+    # that cannot run
+    return _status(send(payload)) == changed_status and _status(send(_broken(payload))) not in (None, changed_status)
+
+
+def verify_status_change(send: Callable[..., Any], base_status: int, changed_status: int | None,
+                         payloads: Iterable[Any] = (), rng: random.Random | None = None) -> tuple[str, str]:
+    """
+        A payload changed the response status with no content difference.
+        payloads are the ones that did. Returns (confidence, indicator).
+    """
+    value = control_value(rng)
+    ctrl = _status(send(value))
+    if ctrl is None:
+        return "tentative", "status_change (unverified: control request failed)"
+    if ctrl == changed_status:
+        return "tentative", ("status_change_not_sql (a plain non-SQL value also "
+                             "gets %s: input handling, not SQL)" % ctrl)
+    if ctrl != base_status:
+        return "tentative", ("status_change (unstable: baseline %s, payload %s, "
+                             "plain value %s)" % (base_status, changed_status, ctrl))
+    # The control is letters only, so a filter that redirects on a quote or a
+    # keyword lets it through as well
+    for payload in list(dict.fromkeys(p for p in payloads if p is not None))[:MAX_CONTENT_CHECKS]:
+        if _sql_moves(send, str(payload), changed_status):
+            return "firm", ("status_change (%s -> %s only when the SQL is valid and true; a plain "
+                            "value kept %s)" % (base_status, changed_status, ctrl))
+    # With hidden errors the status changes because the query broke. A doubled
+    # quote mends it, a filter on quotes stops that too.
+    if _status(send(value + "'")) == changed_status and _status(send(value + "''")) == base_status:
+        return "firm", ("status_change (%s -> %s on an unbalanced quote, a balanced one kept %s)"
+                        % (base_status, changed_status, base_status))
+    return "tentative", ("status_change_not_sql (false or broken SQL gets %s too: "
+                         "a filter on the input, not SQL)" % changed_status)
+
+
 def verify_content_diff(send: Callable[..., Any], payload: str, rng: random.Random | None = None) -> tuple[str, str]:
     """
         A payload changed the page itself. Returns (confidence, indicator).
@@ -273,8 +299,11 @@ def _best_content_verdict(finding: Finding, send: Callable[..., Any], key: tuple
 
 def _verdict(finding: Finding, kind: str, send: Callable[..., Any], base_status: int, key: tuple | str,
              observed: int | None, cache: dict[Any, Any], rng: random.Random | None = None,
-             base_value: Any = "1") -> tuple[str, str]:
-    """(confidence, indicator) for one pending finding, cached per signal."""
+             base_value: Any = "1", payloads: Iterable[Any] = ()) -> tuple[str, str]:
+    """
+        (confidence, indicator) for one pending finding, cached per signal.
+        payloads are all the ones that gave it, from other findings too.
+    """
     if kind == "content_diff":
         return _best_content_verdict(finding, send, key, cache, rng)
     ck = (key, kind, observed)
@@ -282,7 +311,7 @@ def _verdict(finding: Finding, kind: str, send: Callable[..., Any], base_status:
         if kind == "server_error":
             cache[ck] = verify_server_error(send, base_status, base_value, rng=rng)
         else:
-            cache[ck] = verify_status_change(send, base_status, observed, rng=rng)
+            cache[ck] = verify_status_change(send, base_status, observed, payloads, rng=rng)
     return cache[ck]
 
 
@@ -295,6 +324,10 @@ def verify_pending(findings: Iterable[Finding], make_send: Callable[..., tuple |
         hits on one parameter cost one set of control requests.
     """
     cache: dict = {}
+    waiting = []
+    # Some fuzzers report every payload as a finding of its own, and the first
+    # one may not be the one that can prove it
+    payloads: dict[Any, list[Any]] = {}
     for f in list(findings or []):
         kind = pending(f)
         if not kind:
@@ -304,11 +337,15 @@ def verify_pending(findings: Iterable[Finding], make_send: Callable[..., tuple |
             f.confidence, f.indicator = "tentative", "%s (unverified)" % kind
             clear(f)
             continue
-        send, base_status, key, *own = made
         observed = getattr(f, _OBSERVED, None) or getattr(f, "status_code", None)
+        same = payloads.setdefault((made[2], kind, observed), [])
+        same += [f.payload, *(f.payload_samples or [])]
+        waiting.append((f, kind, observed, made, same))
+
+    for f, kind, observed, (send, base_status, key, *own), same in waiting:
         try:
             f.confidence, f.indicator = _verdict(f, kind, send, base_status, key, observed, cache, rng,
-                                                 base_value=own[0] if own else "1")
+                                                 base_value=own[0] if own else "1", payloads=same)
         except Exception:
             # The finding is real enough to keep, only unproven
             log.debug("SQLi verification crashed", exc_info=True)

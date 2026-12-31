@@ -137,3 +137,56 @@ def test_denylist_words_inside_ordinary_words_are_testable():
     for blocked in ("/reset", "/reset_password", "/resetPassword", "/account/passwordreset", "/user-reset",
                     "/install", "/installer", "/install.php", "/uninstall", "/setup", "/api/v1/hardreset"):
         assert not s.allows_url(f"http://t.test{blocked}"), blocked
+
+
+# --allow is judged like the denylist: by the path, or by the query when it is
+# the query the denylist objects to. The host name is not permission.
+
+def test_allow_does_not_match_the_host_name():
+    form = {"url": "http://shop.example.test/profile", "method": "POST", "form_fields": ["bio"]}
+    for pattern in ("shop", "/shop", r"shop\.example\.test", "http", "http://shop"):
+        s = Scope(safe=True, allow=[pattern])
+        assert not s.allows_url("http://shop.example.test/logout"), pattern
+        assert not s.fuzz_allows_form(form), pattern
+        assert not s.fuzz_allows_endpoint("http://shop.example.test/profile", ["new_password"]), pattern
+    # the same word in the path still counts
+    assert Scope(allow=["/shop"]).allows_url("http://shop.example.test/shop/delete")
+
+
+def test_allow_in_the_query_does_not_permit_a_denied_path():
+    s = Scope(safe=True, allow=["/reset-demo"])
+    assert s.allows_url("http://t/reset-demo")
+    assert not s.allows_url("http://t/account/delete?next=/reset-demo")
+    assert not s.fuzz_allows_form({"url": "http://t/save?next=/reset-demo", "method": "POST", "form_fields": ["q"]})
+
+
+def test_allow_permits_a_denied_query():
+    assert not Scope().allows_url("http://t/index.php?action=delete")
+    for pattern in ("action=delete", r"index\.php\?action=delete", r"/index\.php"):
+        assert Scope(allow=[pattern]).allows_url("http://t/index.php?action=delete"), pattern
+
+
+def test_allow_takes_a_whole_address():
+    url = "http://shop.example.test:8080/account/delete?id=3"
+    for pattern in (r"http://shop\.example\.test:8080/account/delete", r"^http://.*/account/delete", r"example\.test:8080/account",
+                    r"^/account/delete", r"/account/delete\?id=3$", ".*"):
+        assert Scope(allow=[pattern]).allows_url(url), pattern
+
+
+def test_an_allow_that_only_looks_ahead_still_counts():
+    s = Scope(allow=[r"^(?=/account/)"])
+    assert s.allows_url("http://t/account/delete") and not s.allows_url("http://t/delete")
+
+
+def test_an_empty_allow_permits_nothing():
+    assert not Scope(allow=[""]).allows_url("http://t/logout")
+    # a start page without a path is the page /
+    assert Scope(safe=True, allow=[".*"]).fuzz_allows_form({"url": "http://t", "method": "POST", "form_fields": ["q"]})
+
+
+def test_allow_overrides_exclude_by_the_same_rule():
+    s = Scope(exclude=[r"/reports"], allow=[r"/reports/public"])
+    assert s.allows_url("http://t/reports/public")
+    assert not s.allows_url("http://t/reports/private?from=/reports/public")
+    # an --exclude that is about the query is lifted by an --allow of the query
+    assert Scope(exclude=["debug=1"], allow=["debug=1"]).allows_url("http://t/page?debug=1")

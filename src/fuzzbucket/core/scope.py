@@ -105,6 +105,7 @@ class Scope:
                    on the target host.
         - exclude: extra denylist patterns, on top of the built-in defaults.
         - allow:   re-permit patterns that the defaults/denylist would block.
+                   Matched against the path (see _allowed_url), not the host.
         - safe:    never send a state-changing request (a crawled POST form, or
                    a targeted POST/PUT/PATCH/DELETE) unless --allow-ed.
     """
@@ -116,6 +117,7 @@ class Scope:
         self.allow = self._compile(allow, "--allow")
         self.safe = bool(safe)
         self.target_host = ""   # set by the controller, the host of the start URL
+        self.home_https = False     # whether the browser's own host is tested over https
         self.browser_hosts: set[str] = set()    # --browser-host, only the browser may load from these
         self.page_host = ""     # the host of the OpenAPI operation being tested, when there is one
         self.default_exclude = DEFAULT_EXCLUDE if use_default_exclude else None
@@ -131,7 +133,32 @@ class Scope:
         return out
 
     def _allowed_override(self, text: str) -> bool:
+        """Whether an --allow names one of these field names or labels."""
         return any(r.search(text) for r in self.allow)
+
+    def _allowed_url(self, url: str, query: bool = False) -> bool:
+        """
+            Whether an --allow covers the path of this URL. A match in the host
+            name alone does not count, or --allow shop would lift the denylist
+            for all of shop.example.com, and neither does one in the query
+            alone: /delete?next=/reset-demo is not /reset-demo. query is for a
+            URL whose query is what the denylist objects to. An empty pattern
+            covers no URL.
+        """
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return False
+        path, rest = _without_host(url if parts.path else urlunsplit(parts._replace(path="/")))
+        # Where the host starts and ends in the URL, for a pattern that names it too
+        host_end = len(f"{parts.scheme}://{parts.netloc}")
+        for r in (r for r in self.allow if r.pattern):
+            if any(query or m.start() < len(path) for m in r.finditer(rest)):
+                return True
+            # The / after the host is not a path yet
+            if any(m.start() < host_end and m.end() > host_end + 1 for m in r.finditer(url)):
+                return True
+        return False
 
     def _scope_match(self, url: str, host_only: bool = False) -> bool:
         """
@@ -208,13 +235,17 @@ class Scope:
         return self.allows_url(url)
 
     def _denylist_allows(self, url: str) -> bool:
-        if self._allowed_override(url):
-            return True
+        path, rest = _without_host(url)
+        in_path = in_query = False
         if self.default_exclude is not None:
-            path, rest = _without_host(url)
-            if _matches(self.default_exclude, rest) or _matches(_PATH_VERBS, path):
-                return False
-        return not self.excluded(url)
+            in_path = _matches(self.default_exclude, path) or _matches(_PATH_VERBS, path)
+            in_query = _matches(self.default_exclude, rest)
+        if self.excluded(url):
+            in_query = True
+            in_path = in_path or self.excluded(re.split(r"[?#]", url, maxsplit=1)[0])
+        if not (in_path or in_query):
+            return True
+        return self._allowed_url(url, query=not in_path)
 
     def excluded(self, url: str) -> bool:
         """Whether an --exclude of the operator names this URL."""
@@ -232,12 +263,9 @@ class Scope:
         if not self.allows_url(url):
             return False
         text = " ".join(params or [])
-        if not text or self._allowed_override(url) or self._allowed_override(text):
+        if not text or self._allowed_url(canonical(url)) or self._allowed_override(text):
             return True
         return not self.denies_text(text)
-
-    def is_logout(self, url: str) -> bool:
-        return bool(re.search(r"(?i)(log[\-_]?out|sign[\-_]?out|logoff)", url or ""))
 
     def denies_text(self, text: str) -> bool:
         """Whether the denylist matches a field name or a button's text."""
@@ -266,7 +294,7 @@ class Scope:
         # whose URL is out of --scope. --allow still re-permits the denylist.
         if not self.allows_url(url):
             return False
-        if self._allowed_override(url) or self._allowed_override(fields_text):
+        if self._allowed_url(canonical(url)) or self._allowed_override(fields_text):
             return True
         # Denylist also applies to the field names (catches new_password etc.),
         # to hidden values (action=delete) and to the button ("Delete account")

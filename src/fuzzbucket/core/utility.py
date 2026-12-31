@@ -8,7 +8,7 @@ from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import yaml
 from bs4 import BeautifulSoup, Tag
@@ -325,6 +325,19 @@ def parse_html(html: str | None) -> BeautifulSoup:
     except ParserRejectedMarkup:
         log.debug("unparseable HTML", exc_info=True)
         return BeautifulSoup("", "html.parser")
+
+
+def page_base(soup: BeautifulSoup, page_url: str) -> str:
+    """
+        What the relative addresses on a page start from: its <base href>, or
+        its own address
+    """
+    tag = soup.find("base", href=True)
+    try:
+        base = urljoin(page_url, attr(tag, "href")) if tag else page_url
+        return base if urlparse(base).scheme in ("http", "https") else page_url
+    except ValueError:
+        return page_url
 
 
 def auto_submits(html: str | None, params: dict[str, Any]) -> dict[str, Any]:

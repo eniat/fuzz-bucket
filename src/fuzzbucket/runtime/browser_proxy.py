@@ -137,7 +137,21 @@ class BrowserProxy:
         except OSError:
             log.debug("browser proxy shutdown failed", exc_info=True)
 
+    def _leaves_https(self, url: str) -> bool:
+        """
+            Whether Chrome goes from the https target to the same host over
+            http. It follows a redirect inside HTTPS by itself, and the session
+            would be in the clear.
+        """
+        parts = urlsplit(url)
+        return (self.scope is not None and self.scope.home_https and parts.scheme == "http"
+                and (parts.hostname or "").lower() == self.scope.browser_home)
+
     def _allowed(self, url: str) -> bool:
+        if self._leaves_https(url):
+            runstate.problem("a page on https sent the browser to http, which would send the session in the clear, "
+                             "so it was not opened")
+            return False
         if self.scope is None or self.scope.browser_allows(url):
             return True
         host = (urlsplit(url).hostname or "").lower()

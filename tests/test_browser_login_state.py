@@ -69,11 +69,11 @@ def sites(tmp_path):
         srv.server_close()
 
 
-def _crawl(url, *argv):
+def _crawl(capsys, url, *argv):
     code = controller.run(build_parser().parse_args(
         [url, "--use-crawler", "-m", "dynamic", "--insecure", "--max-pages", "2", "--max-rps", "0", "--no-banner",
          "--no-progress", "--no-color", *argv]))
-    if any("Chrome could not be started" in p for p in runstate.problems()):
+    if "Chrome could not be started" in capsys.readouterr().out:
         pytest.skip("Chrome is not available")
     return code
 
@@ -83,9 +83,9 @@ def _from_chrome(srv):
             if "sec-fetch-mode" in {k.lower() for k in headers}}
 
 
-def test_the_run_headers_reach_https_pages_of_the_target_only(sites):
+def test_the_run_headers_reach_https_pages_of_the_target_only(sites, capsys):
     target, other = sites
-    _crawl(target.url + "/", "-H", "Authorization: Bearer s3cret", "-H", "X-Team: red",
+    _crawl(capsys, target.url + "/", "-H", "Authorization: Bearer s3cret", "-H", "X-Team: red",
            "--browser-host", "localhost")
     seen = _from_chrome(target)
     assert {"/", "/own.js", "/next"} <= set(seen)
@@ -96,9 +96,9 @@ def test_the_run_headers_reach_https_pages_of_the_target_only(sites):
     assert not any("s3cret" in str(h) or "x-team" in {k.lower() for k in h} for _path, h in other.log)
 
 
-def test_the_run_cookies_reach_the_dynamic_crawl(sites):
+def test_the_run_cookies_reach_the_dynamic_crawl(sites, capsys):
     target, other = sites
-    _crawl(target.url + "/", "--cookie", "sid=live; b=2")
+    _crawl(capsys, target.url + "/", "--cookie", "sid=live; b=2")
     seen = _from_chrome(target)
     assert {"/", "/next"} <= set(seen)
     for headers in seen.values():
@@ -106,10 +106,10 @@ def test_the_run_cookies_reach_the_dynamic_crawl(sites):
     assert not any("sid=" in str(h) for _path, h in other.log)
 
 
-def test_a_cookie_header_is_sent_too(sites):
+def test_a_cookie_header_is_sent_too(sites, capsys):
     # -H "Cookie: ..." is another way to say it
     target, _other = sites
-    _crawl(target.url + "/", "-H", "Cookie: sid=live")
+    _crawl(capsys, target.url + "/", "-H", "Cookie: sid=live")
     assert _from_chrome(target)["/next"].get("cookie") == "sid=live"
 
 

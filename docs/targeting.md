@@ -85,6 +85,9 @@ fuzzbucket --openapi https://api.target.tld/openapi.json --checks sqli,xss,cmdi,
 fuzzbucket --openapi spec.yaml --base-url https://api.target.tld --openapi-methods GET,POST,PUT --checks sqli
 ```
 
+- `PUT`, `PATCH` and `DELETE` operations are only tested when the spec gives them a JSON body. One without is skipped, and the run says so and exits `2`.
+- A `HEAD` operation is listed and skipped: its answer has no page to look at.
+
 ## Parameter mining
 
 `--mine` (with `--use-crawler`) widens the attack surface before fuzzing. It

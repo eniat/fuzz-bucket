@@ -12,6 +12,7 @@ from fuzzbucket.core import controller
 from fuzzbucket.core.controller import targeted
 from fuzzbucket.core.reporting import Finding
 from fuzzbucket.core.run_options import Options
+from fuzzbucket.core.targeting import RequestSpec
 from fuzzbucket.core.utility import collapse_duplicates
 from fuzzbucket.fuzzers import oob
 from fuzzbucket.fuzzers._inject_common import analyze_injection
@@ -92,7 +93,7 @@ def test_naming_one_path_parameter_keeps_the_others(monkeypatch):
     seen = []
     monkeypatch.setattr(targeted, "run_active_on_points", lambda c, s, points: seen.extend(points) or [])
     ctx = controller.build_ctx(SimpleNamespace())
-    spec = SimpleNamespace(method="GET", url="http://t.test/o/7/u/9", query_values={}, json_body=None)
+    spec = RequestSpec(method="GET", url="http://t.test/o/7/u/9")
     meta = {"base": "http://t.test", "template": "/o/{org}/u/{id}", "values": {"org": 7, "id": 9}}
     with engine.activate():
         targeted.run_path_param_checks(ctx, Options(param=["id"], fuzz_ssti=True), spec, meta, None, None)

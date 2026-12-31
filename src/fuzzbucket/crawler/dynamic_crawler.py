@@ -16,6 +16,7 @@ from ..runtime.browser import (
     add_run_cookies,
     open_page,
 )
+from ..runtime.redirects import keep_https
 from ..runtime.sessions import note_form_page
 
 if TYPE_CHECKING:
@@ -47,6 +48,8 @@ class DynamicCrawler(BaseCrawler):
             abs_href_n = absolute(driver.current_url, href)
             if abs_href_n is None:
                 continue
+
+            abs_href_n = keep_https(driver.current_url, abs_href_n)
 
             # Stay within the same domain
             parsed = urlparse(abs_href_n)
